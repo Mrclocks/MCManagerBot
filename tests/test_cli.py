@@ -1,0 +1,195 @@
+"""The server management command (deploy/pgadsbot-cli.sh) against a real git repo, with the system pieces stubbed."""
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+CLI = ROOT / "deploy" / "pgadsbot-cli.sh"
+SERVICE_UID = 54321
+
+pytestmark = pytest.mark.skipif(os.geteuid() != 0 or not shutil.which("setpriv"), reason="needs root + setpriv")
+
+
+TRUST_ALL = Path(tempfile.mkdtemp(prefix="pgcfg")) / "gitconfig"
+TRUST_ALL.write_text("[safe]\n\tdirectory = *\n")
+os.chmod(TRUST_ALL.parent, 0o755)
+os.chmod(TRUST_ALL, 0o644)
+
+
+def run(cmd, cwd=None, env=None, check=True):
+    r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    if check and r.returncode:
+        raise AssertionError(f"{cmd} failed:\n{r.stdout}\n{r.stderr}")
+    return r
+
+
+def git(*args, cwd, **kw):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t", "HOME": "/tmp", "GIT_CONFIG_GLOBAL": str(TRUST_ALL)}
+    # the test itself (root) inspects a checkout that belongs to the service user
+    return run(["git", "-c", "safe.directory=*", *args], cwd=cwd, env=env, **kw)
+
+
+GITCONFIG = "[safe]\n\tdirectory = *\n"
+
+
+class Server:
+    def __init__(self):
+        self.t = Path(tempfile.mkdtemp(prefix="pgcli"))
+        os.chmod(self.t, 0o755)
+        self.remote, self.work = self.t / "remote.git", self.t / "work"
+        self.app, self.etc, self.bin = self.t / "app", self.t / "etc", self.t / "bin"
+        self.stubs, self.units, self.calls = self.t / "stubs", self.t / "units", self.t / "calls.log"
+        for d in (self.etc, self.bin, self.stubs, self.units):
+            d.mkdir()
+        git("init", "-q", "--bare", "-b", "main", str(self.remote), cwd=self.t)
+        git("clone", "-q", str(self.remote), str(self.work), cwd=self.t)
+        (self.work / "deploy").mkdir()
+        (self.work / "requirements.txt").write_text("")
+        (self.work / "deploy" / "pgadsbot.service").write_text("[Unit]\nDescription=v1\n")
+        self.commit("v1")
+        git("clone", "-q", str(self.remote), str(self.app), cwd=self.t)
+        (self.app / "venv" / "bin").mkdir(parents=True)
+        for name in ("pip", "python"):
+            p = self.app / "venv" / "bin" / name
+            p.write_text("#!/bin/sh\necho \"$0 $@\" >> %s\nexit 0\n" % self.calls)
+            p.chmod(0o755)
+        self.calls.write_text("")
+        os.chmod(self.calls, 0o666)                                # the "service user" stubs append to it
+        (self.etc / "env").write_text("BOT_TOKEN=1:x\nTZ_NAME=Asia/Tehran\n")
+        (self.etc / "install.conf").write_text("REPO=x/y\nBRANCH=main\n")
+        (self.bin / "pgadsbot").write_text("#!/bin/sh\n# old cli\n")
+        (self.t / "gitconfig").write_text(GITCONFIG)
+        self.stub("runuser", 'shift 3\nexec setpriv --reuid=%d --regid=%d --clear-groups env HOME=%s GIT_CONFIG_GLOBAL=%s "$@"'
+                  % (SERVICE_UID, SERVICE_UID, self.t, self.t / "gitconfig"))
+        self.stub("systemctl", 'echo "systemctl $@" >> %s\n'
+                  'if [ "$1" = "is-active" ] && [ -e %s ]; then exit 3; fi\nexit 0' % (self.calls, self.t / "FAIL"))
+        self.stub("journalctl", "echo 'fake journal'")
+        subprocess.run(["chown", "-R", f"{SERVICE_UID}:{SERVICE_UID}", str(self.app)], check=True)
+        # (GitHub is stood in for by a local repo; make it readable for the service user like GitHub would be)
+        subprocess.run(["chown", "-R", f"{SERVICE_UID}:{SERVICE_UID}", str(self.remote)], check=True)
+        for p in [self.t, *self.t.rglob("*")]:                     # world readable so the "service user" can read it
+            if p.is_dir():
+                os.chmod(p, 0o755)
+
+    def stub(self, name, body):
+        p = self.stubs / name
+        p.write_text("#!/bin/sh\n" + body + "\n")
+        p.chmod(p.stat().st_mode | stat.S_IEXEC)
+
+    def commit(self, msg, files=None):
+        for path, text in (files or {}).items():
+            (self.work / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.work / path).write_text(text)
+        (self.work / "marker").write_text(msg)
+        git("add", "-A", cwd=self.work)
+        git("commit", "-q", "-m", msg, cwd=self.work)
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+
+    def branch(self, name):
+        git("push", "-q", "origin", f"HEAD:{name}", cwd=self.work)
+
+    def cli(self, *args):
+        env = {**os.environ, "PATH": f"{self.stubs}:{os.environ['PATH']}", "PGADSBOT_APP": str(self.app),
+               "PGADSBOT_ETC": str(self.etc), "PGADSBOT_BIN": str(self.bin / "pgadsbot"),
+               "PGADSBOT_UNIT_DIR": str(self.units), "PGADSBOT_USER": "svc", "PGADSBOT_WAIT": "1"}
+        env.pop("GIT_CONFIG_GLOBAL", None)
+        return run(["bash", str(CLI), *args], env=env, check=False)
+
+    def head(self, repo):
+        return git("rev-parse", "HEAD", cwd=repo).stdout.strip()
+
+
+@pytest.fixture
+def srv():
+    s = Server()
+    # the cli under test is the one shipped in the repo
+    shutil.copy(CLI, s.work / "deploy" / "pgadsbot-cli.sh")
+    s.commit("add cli")
+    git("pull", "-q", cwd=s.app)
+    subprocess.run(["chown", "-R", f"{SERVICE_UID}:{SERVICE_UID}", str(s.app)], check=True)
+    yield s
+    shutil.rmtree(s.t, ignore_errors=True)
+
+
+def test_update_pulls_new_commits_even_though_root_does_not_own_the_checkout(srv):
+    srv.cli("update")                                              # settle (first run refreshes files)
+    srv.commit("v2", {"deploy/pgadsbot.service": "[Unit]\nDescription=v2\n"})
+    before = srv.head(srv.app)
+    r = srv.cli("update")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert srv.head(srv.app) == srv.head(srv.work) != before       # really updated, not just "success"
+    assert "Updated" in r.stdout and "1 new commit" in r.stdout
+    assert "v2" in (srv.units / "pgadsbot.service").read_text()    # systemd unit refreshed too
+    calls = srv.calls.read_text()
+    assert "systemctl restart pgadsbot" in calls
+    assert "pip install" in calls
+
+
+def test_update_refreshes_the_management_command_itself(srv):
+    new_cli = (srv.work / "deploy" / "pgadsbot-cli.sh").read_text() + "\n# newer version\n"
+    srv.commit("new cli", {"deploy/pgadsbot-cli.sh": new_cli})
+    r = srv.cli("update")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "# newer version" in (srv.bin / "pgadsbot").read_text()
+    assert "management command refreshed" in r.stdout
+
+
+def test_already_up_to_date_says_so_with_the_version(srv):
+    srv.cli("update")
+    r = srv.cli("update")
+    assert r.returncode == 0 and "Already up to date" in r.stdout and "add cli" in r.stdout
+
+
+def test_a_server_pinned_to_a_stale_branch_is_told_to_switch(srv):
+    srv.branch("old-branch")
+    srv.commit("main moves on")
+    (srv.etc / "install.conf").write_text("REPO=x/y\nBRANCH=old-branch\n")
+    git("fetch", "-q", "origin", cwd=srv.app)
+    git("checkout", "-q", "-B", "old-branch", "origin/old-branch", cwd=srv.app)
+    subprocess.run(["chown", "-R", f"{SERVICE_UID}:{SERVICE_UID}", str(srv.app)], check=True)
+    r = srv.cli("update")
+    assert "Already up to date" in r.stdout
+    assert "'main' has 1 newer commit" in r.stdout and "pgadsbot branch main" in r.stdout
+    r = srv.cli("branch", "main")                                  # the fix suggested above
+    assert r.returncode == 0 and "Updated" in r.stdout, r.stdout + r.stderr
+    assert "BRANCH=main" in (srv.etc / "install.conf").read_text()
+    assert srv.head(srv.app) == srv.head(srv.work)
+
+
+def test_failed_start_rolls_back_to_the_previous_version(srv):
+    srv.cli("update")
+    good = srv.head(srv.app)
+    srv.commit("broken release")
+    (srv.t / "FAIL").write_text("")
+    r = srv.cli("update")
+    assert r.returncode == 1 and "rolling back" in r.stdout
+    assert srv.head(srv.app) == good
+
+
+def test_status_and_version_show_the_version(srv):
+    assert "add cli" in srv.cli("version").stdout
+    out = srv.cli("status").stdout
+    assert "Version:" in out and "Branch:  main" in out
+
+
+def test_branch_rejects_weird_names_and_help_lists_everything(srv):
+    assert srv.cli("branch", "bad name; rm -rf").returncode != 0
+    h = srv.cli("help").stdout
+    for word in ("status", "update", "branch", "config", "backup", "restore", "uninstall", "logs"):
+        assert word in h
+
+
+def test_git_is_only_ever_run_as_the_service_user():
+    """Regression: running git as root inside the service user's checkout fails with "dubious ownership", which
+    made the old `update` believe nothing had changed ("Already up to date") on real servers."""
+    text = CLI.read_text()
+    for line in text.splitlines():
+        if "git " in line and "-C" in line and not line.strip().startswith("#"):
+            assert "as_app" in line, line
+    assert "git -C" not in text.replace("as_app git -C", "")

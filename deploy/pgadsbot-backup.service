@@ -1,0 +1,9 @@
+[Unit]
+Description=PGadsBot daily database backup
+
+[Service]
+Type=oneshot
+User=pgadsbot
+EnvironmentFile=/etc/pgadsbot/env
+WorkingDirectory=/opt/pgadsbot
+ExecStart=/opt/pgadsbot/venv/bin/python -m pgadsbot.tools backup

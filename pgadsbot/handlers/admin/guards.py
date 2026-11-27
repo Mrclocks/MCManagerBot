@@ -1,0 +1,35 @@
+from __future__ import annotations
+
+from aiogram import BaseMiddleware, Router
+from aiogram.filters import Filter
+
+from ...core.perms import can
+
+
+class Perm(Filter):
+    """Passes when the caller's role has permission `perm` (any admin role if None)."""
+
+    def __init__(self, perm: str | None = None):
+        self.perm = perm
+
+    async def __call__(self, event, role: str | None = None) -> bool:
+        if role is None:
+            return False
+        return True if self.perm is None else can(role, self.perm)
+
+
+class ClearState(BaseMiddleware):
+    """Inner middleware: a matched admin button press abandons a pending text input."""
+
+    async def __call__(self, handler, event, data):
+        state = data.get("state")
+        if state is not None:
+            await state.clear()
+        return await handler(event, data)
+
+
+def guard(router: Router, perm: str | None = None) -> Router:
+    router.message.filter(Perm(perm))
+    router.callback_query.filter(Perm(perm))
+    router.callback_query.middleware(ClearState())
+    return router

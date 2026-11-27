@@ -1,0 +1,124 @@
+"""Broadcast a message to all users (copy of an admin-composed message, optional link button)."""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from aiogram import F, Router
+from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter, TelegramAPIError
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from ...context import AppContext
+from ...ui import ab, flash, kb, send, show
+from .guards import guard
+from .inputs import ask, on_input
+
+log = logging.getLogger("pgadsbot.broadcast")
+router = guard(Router(name="admin-broadcast"), "broadcast")
+
+PENDING: dict[int, dict] = {}      # admin id -> {"mid": int, "btn": (text, url) | None}
+RUNNING = {"on": False}
+SEND_DELAY = 0.05                  # ~20 msg/s, below Telegram's ~30/s
+
+
+def user_markup(btn) -> InlineKeyboardMarkup | None:
+    if not btn:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=btn[0], url=btn[1])]])
+
+
+@router.callback_query(F.data == "adm:bc")
+async def cb_bc(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    if RUNNING["on"]:
+        return await cb.answer("یک ارسال همگانی در حال انجام است.", show_alert=True)
+    await ask(cb, state, "bc_compose", "📢 پیام همگانی را بفرستید (متن، عکس، ویدیو، ... هر چه بخواهید؛ "
+              "ایموجی پریمیوم و قالب‌بندی حفظ می‌شود).", "adm:c:people")
+
+
+@on_input("bc_compose")
+async def in_compose(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    PENDING[msg.from_user.id] = {"mid": msg.message_id, "btn": None}
+    await ctx.cleaner.hold(msg.chat.id, msg.message_id, 24 * 3600)  # needed until the broadcast is sent
+    await preview(msg, ctx)
+
+
+async def preview(event, ctx: AppContext) -> None:
+    admin = event.from_user.id
+    p = PENDING.get(admin)
+    if not p:
+        return
+    n = await ctx.db.scalar("SELECT COUNT(*) FROM users WHERE banned=0 AND blocked=0", default=0)
+    prev = await event.bot.copy_message(admin, admin, p["mid"], reply_markup=user_markup(p["btn"]))
+    await ctx.cleaner.track(admin, prev.message_id, "notice", 3600)
+    await send(event.bot, admin, f"👆 پیش‌نمایش پیام. به <b>{n}</b> کاربر ارسال شود؟", kb(
+        [ab("🚀 ارسال به همه", "bc:go", "success")],
+        [ab("🔗 دکمه‌ی لینک" + (" ✅" if p["btn"] else ""), "bc:btn"), ab("🔄 پیام دیگر", "adm:bc")],
+        [ab("✖️ انصراف", "adm:c:people")]), kind="screen")
+
+
+@router.callback_query(F.data == "bc:btn")
+async def cb_btn(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    await ask(cb, state, "bc_btn", "🔗 متن و لینک دکمه را در دو خط بفرستید:\n<code>متن دکمه\nhttps://example.com</code>\n"
+              "(برای حذف دکمه یک نقطه «.» بفرستید)", "adm:c:people")
+
+
+@on_input("bc_btn")
+async def in_btn(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    t = (msg.text or "").strip()
+    p = PENDING.get(msg.from_user.id)
+    if p is None:
+        return
+    if t == ".":
+        p["btn"] = None
+    else:
+        lines = [x.strip() for x in t.split("\n") if x.strip()]
+        if len(lines) == 2 and lines[1].startswith(("http://", "https://", "t.me/")):
+            p["btn"] = (lines[0][:60], "https://" + lines[1] if lines[1].startswith("t.me/") else lines[1])
+        else:
+            await flash(msg, "⚠️ قالب نادرست. دو خط: متن دکمه و لینک.")
+    await preview(msg, ctx)
+
+
+@router.callback_query(F.data == "bc:go")
+async def cb_go(cb: CallbackQuery, ctx: AppContext) -> None:
+    p = PENDING.pop(cb.from_user.id, None)
+    if not p:
+        return await cb.answer("پیامی برای ارسال نیست.", show_alert=True)
+    if RUNNING["on"]:
+        return await cb.answer("یک ارسال همگانی در حال انجام است.", show_alert=True)
+    RUNNING["on"] = True
+    await show(cb, "🚀 ارسال شروع شد... گزارش پایان همین‌جا می‌آید.")
+    await ctx.audit(cb.from_user.id, "broadcast", f"mid={p['mid']}")
+    asyncio.create_task(run_broadcast(cb.bot, ctx, cb.from_user.id, p))
+
+
+async def run_broadcast(bot, ctx: AppContext, admin: int, p: dict) -> None:
+    ok = blocked = failed = 0
+    try:
+        users = await ctx.db.fetchall("SELECT id FROM users WHERE banned=0 AND blocked=0")
+        markup = user_markup(p["btn"])
+        for u in users:
+            for attempt in range(3):
+                try:
+                    await bot.copy_message(u["id"], admin, p["mid"], reply_markup=markup)
+                    ok += 1
+                    break
+                except TelegramRetryAfter as e:
+                    await asyncio.sleep(e.retry_after + 1)
+                except TelegramForbiddenError:
+                    blocked += 1
+                    await ctx.db.execute("UPDATE users SET blocked=1 WHERE id=?", (u["id"],))
+                    break
+                except TelegramAPIError:
+                    failed += 1
+                    break
+            await asyncio.sleep(SEND_DELAY)
+    except Exception:
+        log.exception("broadcast crashed")
+    finally:
+        RUNNING["on"] = False
+    await ctx.cleaner.delete_now(bot, admin, [p["mid"]])
+    note = "\n⚠️ پیام اصلی دیگر در دسترس نبود (پاک شده؟)." if not ok and failed else ""
+    await send(bot, admin, f"✅ ارسال همگانی تمام شد.\nموفق: <b>{ok}</b>\nبلاک‌کرده: {blocked}\nناموفق: {failed}{note}",
+               kind="keep")

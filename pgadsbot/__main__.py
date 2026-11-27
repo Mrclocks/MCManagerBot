@@ -1,0 +1,59 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from aiogram import Bot
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+
+from . import __version__
+from .config import load_config
+from .context import build_context
+from .handlers import build_dispatcher
+from . import commands, errors
+from .services import scheduler
+
+log = logging.getLogger("pgadsbot")
+
+
+def make_bot(token: str) -> Bot:
+    return Bot(token, default=DefaultBotProperties(
+        parse_mode=ParseMode.HTML, link_preview_is_disabled=True))
+
+
+async def main() -> None:
+    config = load_config()
+    logging.basicConfig(level=config.log_level,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    ctx = await build_context(config)
+    bot = make_bot(config.bot_token)
+    dp = build_dispatcher(ctx)
+
+    errors.install(dp, ctx, bot)
+    me = await bot.get_me()
+    log.info("PGadsBot %s started as @%s", __version__, me.username)
+    try:
+        await commands.apply_defaults(bot)
+        for admin_id in await ctx.admin_ids():
+            await commands.set_for_admin(bot, admin_id, await ctx.lang_of(admin_id))
+    except Exception:
+        log.exception("could not set the command menu")
+    sched = asyncio.create_task(scheduler.run(bot, ctx), name="scheduler")
+    try:
+        await dp.start_polling(bot, ctx=ctx, allowed_updates=dp.resolve_used_update_types())
+    finally:
+        sched.cancel()
+        await bot.session.close()
+        await ctx.db.close()
+
+
+def run() -> None:
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        pass
+
+
+if __name__ == "__main__":
+    run()

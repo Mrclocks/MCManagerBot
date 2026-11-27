@@ -1,0 +1,22 @@
+[Unit]
+Description=PGadsBot (Telegram ads bot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pgadsbot
+Group=pgadsbot
+WorkingDirectory=/opt/pgadsbot
+EnvironmentFile=/etc/pgadsbot/env
+ExecStart=/opt/pgadsbot/venv/bin/python -m pgadsbot
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/pgadsbot
+
+[Install]
+WantedBy=multi-user.target

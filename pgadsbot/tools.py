@@ -1,0 +1,59 @@
+"""Maintenance commands: python -m pgadsbot.tools backup|restore|check."""
+from __future__ import annotations
+
+import shutil
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+from .config import load_config
+
+
+def backup(dest_dir: Path, db_path: Path, keep: int = 14) -> Path:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    out = dest_dir / f"pgadsbot-{time.strftime('%Y%m%d-%H%M%S')}.db"
+    src = sqlite3.connect(db_path)
+    dst = sqlite3.connect(out)
+    with dst:
+        src.backup(dst)
+    src.close()
+    dst.close()
+    for old in sorted(dest_dir.glob("pgadsbot-*.db"))[:-keep]:
+        old.unlink(missing_ok=True)
+    return out
+
+
+def restore(src: Path, db_path: Path) -> None:
+    try:
+        con = sqlite3.connect(src)
+        ok = con.execute("PRAGMA integrity_check").fetchone()[0]
+        has_schema = con.execute("SELECT 1 FROM sqlite_master WHERE name='users'").fetchone()
+        con.close()
+    except sqlite3.DatabaseError:
+        ok, has_schema = "bad", None
+    if ok != "ok" or not has_schema:
+        raise SystemExit("backup file is not a valid PGadsBot database")
+    if db_path.exists():
+        shutil.copy2(db_path, db_path.with_suffix(".db.before-restore"))
+    for ext in ("-wal", "-shm"):
+        Path(str(db_path) + ext).unlink(missing_ok=True)
+    shutil.copy2(src, db_path)
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[0] if argv else ""
+    cfg = load_config()
+    if cmd == "backup":
+        print(backup(cfg.backup_dir, cfg.db_path))
+    elif cmd == "restore" and len(argv) == 2:
+        restore(Path(argv[1]), cfg.db_path)
+        print("restored")
+    else:
+        print("usage: python -m pgadsbot.tools backup | restore FILE")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

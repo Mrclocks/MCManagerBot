@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# /usr/local/bin/pgadsbot - management command for the PGadsBot service
+set -uo pipefail
+
+APP="${PGADSBOT_APP:-/opt/pgadsbot}"
+ETC="${PGADSBOT_ETC:-/etc/pgadsbot}"
+SVC="${PGADSBOT_SERVICE:-pgadsbot}"
+RUN_AS="${PGADSBOT_USER:-pgadsbot}"
+BIN="${PGADSBOT_BIN:-/usr/local/bin/pgadsbot}"
+UNIT_DIR="${PGADSBOT_UNIT_DIR:-/etc/systemd/system}"
+
+[[ -f "$ETC/install.conf" ]] && source "$ETC/install.conf"
+BRANCH="${BRANCH:-main}"
+REPO="${REPO:-mrclocks/pgadsbot}"
+
+die()       { echo "✗ $*" >&2; exit 1; }
+need_root() { [[ $EUID -eq 0 ]] || die "Run this command with sudo."; }
+# The code directory belongs to the service user, so EVERY git command must run as that user
+# (git refuses to touch a repository owned by somebody else: "dubious ownership").
+as_app()    { runuser -u "$RUN_AS" -- "$@"; }
+git_read()  { as_app git -C "$APP" "$@"; }
+git_auth() {
+  local args=()
+  if [[ -s "$ETC/git-token" ]]; then
+    args=(-c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$(cat "$ETC/git-token")" | base64 -w0)")
+  fi
+  as_app git -C "$APP" "${args[@]+"${args[@]}"}" "$@"
+}
+# run python with the bot's configuration loaded (values may contain spaces)
+py() { as_app bash -c 'set -a; . "$1/env"; set +a; shift; exec "$@"' _ "$ETC" "$APP/venv/bin/python" "$@"; }
+short()     { git_read log -1 --format='%h %s (%cr)' "${1:-HEAD}" 2>/dev/null || echo "unknown"; }
+wait_active() { local i; for i in $(seq 1 "${PGADSBOT_WAIT:-${1:-15}}"); do systemctl is-active --quiet "$SVC" && return 0; sleep 1; done; return 1; }
+
+install_files() {   # refresh systemd units and this very script from the freshly downloaded code
+  local f
+  for f in pgadsbot.service pgadsbot-backup.service pgadsbot-backup.timer; do
+    [[ -f "$APP/deploy/$f" ]] && install -m 644 "$APP/deploy/$f" "$UNIT_DIR/$f"
+  done
+  systemctl daemon-reload
+}
+self_update() {     # replace atomically (the running script keeps its old inode)
+  [[ -f "$APP/deploy/pgadsbot-cli.sh" ]] || return 0
+  cmp -s "$APP/deploy/pgadsbot-cli.sh" "$BIN" && return 0
+  cp "$APP/deploy/pgadsbot-cli.sh" "$BIN.new" && chmod 755 "$BIN.new" && mv -f "$BIN.new" "$BIN" \
+    && echo "  (management command refreshed)"
+}
+deps()      { as_app "$APP/venv/bin/pip" install -q -r "$APP/requirements.txt"; }
+
+do_update() {
+  need_root
+  [[ -d "$APP/.git" ]] || die "$APP is not a git checkout; re-run the installer."
+  local prev new
+  prev="$(git_read rev-parse HEAD)" || die "cannot read the current version of $APP"
+  echo "▶ Current version: $(short)   (branch: $BRANCH)"
+  echo "▶ Fetching the latest version..."
+  git_auth fetch --quiet origin "$BRANCH" || die "Could not fetch '$BRANCH' from GitHub (network, branch name or token?)."
+  new="$(git_read rev-parse "origin/$BRANCH")" || die "branch '$BRANCH' does not exist on GitHub"
+  if [[ "$prev" == "$new" ]]; then
+    echo "✓ Already up to date: $(short)"
+    if [[ "$BRANCH" != main ]] && git_auth fetch --quiet origin main 2>/dev/null; then
+      local ahead; ahead="$(git_read rev-list --count "HEAD..origin/main" 2>/dev/null || echo 0)"
+      [[ "$ahead" -gt 0 ]] && echo "⚠ This server follows branch '$BRANCH', but 'main' has $ahead newer commit(s)." \
+                               "Switch with:  sudo pgadsbot branch main"
+    fi
+    return 0
+  fi
+  (cd "$APP" && py -m pgadsbot.tools backup >/dev/null 2>&1) && echo "  (database backed up)"
+  git_auth reset --hard --quiet "origin/$BRANCH" || die "could not switch to the new version"
+  if ! deps; then
+    echo "✗ Installing libraries failed; rolling back..."; rollback "$prev"; exit 1
+  fi
+  install_files
+  systemctl restart "$SVC"
+  if wait_active 20; then
+    echo "✓ Updated: $(short $prev | cut -d' ' -f1)  →  $(short)"
+    echo "  $(git_read rev-list --count "$prev..HEAD" 2>/dev/null || echo '?') new commit(s)"
+    self_update
+  else
+    echo "✗ The service did not start with the new version; rolling back..."
+    journalctl -u "$SVC" -n 25 --no-pager 2>/dev/null
+    rollback "$prev"; exit 1
+  fi
+}
+rollback() {
+  git_auth reset --hard --quiet "$1"; deps; install_files; systemctl restart "$SVC"
+  wait_active 20 && echo "↩ Rolled back to $(short)" || echo "✗ Rollback also failed - check: pgadsbot logs"
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  status)
+    systemctl --no-pager status "$SVC" 2>&1 | head -15; echo
+    echo "Version: $(short)"; echo "Branch:  $BRANCH";;
+  version)  echo "$(short)  [branch: $BRANCH]";;
+  logs)     journalctl -u "$SVC" -n "${1:-100}" --no-pager -f;;
+  start|stop|restart) need_root; systemctl "$cmd" "$SVC" && echo "OK";;
+  config)
+    need_root
+    ed="${EDITOR:-}"; [[ -z $ed ]] && for ed in nano vim vi; do command -v "$ed" >/dev/null && break; done
+    "$ed" "$ETC/env" && systemctl restart "$SVC" && echo "Configuration applied.";;
+  backup)   need_root; (cd "$APP" && py -m pgadsbot.tools backup);;
+  restore)
+    need_root; f="${1:-}"; [[ -f "$f" ]] || die "Usage: pgadsbot restore /path/to/file.db"
+    systemctl stop "$SVC"; (cd "$APP" && py -m pgadsbot.tools restore "$f") && echo "Restored."; systemctl start "$SVC";;
+  update)   do_update;;
+  branch)
+    need_root
+    if [[ -z "${1:-}" ]]; then echo "Following branch: $BRANCH"; exit 0; fi
+    [[ "$1" =~ ^[A-Za-z0-9._/-]+$ ]] || die "invalid branch name"
+    printf 'REPO=%s\nBRANCH=%s\n' "$REPO" "$1" >"$ETC/install.conf"
+    BRANCH="$1"; echo "Now following branch: $BRANCH"; do_update;;
+  uninstall)
+    need_root
+    read -rp "Remove the bot and its service? (data in /var/lib/pgadsbot is kept) [y/N] " a
+    [[ "$a" =~ ^[yY]$ ]] || exit 0
+    systemctl disable --now "$SVC" pgadsbot-backup.timer 2>/dev/null
+    rm -f "$UNIT_DIR"/pgadsbot*.service "$UNIT_DIR"/pgadsbot*.timer "$BIN"
+    systemctl daemon-reload; rm -rf "$APP"
+    echo "Removed. (config: $ETC, data: /var/lib/pgadsbot)";;
+  *) cat <<H
+PGadsBot commands:
+  pgadsbot status          service status, version and branch
+  pgadsbot version         current version
+  pgadsbot logs [N]        live log
+  pgadsbot restart|stop|start
+  pgadsbot update          update (backs up first, rolls back automatically on failure)
+  pgadsbot branch [NAME]   show / switch the branch this server follows (e.g. main), then update
+  pgadsbot config          edit the settings file (.env) and restart
+  pgadsbot backup          backup the database now
+  pgadsbot restore FILE    restore a backup
+  pgadsbot uninstall
+H
+  ;;
+esac

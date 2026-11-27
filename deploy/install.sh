@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# PGadsBot interactive installer (Ubuntu / Debian).
+#   curl -fsSL https://raw.githubusercontent.com/mrclocks/pgadsbot/main/deploy/install.sh | sudo bash
+# (private repo: pass GH_TOKEN=<read-only token> to both curl -H "Authorization: token ..." and sudo)
+# Re-running is safe: it updates the code and keeps your existing configuration.
+set -euo pipefail
+
+REPO="${REPO:-mrclocks/pgadsbot}"
+BRANCH="${BRANCH:-main}"
+APP=/opt/pgadsbot
+ETC=/etc/pgadsbot
+DATA=/var/lib/pgadsbot
+USER_NAME=pgadsbot
+
+c_ok=$'\e[32m'; c_err=$'\e[31m'; c_dim=$'\e[2m'; c_b=$'\e[1m'; c_0=$'\e[0m'
+say()  { echo "${c_b}▶ $*${c_0}"; }
+ok()   { echo "${c_ok}✓ $*${c_0}"; }
+die()  { echo "${c_err}✗ $*${c_0}" >&2; exit 1; }
+# prompts must read from the terminal even when the script itself is piped
+TTY=/dev/tty
+[[ -r $TTY ]] || TTY=/dev/stdin
+ask() { # ask VAR "prompt" "default"
+  local __v="$1" __p="$2" __d="${3:-}" __a
+  read -r -p "$__p${__d:+ [$__d]}: " __a <"$TTY" || true
+  printf -v "$__v" '%s' "${__a:-$__d}"
+}
+
+[[ $EUID -eq 0 ]] || die "Run as root (use sudo)."
+command -v apt-get >/dev/null || die "Only Ubuntu/Debian is supported for now."
+command -v systemctl >/dev/null || die "systemd was not found."
+
+echo "${c_b}
+╔══════════════════════════════════╗
+║      PGadsBot installer          ║
+╚══════════════════════════════════╝${c_0}"
+
+# ---- 1. packages ---------------------------------------------------------
+say "Installing prerequisites (python3, git, curl)..."
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq python3 python3-venv python3-pip git curl ca-certificates >/dev/null
+python3 - <<'PY' || die "Python 3.11 or newer is required (found: $(python3 -V)). Ubuntu 22.04+ is recommended."
+import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)
+PY
+ok "Prerequisites are ready"
+
+# ---- 2. questions --------------------------------------------------------
+UPDATING=0
+[[ -f $ETC/env ]] && UPDATING=1
+
+GH_TOKEN="${GH_TOKEN:-}"
+if [[ -z $GH_TOKEN && -s $ETC/git-token ]]; then GH_TOKEN="$(cat $ETC/git-token)"; fi
+# public repo: no token needed. We only ask for one if anonymous access fails (private repo).
+if [[ -z $GH_TOKEN ]] && ! GIT_TERMINAL_PROMPT=0 git ls-remote "https://github.com/$REPO.git" HEAD >/dev/null 2>&1; then
+  echo
+  echo "${c_dim}The repository is not publicly readable. Enter a GitHub token with read access (Contents: Read).${c_0}"
+  ask GH_TOKEN "GitHub token"
+  [[ -n $GH_TOKEN ]] || die "A GitHub token is required."
+fi
+
+if [[ $UPDATING -eq 1 ]]; then
+  ask KEEP "Existing configuration found. Keep it? (y/n)" "y"
+  [[ $KEEP =~ ^[nN]$ ]] && UPDATING=0
+fi
+
+if [[ $UPDATING -eq 0 ]]; then
+  echo
+  while true; do
+    ask BOT_TOKEN "Bot token (from @BotFather)"
+    resp="$(curl -fsS --max-time 15 "https://api.telegram.org/bot${BOT_TOKEN}/getMe" 2>/dev/null || true)"
+    uname="$(printf '%s' "$resp" | python3 -c 'import sys,json
+try:
+    d=json.load(sys.stdin); print(d["result"]["username"] if d.get("ok") else "")
+except Exception: print("")')"
+    [[ -n $uname ]] && { ok "Bot found: @$uname"; break; }
+    echo "${c_err}Invalid token, or this server cannot reach Telegram. Try again.${c_0}"
+  done
+
+  echo
+  echo "${c_dim}Get your numeric Telegram id from @userinfobot. If you leave it empty, you can become the owner after install with /claim.${c_0}"
+  while true; do
+    ask OWNER_ID "Owner numeric Telegram id (optional)"
+    [[ -z $OWNER_ID || $OWNER_ID =~ ^[0-9]+$ ]] && break
+    echo "${c_err}Digits only.${c_0}"
+  done
+  CLAIM_CODE=""
+  if [[ -z $OWNER_ID ]]; then
+    CLAIM_CODE="$(python3 -c 'import secrets;print(secrets.token_hex(4))')"
+  fi
+  ask TZ_NAME "Time zone" "Asia/Tehran"
+  python3 -c "import zoneinfo,sys; zoneinfo.ZoneInfo(sys.argv[1])" "$TZ_NAME" 2>/dev/null \
+    || { echo "Invalid time zone; using Asia/Tehran."; TZ_NAME=Asia/Tehran; }
+fi
+
+# ---- 3. user, dirs, code -------------------------------------------------
+say "Creating system user and directories..."
+id -u $USER_NAME >/dev/null 2>&1 || useradd --system --home "$APP" --shell /usr/sbin/nologin $USER_NAME
+mkdir -p "$APP" "$ETC" "$DATA/backups"
+chown -R $USER_NAME:$USER_NAME "$DATA"
+if [[ -n $GH_TOKEN ]]; then
+  umask 077; printf '%s' "$GH_TOKEN" >"$ETC/git-token"; umask 022
+  chown $USER_NAME:$USER_NAME "$ETC/git-token"; chmod 600 "$ETC/git-token"
+else
+  rm -f "$ETC/git-token"
+fi
+printf 'REPO=%s\nBRANCH=%s\n' "$REPO" "$BRANCH" >"$ETC/install.conf"
+chown $USER_NAME:$USER_NAME "$APP"
+
+auth=()
+[[ -n $GH_TOKEN ]] && auth=(-c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)")
+git_app() { runuser -u $USER_NAME -- git "${auth[@]+"${auth[@]}"}" "$@"; }
+
+say "Downloading code from GitHub ($REPO @ $BRANCH)..."
+if [[ -d $APP/.git ]]; then
+  git_app -C "$APP" fetch --quiet origin "$BRANCH" || die "Download failed; check the token / repository access."
+  git_app -C "$APP" reset --hard --quiet "origin/$BRANCH"
+else
+  git_app clone --quiet --branch "$BRANCH" "https://github.com/$REPO.git" "$APP" \
+    || die "Clone failed; check the repository name, branch and token."
+fi
+ok "Code downloaded ($(git_app -C "$APP" log -1 --format=%h))"
+
+say "Creating the Python environment and installing libraries (may take a minute)..."
+runuser -u $USER_NAME -- python3 -m venv "$APP/venv"
+runuser -u $USER_NAME -- "$APP/venv/bin/pip" install -q --upgrade pip
+runuser -u $USER_NAME -- "$APP/venv/bin/pip" install -q -r "$APP/requirements.txt"
+ok "Libraries installed"
+
+# ---- 4. config -----------------------------------------------------------
+if [[ $UPDATING -eq 0 ]]; then
+  umask 077
+  cat >"$ETC/env" <<EOF
+BOT_TOKEN=$BOT_TOKEN
+OWNER_ID=$OWNER_ID
+CLAIM_CODE=$CLAIM_CODE
+DATA_DIR=$DATA
+TZ_NAME=$TZ_NAME
+LOG_LEVEL=INFO
+EOF
+  umask 022
+  chown root:$USER_NAME "$ETC/env"; chmod 640 "$ETC/env"
+  ok "Configuration saved ($ETC/env)"
+fi
+
+# ---- 5. services ---------------------------------------------------------
+say "Installing the systemd service and daily backup..."
+install -m 644 "$APP"/deploy/pgadsbot.service /etc/systemd/system/
+install -m 644 "$APP"/deploy/pgadsbot-backup.service /etc/systemd/system/
+install -m 644 "$APP"/deploy/pgadsbot-backup.timer /etc/systemd/system/
+install -m 755 "$APP"/deploy/pgadsbot-cli.sh /usr/local/bin/pgadsbot
+systemctl daemon-reload
+systemctl enable --now pgadsbot-backup.timer >/dev/null 2>&1
+systemctl enable pgadsbot >/dev/null 2>&1
+systemctl restart pgadsbot
+sleep 4
+if systemctl is-active --quiet pgadsbot; then
+  ok "The bot is running"
+else
+  journalctl -u pgadsbot -n 25 --no-pager || true
+  die "The service did not start; see the log above."
+fi
+
+# ---- 6. summary ----------------------------------------------------------
+source "$ETC/env" 2>/dev/null || true
+echo
+echo "${c_ok}${c_b}🎉 Installation complete!${c_0}"
+if [[ -z "${OWNER_ID:-}" && -n "${CLAIM_CODE:-}" ]]; then
+  echo "To become the owner, send this message to your bot:  ${c_b}/claim $CLAIM_CODE${c_0}"
+else
+  echo "Start the bot in Telegram and send /admin to open the admin panel."
+fi
+cat <<EOF
+
+Management commands:
+  pgadsbot status     service status
+  pgadsbot logs       live log
+  pgadsbot update     update to the latest version
+  pgadsbot config     edit settings
+  pgadsbot backup     backup the database now
+EOF
