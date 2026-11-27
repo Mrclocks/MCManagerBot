@@ -1,4 +1,5 @@
-"""Per-update middleware: register user, ban / maintenance gate, throttle, callback ack, input clean-up."""
+"""Per-update middleware: register user, ban / maintenance gate, language, forced channel join, throttle, callback ack,
+input clean-up."""
 from __future__ import annotations
 
 import time
@@ -10,10 +11,10 @@ from aiogram.types import CallbackQuery, Message, TelegramObject
 
 from .context import AppContext
 from .core import htmlutil, i18n
-from .ui import send
+from .services import force_join
+from .ui import send, show
 
 
-GROUP_COMMANDS = ("/settopic", "/setarchive")    # the only things the bot reacts to inside groups
 DENY_GAP = 60                                    # a banned user hears "you are banned" at most once a minute
 
 
@@ -48,14 +49,19 @@ class CoreMiddleware(BaseMiddleware):
         text = (getattr(event, "text", None) or "").strip()
         return text.split("@")[0].split(" ")[0] in ("/claim", "/language")
 
+    @staticmethod
+    def _join_exempt(event: TelegramObject) -> bool:
+        """Updates that must work before the user has joined the channels (language choice, the re-check)."""
+        if isinstance(event, CallbackQuery):
+            return (event.data or "").startswith(("lang:", "fj:"))
+        text = (getattr(event, "text", None) or "").strip()
+        return text.split("@")[0].split(" ")[0] in ("/claim", "/language")
+
     async def _handle(self, handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
                       event: TelegramObject, data: dict[str, Any], user) -> Any:
         chat = data.get("event_chat")
         if chat is not None and chat.type != "private":
-            # the bot only talks in private chats, except admin commands typed in a group
-            text = getattr(event, "text", None) or ""
-            if text.split("@")[0].split(" ")[0] not in GROUP_COMMANDS:
-                return None
+            return None                                  # the bot only talks in private chats
         upd = data.get("event_update")
         is_edit = upd is not None and upd.edited_message is not None
 
@@ -103,6 +109,17 @@ class CoreMiddleware(BaseMiddleware):
             if isinstance(event, Message):
                 await ctx.cleaner.drop_input(event.bot, event.chat.id, event.message_id)
             return None
+
+        # forced channel membership (admins exempt): nothing else works until the user has joined
+        if role is None and not is_edit and not self._join_exempt(event) and force_join.active(ctx):
+            chans = await force_join.missing(event.bot, ctx, user.id)
+            if chans:
+                if isinstance(event, CallbackQuery):
+                    await self._ack(event)
+                await show(event, ctx.texts.get("force_join"), force_join.markup(ctx, chans))
+                if isinstance(event, Message):
+                    await ctx.cleaner.drop_input(event.bot, event.chat.id, event.message_id)
+                return None
 
         # throttle (admins exempt)
         gap = ctx.settings.get("throttle_ms", 600) / 1000

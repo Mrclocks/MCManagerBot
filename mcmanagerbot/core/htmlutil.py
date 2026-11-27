@@ -4,7 +4,7 @@ from __future__ import annotations
 import html
 import re
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import InlineKeyboardMarkup, Message
 
 _TG_EMOJI = re.compile(r"<tg-emoji\b[^>]*>(.*?)</tg-emoji>", re.S)
 _TAGS = re.compile(r"<[^>]+>")

@@ -8,44 +8,41 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from .context import AppContext
 from .core import i18n
 from .core.utils import ascii_digits
+from .services.counters import pending_total
 
 MAX_PER_ROW = 4
-SYSTEM_CALLBACKS = {"ads": "ads:start", "support": "tk:open:support", "service": "tk:open:service",
-                    "donate": "pay:open:donate", "pay_service": "pay:open:service"}
+SYSTEM_CALLBACKS = {"feature": "tk:new:feature", "bug": "tk:new:bug", "pm": "tk:new:pm", "donate": "pay:open:donate"}
 
 
 # The main buttons of the bot: they can be switched on/off and restyled but never deleted.
 DEFAULT_ITEMS = [
-    # kind, payload, title (fa), title (en), sort, join_prev, style, enabled
-    ("ads", "", "📢 تبلیغات پاسارگارد", "📢 PasarGuard Ads", 10, 0, "primary", 1),
-    ("service", "", "🛎 درخواست خدمات", "🛎 Service request", 15, 1, "primary", 0),
-    ("url", "https://t.me/Pasar_Guard", "📣 کانال پاسارگارد", "📣 PasarGuard Channel", 20, 0, None, 1),
-    ("url", "https://t.me/PasarGuardGP", "💬 گروه پاسارگارد", "💬 PasarGuard Group", 30, 1, None, 1),
-    ("support", "", "🆘 پشتیبانی", "🆘 Support", 40, 0, "danger", 1),
-    ("pay_service", "", "💳 پرداخت خدمات", "💳 Service payment", 45, 0, "primary", 0),
-    ("donate", "", "💝 دونیت", "💝 Donate", 50, 1, "success", 0),
+    # kind, title (fa), title (en), sort, join_prev, style, enabled
+    ("feature", "💡 درخواست فیچر", "💡 Feature request", 10, 0, "primary", 1),
+    ("bug", "🐞 گزارش باگ", "🐞 Bug report", 20, 1, "primary", 1),
+    ("pm", "✉️ پیام شخصی", "✉️ Personal message", 30, 0, "primary", 1),
+    ("donate", "💝 دونیت", "💝 Donate", 40, 1, "success", 1),
 ]
 
 
 async def ensure_defaults(ctx: AppContext) -> int:
-    """Self-heal: the ads / support / service buttons always exist and are protected from deletion. Returns how many
-    had to be re-created. A button that exists - even switched off, renamed or restyled - is left as configured.
-    The channel/group link buttons are only protected, never re-created (an admin may have repointed them)."""
+    """Self-heal: the main buttons always exist and are protected from deletion. Returns how many had to be
+    re-created. A button that exists - even switched off, renamed or restyled - is left as configured."""
     created = 0
-    for kind, payload, fa, en, sort, join, style, enabled in DEFAULT_ITEMS:
-        if kind == "url":
-            await ctx.db.execute("UPDATE menu_items SET system=1 WHERE kind='url' AND payload=? AND parent_id IS NULL",
-                                 (payload,))
-            continue
+    for kind, fa, en, sort, join, style, enabled in DEFAULT_ITEMS:
         row = await ctx.db.fetchone("SELECT id FROM menu_items WHERE kind=?", (kind,))
         if row:
             await ctx.db.execute("UPDATE menu_items SET system=1 WHERE kind=?", (kind,))
             continue
         await ctx.db.execute(
             "INSERT INTO menu_items(parent_id, kind, title, title_en, payload, sort, join_prev, style, enabled, system) "
-            "VALUES(NULL,?,?,?,?,?,?,?,?,1)", (kind, fa, en, payload, sort, join, style, enabled))
+            "VALUES(NULL,?,?,?,'',?,?,?,?,1)", (kind, fa, en, sort, join, style, enabled))
         created += 1
     return created
+
+
+async def is_enabled(ctx: AppContext, kind: str) -> bool:
+    """Is the main-menu button of a section switched on? (a switched-off section refuses stale buttons too)"""
+    return bool(await ctx.db.scalar("SELECT 1 FROM menu_items WHERE kind=? AND enabled=1 LIMIT 1", (kind,)))
 
 
 async def items(ctx: AppContext, parent_id: int | None, only_enabled: bool = True):
@@ -113,15 +110,23 @@ async def apply_pattern(ctx: AppContext, parent_id: int | None, sizes: list[int]
     await ctx.db.batch([("UPDATE menu_items SET join_prev=? WHERE id=?", j) for j in joins])
 
 
+def parent_cb(parent_id: int | None) -> str:
+    """Callback that shows the menu a button lives in."""
+    return f"menu:i:{parent_id}" if parent_id else "menu:home"
+
+
 async def user_menu(ctx: AppContext, parent_id: int | None, role: str | None) -> InlineKeyboardMarkup:
     rows = layout(await items(ctx, parent_id))
     if parent_id is None:
         if ctx.settings.get("show_lang_button"):
             rows.append([InlineKeyboardButton(text=i18n.LANG_BUTTON, callback_data="lang:open")])
         if role and ctx.settings.get("show_admin_button"):
-            rows.append([ctx.buttons.make("admin_panel", "adm:home")])
+            total = await pending_total(ctx, role)
+            rows.append([ctx.buttons.make("admin_panel", "adm:home", count=f" ({total})" if total else "")])
     else:
-        rows.append([ctx.buttons.make("back", "menu:home"), ctx.buttons.make("home", "menu:home")])
+        # back = the menu this sub-menu lives in (not always the main menu)
+        grand = await ctx.db.scalar("SELECT parent_id FROM menu_items WHERE id=?", (parent_id,))
+        rows.append([ctx.buttons.make("back", parent_cb(grand)), ctx.buttons.make("home", "menu:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

@@ -1,30 +1,20 @@
 """Database backup delivered to the owner inside Telegram."""
 from __future__ import annotations
 
-import tempfile
-import time
-from pathlib import Path
-
 from aiogram import F, Router
 from aiogram.types import BufferedInputFile, CallbackQuery
 
 from ...context import AppContext
+from ...services.backup import make_backup_bytes
 from ...ui import ab, kb, show
 from .guards import guard
 
 router = guard(Router(name="admin-backup"), "backup")
 
 
-async def make_backup_bytes(ctx: AppContext) -> tuple[bytes, str]:
-    with tempfile.TemporaryDirectory() as d:
-        out = Path(d) / "backup.db"
-        await ctx.db.backup_to(out)
-        return out.read_bytes(), f"mcmanagerbot-{time.strftime('%Y%m%d-%H%M')}.db"
-
-
 async def screen(event, ctx: AppContext) -> None:
     auto = ctx.settings.get("backup_daily")
-    await show(event, "💾 <b>بکاپ</b>\n\nفایل دیتابیس شامل همه‌ی سفارش‌ها، کاربران و تنظیمات است. "
+    await show(event, "💾 <b>بکاپ</b>\n\nفایل دیتابیس شامل همه‌ی گفتگوها، پرداخت‌ها، کاربران و تنظیمات است. "
                       "آن را جای امن نگه دارید.\n\n"
                       f"ارسال خودکار روزانه به مالک: {'🟢 روشن' if auto else '⚪️ خاموش'}\n\n"
                       "<i>بازگردانی روی سرور: <code>sudo mcmanagerbot restore فایل.db</code></i>",

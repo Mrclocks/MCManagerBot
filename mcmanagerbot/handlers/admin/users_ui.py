@@ -1,5 +1,11 @@
-"""User directory: search, ban/unban, direct message."""
+"""User directory: search, profile, conversations, ban/unban, direct message.
+
+A profile can be opened from the list, from a search, from a conversation or from a payment; its back button
+returns there. The origin chain (see origins.py) travels as the last part of the callback data; none = the list.
+"""
 from __future__ import annotations
+
+import re
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
@@ -8,12 +14,34 @@ from aiogram.types import CallbackQuery, Message
 from ...context import AppContext
 from ...core import jdate
 from ...core.htmlutil import esc
+from ...core.ticket_defaults import CATEGORIES
 from ...core.utils import ascii_digits, fmt_usd
+from ...services import tickets
+from ...services.tickets import CAT_NAME, KIND_ICON, STATUS_NAMES
 from ...ui import ab, flash, kb, show
+from . import origins
 from .guards import guard
 from .inputs import ask, on_input
 
 router = guard(Router(name="admin-users"), "users")
+
+ACTIONS = ("ban", "msg", "tk")
+_ORIGIN = re.compile(r"^(s|[tp]\d+)(_\w+)?$")
+
+
+def profile_cb(uid: int, origin: str = "", action: str = "") -> str:
+    return origins.fit(f"usr:{uid}" + (f":{action}" if action else ""), origin)
+
+
+def back_of(origin: str) -> str:
+    first, rest = origins.split(origin)
+    if first == "s":
+        return "usr:search"
+    if first[:1] == "t" and first[1:].isdigit():
+        return origins.fit(f"tka:v:{first[1:]}", rest or "c")
+    if first[:1] == "p" and first[1:].isdigit():
+        return origins.fit(f"prq:v:{first[1:]}", rest or "c")
+    return "adm:usr"
 
 
 async def home(event, ctx: AppContext) -> None:
@@ -46,58 +74,78 @@ async def in_search(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -
         await flash(msg, "چیزی پیدا نشد.")
         return await home(msg, ctx)
     await show(msg, f"نتایج ({len(rows)}):", kb(
-        *[[ab(f"{u['first_name'] or u['id']}" + (f" @{u['username']}" if u["username"] else ""), f"usr:{u['id']}")]
-          for u in rows], [ab("🔙 بازگشت", "adm:usr")]))
+        *[[ab(f"{u['first_name'] or u['id']}" + (f" @{u['username']}" if u["username"] else ""), profile_cb(u["id"], "s"))]
+          for u in rows], [ab("🔙 بازگشت", "usr:search")]))
 
 
-async def detail(event, ctx: AppContext, uid: int) -> None:
+async def detail(event, ctx: AppContext, uid: int, origin: str = "") -> None:
     u = await ctx.db.fetchone("SELECT * FROM users WHERE id=?", (uid,))
     if not u:
-        return await home(event, ctx)
-    n = await ctx.db.scalar("SELECT COUNT(*) FROM orders WHERE user_id=?", (uid,), 0)
-    spent = await ctx.db.scalar("SELECT COALESCE(SUM(total),0) FROM orders WHERE user_id=? AND status IN "
-                                "('awaiting_ad','ad_review','ad_ready','publishing','active','finished')", (uid,), 0)
+        return await show(event, "این کاربر پیدا نشد.", kb([ab("🔙 بازگشت", back_of(origin))]))
+    n = await ctx.db.scalar("SELECT COUNT(*) FROM tickets WHERE user_id=?", (uid,), 0)
+    paid = await ctx.db.scalar("SELECT COALESCE(SUM(amount),0) FROM pay_requests WHERE user_id=? AND status='paid'",
+                               (uid,), 0)
     text = (f"👤 <b>{esc(u['first_name'])}</b>" + (f" (@{esc(u['username'])})" if u["username"] else "") +
             f"\nآیدی: <code>{uid}</code>\nعضویت: {jdate.fmt(u['created_at'], ctx.tz)}\n"
-            f"آخرین فعالیت: {jdate.fmt(u['last_seen'], ctx.tz)}\nسفارش‌ها: {n}  |  مجموع پرداخت: {fmt_usd(spent)}\n"
+            f"آخرین فعالیت: {jdate.fmt(u['last_seen'], ctx.tz)}\nگفتگوها: {n}  |  مجموع پرداخت تاییدشده: {fmt_usd(paid)}\n"
             f"وضعیت: {'⛔️ مسدود' if u['banned'] else '✅ عادی'}" + ("  (ربات را بلاک کرده)" if u["blocked"] else ""))
-    admin = await ctx.role_of(uid)
-    rows = [[ab("📨 ارسال پیام", f"usr:{uid}:msg")]]
+    rows = [[ab("📨 ارسال پیام", profile_cb(uid, origin, "msg"))]]
     if n:
-        rows.append([ab("📥 سفارش‌های کاربر", f"usr:{uid}:ord")])
-    if not admin:
-        rows.append([ab("✅ رفع مسدودی" if u["banned"] else "⛔️ مسدود کن", f"usr:{uid}:ban", None if u["banned"] else "danger")])
-    rows.append([ab("🔙 بازگشت", "adm:usr")])
+        rows.append([ab(f"🎫 گفتگوهای کاربر ({n})", profile_cb(uid, origin, "tk"))])
+    if not await ctx.role_of(uid):
+        rows.append([ab("✅ رفع مسدودی" if u["banned"] else "⛔️ مسدود کن", profile_cb(uid, origin, "ban"))])
+    rows.append([ab("🔙 بازگشت", back_of(origin))])
     await show(event, text, kb(*rows))
 
 
-@router.callback_query(F.data.regexp(r"^usr:\d+(:\w+)?$"))
+async def user_tickets(event, ctx: AppContext, uid: int, origin: str) -> None:
+    rows = await ctx.db.fetchall("SELECT * FROM tickets WHERE user_id=? ORDER BY updated_at DESC, id DESC LIMIT 15", (uid,))
+    await show(event, "🎫 گفتگوهای کاربر:", kb(
+        *[[ab(f"{KIND_ICON[t['kind']]} #{t['id']} • {CAT_NAME[t['category']]} • {STATUS_NAMES[t['status']]}",
+              origins.fit(f"tka:v:{t['id']}", origins.chain(f"u{uid}", origin)))] for t in rows],
+        [ab("🔙 بازگشت", profile_cb(uid, origin))]))
+
+
+def parse(data: str) -> tuple[int, str, str]:
+    """usr:<uid>[:<action>][:<origin>] -> (uid, action, origin)."""
+    parts = data.split(":")[1:]
+    uid, rest = int(parts[0]), parts[1:]
+    action = rest.pop(0) if rest and rest[0] in ACTIONS else ""
+    origin = rest[0] if rest and _ORIGIN.match(rest[0]) else ""
+    return uid, action, origin
+
+
+@router.callback_query(F.data.regexp(r"^usr:\d+(:\w+){0,2}$"))
 async def cb_user(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
-    parts = cb.data.split(":")
-    uid, action = int(parts[1]), (parts[2] if len(parts) > 2 else "")
+    uid, action, origin = parse(cb.data)
     if action == "ban" and not await ctx.role_of(uid):
         await ctx.db.execute("UPDATE users SET banned=1-banned WHERE id=?", (uid,))
         await ctx.audit(cb.from_user.id, "ban_toggle", str(uid))
     elif action == "msg":
-        return await ask(cb, state, "usr_msg", "📨 پیام خود را بفرستید (متن، عکس، فایل، ویس...؛ قالب‌بندی حفظ می‌شود).\n"
-                         "<i>کاربر می‌تواند با دکمه‌ی «پاسخ» جواب بدهد؛ گفتگو در بخش پشتیبانی ثبت می‌شود.</i>",
-                         f"usr:{uid}", uid=uid)
-    elif action == "ord":
-        rows = await ctx.db.fetchall("SELECT id, days, total, status FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 15", (uid,))
-        from ...services.orders import STATUS_NAMES
-        return await show(cb, "📥 سفارش‌های کاربر:", kb(
-            *[[ab(f"#{o['id']} • {o['days']} روز • {o['total']:g}$ • {STATUS_NAMES.get(o['status'], o['status'])}",
-                  f"ord:v:{o['id']}")] for o in rows], [ab("🔙 بازگشت", f"usr:{uid}")]))
-    await detail(cb, ctx, uid)
+        cats = [ab(CAT_NAME[c], origins.fit(f"usrm:{uid}:{c}", origin)) for c in CATEGORIES]
+        return await show(cb, "📨 پیام شما در کدام دسته‌بندی ثبت شود؟", kb(cats, [ab("🔙 بازگشت", profile_cb(uid, origin))]))
+    elif action == "tk":
+        return await user_tickets(cb, ctx, uid, origin)
+    await detail(cb, ctx, uid, origin)
+
+
+@router.callback_query(F.data.regexp(r"^usrm:\d+:(bot|migration|template)(:\w+)?$"))
+async def cb_msg_category(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    parts = cb.data.split(":")
+    uid, cat = int(parts[1]), parts[2]
+    origin = parts[3] if len(parts) > 3 and _ORIGIN.match(parts[3]) else ""
+    await ask(cb, state, "usr_msg", f"📨 پیام خود را بفرستید (دسته: {CAT_NAME[cat]}).\n"
+              "متن، عکس، فایل، ویس... قالب‌بندی حفظ می‌شود.\n"
+              "<i>کاربر می‌تواند با دکمه‌ی «پاسخ» جواب بدهد؛ گفتگو در «پیام‌های شخصی» ثبت می‌شود.</i>",
+              profile_cb(uid, origin, "msg"), uid=uid, cat=cat, origin=origin)
 
 
 @on_input("usr_msg")
 async def in_msg(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    from ...services import tickets
     if not tickets.content_type(msg):
         await flash(msg, "⚠️ این نوع پیام قابل ارسال نیست.")
     else:
-        tid = await tickets.admin_message(msg.bot, ctx, d["uid"], msg)
-        await flash(msg, f"✅ ارسال شد (تیکت #{tid})." if tid else "❌ ارسال نشد (کاربر ربات را بلاک کرده).")
+        tid = await tickets.admin_message(msg.bot, ctx, d["uid"], d.get("cat", "bot"), msg)
+        await flash(msg, f"✅ ارسال شد (گفتگوی #{tid})." if tid else "❌ ارسال نشد (کاربر ربات را بلاک کرده).")
         await ctx.audit(msg.from_user.id, "dm_user", str(d["uid"]))
-    await detail(msg, ctx, d["uid"])
+    await detail(msg, ctx, d["uid"], d.get("origin", ""))

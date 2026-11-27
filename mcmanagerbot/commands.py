@@ -5,8 +5,8 @@ import logging
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import (BotCommand, BotCommandScopeAllChatAdministrators, BotCommandScopeAllPrivateChats,
-                           BotCommandScopeChat, BotCommandScopeDefault, MenuButtonCommands)
+from aiogram.types import (BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeChat, BotCommandScopeDefault,
+                           MenuButtonCommands)
 
 from .core.i18n_en import COMMANDS_EN
 
@@ -14,20 +14,17 @@ log = logging.getLogger("mcmanagerbot.commands")
 
 COMMANDS_FA = {
     "start": "🏠 منوی اصلی ربات",
-    "ads": "📢 خرید تبلیغ در تاپیک پاسارگارد",
-    "myorders": "📥 سفارش‌های من و وضعیت تبلیغ‌هایم",
-    "support": "🆘 پیام به پشتیبانی",
+    "feature": "💡 درخواست فیچر",
+    "bug": "🐞 گزارش باگ",
+    "pm": "✉️ پیام شخصی به MrClock",
+    "donate": "💝 دونیت",
+    "mytickets": "📨 پیام‌های من و وضعیت آن‌ها",
     "help": "❓ راهنمای استفاده از ربات",
     "language": "🌐 تغییر زبان",
     "cancel": "✖️ لغو عملیات جاری و بازگشت به منو",
 }
-COMMANDS_EN = {**COMMANDS_EN, "language": "🌐 Change language"}
-ADMIN_FA = {"admin": "🛠 پنل مدیریت (سفارش‌ها، قیمت‌ها، ولت‌ها، تنظیمات)"}
-ADMIN_EN = {"admin": "🛠 Admin panel (orders, prices, wallets, settings)"}
-GROUP_FA = {"settopic": "📍 ثبت این تاپیک به‌عنوان مقصد انتشار تبلیغات",
-            "setarchive": "🗄 ثبت این گروه به‌عنوان آرشیو تبلیغات"}
-GROUP_EN = {"settopic": "📍 Use this topic as the ad publishing destination",
-            "setarchive": "🗄 Use this group as the ads archive"}
+ADMIN_FA = {"admin": "🛠 پنل مدیریت (پیام‌ها، پرداخت‌ها، تنظیمات)"}
+ADMIN_EN = {"admin": "🛠 Admin panel (messages, payments, settings)"}
 
 
 def _cmds(table: dict[str, str]) -> list[BotCommand]:
@@ -42,18 +39,11 @@ def admin_commands(lang: str) -> list[BotCommand]:
     return _cmds({**(COMMANDS_EN if lang == "en" else COMMANDS_FA), **(ADMIN_EN if lang == "en" else ADMIN_FA)})
 
 
-def group_commands(lang: str) -> list[BotCommand]:
-    return _cmds(GROUP_EN if lang == "en" else GROUP_FA)
-
-
 async def apply_defaults(bot: Bot) -> None:
     """Defaults for everyone: Persian, and English for Telegram clients in English. Plus the 'Menu' button."""
     for scope in (BotCommandScopeDefault(), BotCommandScopeAllPrivateChats()):
         await bot.set_my_commands(user_commands("fa"), scope=scope)
         await bot.set_my_commands(user_commands("en"), scope=scope, language_code="en")
-    scope = BotCommandScopeAllChatAdministrators()
-    await bot.set_my_commands(group_commands("fa"), scope=scope)
-    await bot.set_my_commands(group_commands("en"), scope=scope, language_code="en")
     await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
 
 

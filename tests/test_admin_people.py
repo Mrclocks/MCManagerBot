@@ -1,26 +1,25 @@
+"""Roles, statistics, user directory, broadcast and backups."""
 import asyncio
 
 from conftest import OWNER, USER
+from helpers import calls, callbacks
 from mcmanagerbot.handlers.admin import broadcast_ui
-from mcmanagerbot.services import scheduler
 from mcmanagerbot.handlers.admin.stats_ui import stats_text
-from test_phase3 import setup_shop
+from mcmanagerbot.services import scheduler
 
 APPROVER = 4004
 
 
-def calls(h, name):
-    return [d for n, d in h.session.calls if n == name]
-
-
-async def test_stats_revenue_and_counts(h):
-    await setup_shop(h)
-    await h.press("ads:days:7")
-    await h.press("ads:paid:1")
-    await h.say("receipt-123456")
-    await h.press("ord:ok:1", uid=OWNER)
+async def test_stats_count_conversations_and_donations(h):
+    await h.press("tk:new:bug")
+    await h.press("tk:cat:bug:bot")
+    await h.say("باگ")
+    await h.press("pay:amt:10")
+    await h.press("pay:paid:1")
+    await h.say("hash-123456")
+    await h.press("prq:ok:1", uid=OWNER)
     txt = await stats_text(h.ctx)
-    assert "کل: <b>12.6$</b>" in txt and "منتظر متن تبلیغ: 1" in txt
+    assert "🐞 گزارش باگ: 1 / 0 / 0" in txt and "کل: 10$" in txt
     await h.press("adm:stats", uid=OWNER)
     assert "آمار" in h.screen()[0]
 
@@ -28,49 +27,38 @@ async def test_stats_revenue_and_counts(h):
 async def test_roles_see_only_their_sections(h):
     await h.ctx.db.execute("INSERT INTO admins(user_id, role, added_at) VALUES(?, 'approver', 0)", (APPROVER,))
     await h.say("/admin", uid=APPROVER)
-    cbs = [b[1] for r in h.screen()[1] for b in r]
-    assert "adm:ord" in cbs and "adm:stats" in cbs
-    assert not any(c.startswith("adm:c:") for c in cbs)            # approver: only orders & stats
+    cbs = callbacks(h)
+    assert "adm:pq:h" in cbs and "adm:stats" in cbs and "adm:c:pay" in cbs
+    assert not {"adm:c:sys", "adm:c:look", "adm:c:people", "adm:c:join", "tka:k:bug"} & set(cbs)
     await h.press("adm:bk", uid=APPROVER)
     await h.press("adm:bc", uid=APPROVER)
     await h.press("adm:c:sys", uid=APPROVER)
     assert not calls(h, "SendDocument")
-    await h.say("/admin", uid=OWNER)
     await h.press("adm:c:people", uid=OWNER)
-    assert {"adm:usr", "adm:ad", "adm:bc"} <= {b[1] for r in h.screen()[1] for b in r}
-    await h.press("adm:c:sys", uid=OWNER)
-    assert {"adm:bk", "adm:log", "adm:st:tz"} <= {b[1] for r in h.screen()[1] for b in r}
-    # a plain admin (no "admins"/"backup" permission) does not see those entries
+    assert {"adm:usr", "adm:ad", "adm:bc"} <= set(callbacks(h))
     await h.ctx.db.execute("INSERT INTO admins(user_id, role, added_at) VALUES(5005, 'admin', 0)")
     await h.press("adm:c:people", uid=5005)
-    cb2 = {b[1] for r in h.screen()[1] for b in r}
-    assert "adm:ad" not in cb2 and "adm:usr" in cb2
+    assert "adm:ad" not in callbacks(h) and "adm:usr" in callbacks(h)
     await h.press("adm:c:sys", uid=5005)
-    assert "adm:bk" not in {b[1] for r in h.screen()[1] for b in r}
+    assert "adm:bk" not in callbacks(h)
 
 
 async def test_user_search_and_ban(h):
-    await h.say("/start")                      # registers USER
+    await h.say("/start")
     await h.press("adm:usr", uid=OWNER)
     await h.press("usr:search", uid=OWNER)
     await h.say("U2002", uid=OWNER)
-    assert f"usr:{USER}" in str(h.screen()[1])
-    await h.press(f"usr:{USER}:ban", uid=OWNER)
+    assert f"usr:{USER}:s" in callbacks(h)
+    await h.press(f"usr:{USER}:s", uid=OWNER)
+    assert "usr:search" in callbacks(h)                           # back = the search it came from
+    await h.press(f"usr:{USER}:ban:s", uid=OWNER)
     await h.say("/start")
     assert "محدود" in h.screen()[0]
     await h.press(f"usr:{USER}:ban", uid=OWNER)
     await h.say("/start")
     assert "خوش آمدید" in h.screen()[0]
-    # admins cannot be banned
-    await h.press(f"usr:{OWNER}:ban", uid=OWNER)
+    await h.press(f"usr:{OWNER}:ban", uid=OWNER)                  # admins cannot be banned
     assert await h.ctx.db.scalar("SELECT banned FROM users WHERE id=?", (OWNER,), 0) == 0
-
-
-async def test_direct_message_to_user(h):
-    await h.say("/start")
-    await h.press(f"usr:{USER}:msg", uid=OWNER)
-    await h.say("<سلام> از ادمین", uid=OWNER)
-    assert any(d["chat_id"] == USER and "سلام" in d["text"] for d in calls(h, "SendMessage"))
 
 
 async def test_broadcast_copy_to_all_and_marks_blocked(h, monkeypatch):

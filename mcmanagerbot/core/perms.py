@@ -5,12 +5,12 @@ ROLE_NAMES = {"owner": "👑 مالک", "admin": "🛡 ادمین", "approver": 
 
 # permission -> roles allowed
 _PERMS: dict[str, set[str]] = {
-    "orders": {"owner", "admin", "approver"},   # approve / reject orders
+    "payments": {"owner", "admin", "approver"},  # approve / reject donation and payment receipts
     "stats": {"owner", "admin", "approver"},
-    "settings": {"owner", "admin"},             # prices, wallets, menu, texts...
+    "settings": {"owner", "admin"},             # menu, texts, buttons, forced join, limits...
     "users": {"owner", "admin"},                # ban / unban
     "broadcast": {"owner", "admin"},
-    "support": {"owner", "admin"},              # answer support tickets / service requests
+    "support": {"owner", "admin"},              # answer feature requests, bug reports and personal messages
     "wallets": {"owner"},                       # payment addresses: owner only (money goes there)
     "admins": {"owner"},                        # manage admins
     "backup": {"owner"},

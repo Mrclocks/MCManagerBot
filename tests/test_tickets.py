@@ -1,0 +1,223 @@
+"""Feature requests, bug reports and personal messages: categories, delivery to admins, replies, counters."""
+from datetime import datetime
+
+from aiogram.types import Chat, Message, PhotoSize, Update
+
+from conftest import OWNER, USER
+from helpers import back_of, button, buttons, calls, callbacks, flat, sent_to
+
+APPROVER = 4004
+
+
+async def send_in(h, kind, cat, text="سلام، مشکل دارم", uid=USER):
+    await h.press(f"tk:new:{kind}", uid=uid)
+    await h.press(f"tk:cat:{kind}:{cat}", uid=uid)
+    await h.say(text, uid=uid)
+
+
+async def ticket(h, tid=1):
+    return await h.ctx.db.fetchone("SELECT * FROM tickets WHERE id=?", (tid,))
+
+
+async def test_every_section_asks_for_one_of_the_three_categories(h):
+    for kind in ("feature", "bug", "pm"):
+        await h.press(f"tk:new:{kind}")
+        cats = [b for b in buttons(h) if b[1].startswith("tk:cat:")]
+        assert [b[0] for b in cats] == ["🤖 بات", "🔄 مهاجرت", "🎨 تمپلیت"]
+        assert [b[1] for b in cats] == [f"tk:cat:{kind}:bot", f"tk:cat:{kind}:migration", f"tk:cat:{kind}:template"]
+        assert back_of(h) == "menu:home"                     # back from the picker = the main menu
+
+
+async def test_feature_request_is_stored_with_its_category_and_reaches_the_admin(h):
+    await h.press("tk:new:feature")
+    await h.press("tk:cat:feature:migration")
+    text = h.screen()[0]
+    assert "درخواست فیچر" in text and "مهاجرت" in text
+    assert back_of(h) == "tk:new:feature"                    # back from the prompt = the category picker
+    await h.say("لطفاً خروجی JSON اضافه کنید")
+    t = await ticket(h)
+    assert (t["kind"], t["category"], t["status"]) == ("feature", "migration", "open")
+    assert "ثبت شد" in h.screen()[0] and "#1" in h.screen()[0] and "مهاجرت" in h.screen()[0]
+    assert {"tk:close:1", "tk:mine", "menu:home"} <= set(callbacks(h))   # buttons that belong to the message
+    card = [d for d in sent_to(h, OWNER) if "درخواست فیچر #1" in d.get("text", "")][-1]
+    assert "🗂 دسته: <b>🔄 مهاجرت</b>" in card["text"] and "JSON" in card["text"]
+    cbs = {b["callback_data"] for row in card["reply_markup"]["inline_keyboard"] for b in row}
+    assert {"tka:r:1", "tka:c:1", "tka:x:1", "tka:p:1", "tka:v:1:c", f"usr:{USER}:t1"} == cbs
+
+
+async def test_follow_up_messages_join_the_same_item_and_a_new_request_opens_a_new_one(h):
+    await send_in(h, "bug", "bot", "اولین پیام")
+    await h.say("جزئیات بیشتر")
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM tickets") == 1
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM ticket_msgs WHERE ticket_id=1") == 2
+    await send_in(h, "bug", "template", "یک باگ دیگر")
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM tickets") == 2
+    assert (await ticket(h, 2))["category"] == "template"
+
+
+async def test_personal_messages_continue_the_open_conversation_of_the_category(h):
+    await send_in(h, "pm", "bot", "سلام")
+    await h.press("menu:home")
+    await h.press("tk:new:pm")
+    await h.press("tk:cat:pm:bot")
+    assert "باز است" in h.screen()[0] and "tk:close:1" in callbacks(h)
+    await h.say("ادامه‌ی گفتگو")
+    await send_in(h, "pm", "migration", "موضوع دیگر")
+    rows = await h.ctx.db.fetchall("SELECT id, category FROM tickets ORDER BY id")
+    assert [(r["id"], r["category"]) for r in rows] == [(1, "bot"), (2, "migration")]
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM ticket_msgs WHERE ticket_id=1") == 2
+
+
+async def test_open_limit_and_flood_limit(h):
+    await h.ctx.settings.set("ticket_max_open", 2)
+    await h.ctx.settings.set("ticket_max_pending", 2)
+    await send_in(h, "feature", "bot", "یک")
+    await send_in(h, "feature", "bot", "دو")
+    await h.say("سه")                                              # second unanswered message in ticket #2
+    await h.say("چهار")                                            # third: refused until an admin answers
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM ticket_msgs WHERE ticket_id=2") == 2
+    assert "صبر کنید" in calls(h, "SendMessage")[-1]["text"]
+    await h.press("tk:new:feature")
+    assert "2 درخواست فیچر باز" in h.screen()[0] and "tk:mine" in callbacks(h)
+    await h.press("tk:cat:feature:bot")                           # a stale category button is refused too
+    assert "2 درخواست فیچر باز" in h.screen()[0]
+
+
+async def test_admin_reply_close_reject_and_reopen(h):
+    await send_in(h, "bug", "migration", "دکمه کار نمی‌کند")
+    await h.press("tka:r:1", uid=OWNER)
+    await h.say("درست شد ✅", uid=OWNER)
+    reply = [d for d in sent_to(h, USER) if "پاسخ گزارش باگ" in d.get("text", "")][-1]
+    assert "درست شد" in reply["text"] and "مهاجرت" in reply["text"]
+    cbs = {b["callback_data"] for row in reply["reply_markup"]["inline_keyboard"] for b in row}
+    assert {"tk:reply:1", "tk:close:1", "tk:mine", "menu:home"} == cbs
+    assert (await ticket(h))["status"] == "answered"
+
+    await h.press("tk:reply:1")                                    # the user answers back
+    await h.say("ممنون")
+    assert (await ticket(h))["status"] == "open"
+
+    await h.press("tka:x:1", uid=OWNER)
+    await h.say("تکراری است", uid=OWNER)
+    t = await ticket(h)
+    assert t["status"] == "closed" and t["close_note"] == "تکراری است"
+    notice = [d for d in sent_to(h, USER) if "رد شد" in d.get("text", "")][-1]
+    assert "تکراری است" in notice["text"]
+    cbs = {b["callback_data"] for row in notice["reply_markup"]["inline_keyboard"] for b in row}
+    assert cbs == {"tk:new:bug", "menu:home"}
+    await h.press("tka:o:1", uid=OWNER)
+    assert (await ticket(h))["status"] == "open"
+
+
+async def test_user_closes_and_admins_are_told_with_a_details_button(h):
+    await send_in(h, "pm", "template")
+    await h.press("tk:close:1")
+    assert (await ticket(h))["status"] == "closed"
+    assert "tk:new:pm" in callbacks(h)
+    note = [d for d in sent_to(h, OWNER) if "را بست" in d.get("text", "")][-1]
+    assert note["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "tka:v:1:c"
+    await h.say("پیام بعد از بستن")                                 # the conversation is over: back to the menu
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM tickets") == 1 and "tk:new:pm" in callbacks(h)
+
+
+async def test_photo_is_copied_to_the_admin_with_its_header(h):
+    await h.press("tk:new:bug")
+    await h.press("tk:cat:bug:bot")
+    msg = Message(message_id=50, date=datetime.now(), chat=Chat(id=USER, type="private"), from_user=h.user(),
+                  photo=[PhotoSize(file_id="p", file_unique_id="u", width=1, height=1)], caption="اسکرین")
+    await h.dp.feed_update(h.bot, Update(update_id=500, message=msg))
+    copy = calls(h, "CopyMessage")[-1]
+    assert copy["chat_id"] == OWNER and "گزارش باگ #1" in copy["caption"] and "اسکرین" in copy["caption"]
+
+
+async def test_admin_counters_show_only_when_something_is_waiting(h):
+    await h.say("/admin", uid=OWNER)
+    labels = {b[1]: b[0] for b in buttons(h)}
+    assert labels["tka:k:feature"] == "💡 درخواست فیچر" and labels["tka:k:pm"] == "✉️ پیام شخصی"
+    await h.say("/start", uid=OWNER)
+    assert button(h, "adm:home")[0] == "🛠 پنل مدیریت"
+    await send_in(h, "feature", "bot")
+    await send_in(h, "feature", "template", "دومی")
+    await send_in(h, "pm", "migration")
+    await h.say("/admin", uid=OWNER)
+    labels = {b[1]: b for b in buttons(h)}
+    assert labels["tka:k:feature"][0] == "💡 درخواست فیچر (2)" and labels["tka:k:feature"][2] == "primary"
+    assert labels["tka:k:bug"][0] == "🐞 گزارش باگ"                # nothing waiting: no counter
+    assert labels["tka:k:pm"][0] == "✉️ پیام شخصی (1)"
+    await h.say("/start", uid=OWNER)
+    assert button(h, "adm:home")[0] == "🛠 پنل مدیریت (3)"
+    await h.press("tka:k:feature", uid=OWNER)                     # per category
+    labels = {b[1]: b[0] for b in buttons(h)}
+    assert labels["tka:l:feature:bot:o:0:h"] == "🤖 بات (1)" and labels["tka:l:feature:migration:o:0:h"] == "🔄 مهاجرت"
+    assert labels["tka:l:feature:all:o:0:h"] == "📋 همه‌ی دسته‌ها (2)"
+    await h.press("tka:r:1", uid=OWNER)                          # answered -> leaves the counter
+    await h.say("ok", uid=OWNER)
+    await h.say("/admin", uid=OWNER)
+    assert {b[1]: b[0] for b in buttons(h)}["tka:k:feature"] == "💡 درخواست فیچر (1)"
+
+
+async def test_admin_lists_are_filtered_by_kind_and_category(h):
+    await send_in(h, "feature", "bot", "f-bot")
+    await send_in(h, "bug", "bot", "b-bot")
+    await send_in(h, "feature", "template", "f-tpl")
+    await h.press("tka:l:feature:bot:o:0:h", uid=OWNER)
+    ids = [b[1] for b in buttons(h) if b[1].startswith("tka:v:")]
+    assert ids == ["tka:v:1:Lfboh0"]
+    await h.press("tka:l:feature:all:o:0:h", uid=OWNER)
+    ids = [b[1] for b in buttons(h) if b[1].startswith("tka:v:")]
+    assert ids == ["tka:v:3:Lfaoh0", "tka:v:1:Lfaoh0"]
+    await h.press("tka:v:3:Lfaoh0", uid=OWNER)
+    assert "🎨 تمپلیت" in h.screen()[0]
+    assert back_of(h) == "tka:l:feature:all:o:0:h"
+
+
+async def test_admin_direct_message_becomes_a_personal_conversation_in_a_category(h):
+    await h.say("/start")
+    await h.press(f"usr:{USER}:msg", uid=OWNER)
+    assert [b[1] for b in buttons(h)][:3] == [f"usrm:{USER}:bot", f"usrm:{USER}:migration", f"usrm:{USER}:template"]
+    await h.press(f"usrm:{USER}:template", uid=OWNER)
+    await h.say("سلام از MrClock", uid=OWNER)
+    t = await ticket(h)
+    assert (t["kind"], t["category"], t["status"]) == ("pm", "template", "answered")
+    assert any("سلام از MrClock" in d.get("text", "") for d in sent_to(h, USER))
+
+
+async def test_my_tickets_lists_and_opens_own_conversations_only(h):
+    await send_in(h, "bug", "bot", "مال من")
+    await send_in(h, "pm", "bot", "مال دیگری", uid=3003)
+    await h.say("/mytickets")
+    rows = [b for b in buttons(h) if b[1].startswith("tk:v:")]
+    assert [b[1] for b in rows] == ["tk:v:1"] and "گزارش باگ" in rows[0][0] and "بات" in rows[0][0]
+    await h.press("tk:v:1")
+    assert "مال من" in h.screen()[0] and back_of(h) == "tk:mine"
+    await h.press("tk:v:2")                                       # someone else's: refused
+    assert "بسته شده" in h.screen()[0]
+    await h.press("tk:close:2")
+    assert (await ticket(h, 2))["status"] == "open"
+
+
+async def test_approver_cannot_answer_conversations(h):
+    await h.ctx.db.execute("INSERT INTO admins(user_id, role, added_at) VALUES(?, 'approver', 0)", (APPROVER,))
+    await send_in(h, "bug", "bot")
+    assert not sent_to(h, APPROVER)
+    await h.press("tka:r:1", uid=APPROVER)
+    await h.say("نباید برسد", uid=APPROVER)
+    assert (await ticket(h))["status"] == "open"
+    await h.say("/admin", uid=APPROVER)
+    assert "tka:k:bug" not in callbacks(h) and "adm:pq:h" in callbacks(h)
+
+
+async def test_switched_off_section_refuses_even_old_buttons(h):
+    await h.ctx.db.execute("UPDATE menu_items SET enabled=0 WHERE kind='bug'")
+    await h.say("/start")
+    assert "tk:new:bug" not in [b[1] for b in flat(h.screen()[1])]
+    await h.press("tk:cat:bug:bot")
+    assert "غیرفعال" in h.screen()[0]
+    await h.say("/bug")
+    assert "غیرفعال" in h.screen()[0]
+
+
+async def test_hostile_text_is_escaped_for_the_admin(h):
+    await send_in(h, "feature", "bot", "<b>x</b> & <script>")
+    await h.press("tka:v:1:c", uid=OWNER)
+    assert "&lt;script&gt;" in h.screen()[0] and "<script>" not in h.screen()[0]

@@ -29,9 +29,24 @@ def kb(*rows: list[InlineKeyboardButton] | InlineKeyboardButton) -> InlineKeyboa
     return InlineKeyboardMarkup(inline_keyboard=out)
 
 
+# One colour language everywhere: confirming is green; going back, cancelling, rejecting and deleting are red.
+CONFIRM_MARKS = ("✅", "✔️", "☑️")
+DANGER_MARKS = ("🔙", "↩️", "✖️", "❌", "🚫", "🗑", "⛔️", "🏠")
+
+
+def auto_style(text: str) -> str | None:
+    """The colour a button gets from what it does (its leading emoji)."""
+    t = text.lstrip()
+    if t.startswith(CONFIRM_MARKS):
+        return "success"
+    if t.startswith(DANGER_MARKS):
+        return "danger"
+    return None
+
+
 def ab(text: str, cb: str, style: str | None = None) -> InlineKeyboardButton:
-    """Plain (admin-panel) button."""
-    return InlineKeyboardButton(text=text, callback_data=cb, style=style)
+    """Admin-panel button; without an explicit style it is coloured by its role (see `auto_style`)."""
+    return InlineKeyboardButton(text=text, callback_data=cb, style=style or auto_style(text))
 
 
 async def _with_fallback(call, text: str | None, markup: InlineKeyboardMarkup | None, **kw: Any):
@@ -47,7 +62,7 @@ async def _with_fallback(call, text: str | None, markup: InlineKeyboardMarkup | 
 
 
 async def send(bot: Bot, chat_id: int, text: str, markup: InlineKeyboardMarkup | None = None, *,
-               kind: str | None = None, ttl: int | None = None, order_id: int | None = None,
+               kind: str | None = None, ttl: int | None = None, req_id: int | None = None,
                ticket_id: int | None = None, **kw: Any) -> Message | None:
     """Send a message; never raises for Telegram-side problems (returns None instead), so one unreachable
     user can't break a loop that notifies many people.
@@ -79,7 +94,7 @@ async def send(bot: Bot, chat_id: int, text: str, markup: InlineKeyboardMarkup |
         if kind == "screen":
             await CLEANER.screen(bot, chat_id, sent.message_id)
         else:
-            await CLEANER.track(chat_id, sent.message_id, kind, ttl, order_id, ticket_id)
+            await CLEANER.track(chat_id, sent.message_id, kind, ttl, req_id=req_id, ticket_id=ticket_id)
     return sent
 
 

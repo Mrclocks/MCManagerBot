@@ -1,9 +1,8 @@
-"""Texts and buttons of the free-payment flows. EVERY section has its own set, so each stage of each section can
-be edited separately (and per language) from the admin panel:
+"""Texts and buttons of the payment flows. EVERY section has its own set, so each stage of each section can be
+edited separately (and per language) from the admin panel:
 
     dn_*  💝 دونیت            (donate)
-    sp_*  💳 پرداخت خدمات     (service payment)
-    rq_*  🧾 درخواست پرداخت   (payment request an admin sends from a support ticket)
+    rq_*  🧾 درخواست پرداخت   (payment request an admin sends under a conversation)
 """
 from __future__ import annotations
 
@@ -11,13 +10,12 @@ from .buttons import BtnDef, register as register_btn
 from .i18n_en import BTN_EN, TEXT_EN
 from .texts import TextDef, register as register_text
 
-PREFIX = {"donate": "dn", "service": "sp", "support": "rq"}
+PREFIX = {"donate": "dn", "support": "rq"}
 
 # per section: (group id, group title for the admin)
 SECTIONS = {
     "dn": ("pay_dn", "💝 دونیت", "دونیت"),
-    "sp": ("pay_sp", "💳 پرداخت خدمات", "پرداخت خدمات"),
-    "rq": ("pay_rq", "🧾 درخواست پرداخت (از پشتیبانی)", "درخواست پرداخت"),
+    "rq": ("pay_rq", "🧾 درخواست پرداخت (از گفتگو)", "درخواست پرداخت"),
 }
 
 V_ID = {"req_id": "شماره‌ی درخواست"}
@@ -28,7 +26,6 @@ V_REJ = {**V_ID, "reason": "دلیل رد"}
 # stage -> (admin title, variables)
 STAGES = {
     "intro": ("شروع (انتخاب مبلغ)", {"min": "حداقل مبلغ"}),
-    "ask_note": ("درخواست توضیح پرداخت", {}),
     "bad_amount": ("مبلغ نامعتبر", V_MM),
     "request": ("فاکتور و آدرس پرداخت", V_REQ),
     "ask_receipt": ("درخواست رسید", {}),
@@ -83,9 +80,9 @@ def _build() -> dict[str, dict[str, tuple[str, str]]]:
                  "💝 دونیت شما دریافت شد (#{req_id}). از حمایت شما بسیار سپاسگزاریم!",
                  "💝 Your donation was received (#{req_id}). Thank you so much for your support!")
     dn.update({
-        "intro": ("💝 <b>دونیت</b>\n\nممنون که حمایت می‌کنید! یکی از مبلغ‌ها را انتخاب کنید یا مبلغ دلخواه خود را "
+        "intro": ("💝 <b>دونیت</b>\n\nممنون که از پروژه‌های MrClock حمایت می‌کنید! یکی از مبلغ‌ها را انتخاب کنید یا مبلغ دلخواه خود را "
                   "(به دلار، حداقل {min}$) بفرستید.",
-                  "💝 <b>Donate</b>\n\nThank you for supporting us! Pick an amount or send your own "
+                  "💝 <b>Donate</b>\n\nThank you for supporting MrClock's projects! Pick an amount or send your own "
                   "(in USD, at least {min}$)."),
         "bad_amount": ("⚠️ یک مبلغ معتبر به دلار بفرستید (عدد، حداقل {min}$ و حداکثر {max}$).",
                        "⚠️ Send a valid amount in USD (a number, at least {min}$ and at most {max}$)."),
@@ -96,26 +93,6 @@ def _build() -> dict[str, dict[str, tuple[str, str]]]:
                      "⚠️ You have {count} pending donations; please complete or cancel them first."),
     })
     out["dn"] = dn
-
-    sp = _common("sp", "پرداخت خدمات", "service payment",
-                 "✅ پرداخت شما تایید شد (پرداخت خدمات #{req_id}). ممنون از شما 🙏",
-                 "✅ Your payment was approved (service payment #{req_id}). Thank you 🙏")
-    sp.update({
-        "intro": ("💳 <b>پرداخت خدمات</b>\n\nمبلغ پرداخت را به دلار بفرستید (حداقل {min}$).",
-                  "💳 <b>Service payment</b>\n\nSend the amount to pay in USD (at least {min}$)."),
-        "ask_note": ("📝 توضیح کوتاه بنویسید: بابت چه خدمتی پرداخت می‌کنید؟\n(یا یک «-» بفرستید تا رد شود)",
-                     "📝 Write a short note: what service are you paying for?\n(or send “-” to skip)"),
-        "bad_amount": ("⚠️ یک مبلغ معتبر به دلار بفرستید (عدد، حداقل {min}$ و حداکثر {max}$).",
-                       "⚠️ Send a valid amount in USD (a number, at least {min}$ and at most {max}$)."),
-        "request": ("💳 <b>پرداخت خدمات</b> — #{req_id}\n\n💰 مبلغ: <b>{amount}</b>{note_line_html}\n\n"
-                    + _PAY_FA.format(where="آدرس"),
-                    "💳 <b>Service payment</b> — #{req_id}\n\n💰 Amount: <b>{amount}</b>{note_line_html}\n\n"
-                    + _PAY_EN.format(where="address")),
-        "off": ("⏳ پرداخت خدمات فعلاً غیرفعال است.", "⏳ Service payments are currently turned off."),
-        "too_many": ("⚠️ شما {count} پرداخت خدمات در انتظار دارید؛ لطفاً ابتدا آن‌ها را تکمیل یا لغو کنید.",
-                     "⚠️ You have {count} pending service payments; please complete or cancel them first."),
-    })
-    out["sp"] = sp
 
     rq = _common("rq", "درخواست پرداخت", "payment request",
                  "✅ پرداخت شما تایید شد (درخواست پرداخت #{req_id}). ممنون از شما 🙏",

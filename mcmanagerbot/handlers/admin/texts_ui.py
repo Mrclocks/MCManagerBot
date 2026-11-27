@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, Message
 from ...context import AppContext
 from ...core import i18n
 from ...core.texts import GROUPS, TEXT_DEFS
-from ...core.htmlutil import esc, plain
+from ...core.htmlutil import esc
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input

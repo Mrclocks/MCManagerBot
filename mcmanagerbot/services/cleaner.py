@@ -3,14 +3,14 @@
 Every message the bot tracks has a kind:
   * screen  - the ONE interactive screen of a chat; showing a new screen removes the previous one.
   * notice  - short-lived information (warnings, "new user", ...); removed after its own lifetime.
-  * action  - a message with a button the user still has to use ("payment approved -> send your ad",
-              "renew"...). Never removed by time; it turns into the screen when its button is used.
-  * card    - admin order cards / ad previews; removed `cleanup_hours` after the order is decided.
-              Ticket cards are never removed (they are the support history) - only their buttons go.
-  * keep    - important records that are NEVER removed or overwritten: "your ad is published", support
-              replies, receipts, the buyer's own support messages, error reports, broadcast reports...
+  * action  - a message with a button the user still has to use (a payment request, "send a new receipt"...).
+              Never removed by time; it turns into the screen when its button is used.
+  * card    - admin payment cards; removed `cleanup_hours` after the payment is decided.
+              Conversation cards are never removed (they are the history) - only their buttons go.
+  * keep    - important records that are NEVER removed or overwritten: replies, receipts, the user's own
+              messages in a conversation, error reports, broadcast reports...
   * hold    - a user/admin message that must survive input clean-up for a while (e.g. a broadcast draft).
-Messages the user types are removed once handled unless they are protected (hold / keep / ad content).
+Messages the user types are removed once handled unless they are protected (hold / keep).
 
 Telegram lets a bot delete messages in a private chat only during the first 48 hours. Older messages
 can't be deleted, so instead of failing silently their buttons are stripped (stale buttons never linger)
@@ -49,7 +49,7 @@ class Cleaner:
 
     # ---- registration ---------------------------------------------------------------
     async def track(self, chat_id: int, message_id: int, kind: str, ttl: int | None = None,
-                    order_id: int | None = None, ticket_id: int | None = None) -> None:
+                    req_id: int | None = None, ticket_id: int | None = None) -> None:
         now = int(time.time())
         if kind == "notice" and ttl is not None and chat_id > 0:
             ttl = min(int(ttl), DELETE_WINDOW)
@@ -57,10 +57,10 @@ class Cleaner:
             ttl = None
         after = now + int(ttl) if ttl is not None else None
         await self.db.execute(
-            "INSERT INTO tracked(chat_id, message_id, kind, order_id, ticket_id, delete_after, created_at) "
+            "INSERT INTO tracked(chat_id, message_id, kind, req_id, ticket_id, delete_after, created_at) "
             "VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat_id, message_id) DO UPDATE SET kind=excluded.kind, "
-            "order_id=excluded.order_id, ticket_id=excluded.ticket_id, delete_after=excluded.delete_after, attempts=0",
-            (chat_id, message_id, kind, order_id, ticket_id, after, now))
+            "req_id=excluded.req_id, ticket_id=excluded.ticket_id, delete_after=excluded.delete_after, attempts=0",
+            (chat_id, message_id, kind, req_id, ticket_id, after, now))
 
     async def keep(self, chat_id: int, message_id: int, ticket_id: int | None = None) -> None:
         """Mark a message as important: never deleted, never overwritten by a new screen."""
@@ -108,11 +108,8 @@ class Cleaner:
         await self.track(chat_id, message_id, "hold", ttl)
 
     async def is_protected(self, chat_id: int, message_id: int) -> bool:
-        if await self.db.scalar("SELECT 1 FROM tracked WHERE chat_id=? AND message_id=? AND kind IN ('hold','keep')",
-                                (chat_id, message_id)):
-            return True
-        return bool(await self.db.scalar("SELECT 1 FROM ad_sources WHERE chat_id=? AND message_id=?",
-                                         (chat_id, message_id)))
+        return bool(await self.db.scalar(
+            "SELECT 1 FROM tracked WHERE chat_id=? AND message_id=? AND kind IN ('hold','keep')", (chat_id, message_id)))
 
     # ---- deletion -------------------------------------------------------------------
     async def drop_input(self, bot: Bot, chat_id: int, message_id: int) -> None:
@@ -121,7 +118,7 @@ class Cleaner:
             await self._delete(bot, chat_id, [message_id], tracked=False)
 
     async def delete_now(self, bot: Bot, chat_id: int, ids: list[int]) -> None:
-        """Delete messages that are no longer needed (e.g. an ad's source messages after publishing)."""
+        """Delete messages that are no longer needed (e.g. a broadcast draft after sending)."""
         if self.enabled and ids:
             await self._delete(bot, chat_id, ids)
 
@@ -155,12 +152,12 @@ class Cleaner:
         marks = ",".join("?" * len(ids))
         await self.db.execute(f"DELETE FROM tracked WHERE chat_id=? AND message_id IN ({marks})", (chat_id, *ids))
 
-    async def finalize_order(self, order_id: int) -> None:
-        """An order was decided: its admin cards/previews get a deletion time."""
+    async def finalize_request(self, req_id: int) -> None:
+        """A payment was decided: its admin cards get a deletion time (0 hours = keep them)."""
         hours = self.settings.get("cleanup_hours")
         if hours and hours > 0:
-            await self.db.execute("UPDATE tracked SET delete_after=? WHERE order_id=? AND kind='card'",
-                                  (int(time.time()) + hours * 3600, order_id))
+            await self.db.execute("UPDATE tracked SET delete_after=? WHERE req_id=? AND kind='card'",
+                                  (int(time.time()) + hours * 3600, req_id))
 
     async def sweep(self, bot: Bot, now: int | None = None) -> None:
         if not self.enabled:

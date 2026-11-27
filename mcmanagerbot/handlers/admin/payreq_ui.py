@@ -1,4 +1,4 @@
-"""Admin side of free payments: review receipts, lists, and creating a payment request from a support ticket."""
+"""Admin side of payments: review receipts, lists, and creating a payment request under a conversation."""
 from __future__ import annotations
 
 import time
@@ -8,15 +8,19 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
+from ...core.htmlutil import esc
 from ...core.perms import can
 from ...core.utils import fmt_usd, parse_number
 from ...services import payreq, tickets
 from ...ui import ab, flash, kb, send, show
+from . import origins
 from .guards import guard
 from .inputs import ask, on_input
+from .tickets_ui import detail as ticket_detail
+from .wallets_ui import valid_address
 
-router = guard(Router(name="admin-payreq"), "orders")               # review + lists (also approvers)
-create_router = guard(Router(name="admin-payreq-create"), "support")  # sending a request from a ticket
+router = guard(Router(name="admin-payreq"), "payments")             # review + lists (also approvers)
+create_router = guard(Router(name="admin-payreq-create"), "support")  # sending a request under a conversation
 
 PAGE = 8
 GROUPS = {
@@ -24,6 +28,8 @@ GROUPS = {
     "open": ("⏳ در انتظار پرداخت کاربر", ("awaiting_payment", "awaiting_receipt", "rejected")),
     "done": ("🗂 تاریخچه", ("paid", "cancelled", "expired")),
 }
+GROUP_CODE = {"pending": "p", "open": "o", "done": "d"}
+_GROUP_OF = {v: k for k, v in GROUP_CODE.items()}
 
 
 def _marks(states) -> str:
@@ -35,64 +41,81 @@ async def counts(ctx: AppContext) -> dict[str, int]:
             for g, (_, st) in GROUPS.items()}
 
 
+def home_cb(came_from: str) -> str:
+    return "adm:pq:h" if came_from == "h" else "adm:pq"
+
+
+def back_of(origin: str) -> str:
+    """Back target of a payment's detail screen: where it was opened from, else the pending list."""
+    first, rest = origins.split(origin)
+    if len(first) >= 4 and first[0] == "l" and first[1] in _GROUP_OF and first[2] in "hc" and first[3:].isdigit():
+        return f"prq:l:{_GROUP_OF[first[1]]}:{first[3:]}:{first[2]}"
+    if first[:1] == "t" and first[1:].isdigit():
+        return origins.fit(f"tka:v:{first[1:]}", rest or "c")
+    if first[:1] == "u" and first[1:].isdigit():
+        return origins.fit(f"usr:{first[1:]}", rest)
+    return "prq:l:pending:0:c"
+
+
 # ----------------------------------------------------------------------------- lists
-async def home(event, ctx: AppContext) -> None:
+async def home(event, ctx: AppContext, came_from: str = "c") -> None:
     c = await counts(ctx)
-    rows = [[ab(f"{label} ({c[g]})", f"prq:l:{g}:0")] for g, (label, _) in GROUPS.items()]
-    rows.append([ab("🔙 بازگشت", "adm:ord")])
-    await show(event, "💳 <b>پرداخت‌های آزاد</b>\nدونیت، پرداخت خدمات و درخواست‌های پرداختی که از پشتیبانی فرستاده‌اید.",
-               kb(*rows))
+    rows = [[ab(f"{label} ({c[g]})", f"prq:l:{g}:0:{came_from}")] for g, (label, _) in GROUPS.items()]
+    rows.append([ab("🔙 بازگشت", "adm:home" if came_from == "h" else "adm:c:pay")])
+    await show(event, "💳 <b>پرداخت‌ها</b>\nدونیت‌ها و درخواست‌های پرداختی که زیر گفتگوها فرستاده‌اید.", kb(*rows))
 
 
-@router.callback_query(F.data == "adm:pq")
+@router.callback_query(F.data.regexp(r"^adm:pq(:h)?$"))
 async def cb_home(cb: CallbackQuery, ctx: AppContext) -> None:
-    await home(cb, ctx)
+    await home(cb, ctx, "h" if cb.data.endswith(":h") else "c")
 
 
-@router.callback_query(F.data.regexp(r"^prq:l:\w+:\d+$"))
+@router.callback_query(F.data.regexp(r"^prq:l:(pending|open|done):\d+:[hc]$"))
 async def cb_list(cb: CallbackQuery, ctx: AppContext) -> None:
-    _, _, g, page_s = cb.data.split(":")
-    if g not in GROUPS:
-        return await home(cb, ctx)
+    _, _, g, page_s, came_from = cb.data.split(":")
     label, states = GROUPS[g]
     page = int(page_s)
     total = await ctx.db.scalar(f"SELECT COUNT(*) FROM pay_requests WHERE status IN ({_marks(states)})", states, 0)
     rows = await ctx.db.fetchall(
         f"SELECT p.*, u.first_name FROM pay_requests p LEFT JOIN users u ON u.id=p.user_id "
         f"WHERE p.status IN ({_marks(states)}) ORDER BY p.id DESC LIMIT ? OFFSET ?", (*states, PAGE, page * PAGE))
+    origin = f"l{GROUP_CODE[g]}{came_from}{page}"
     buttons = [[ab(f"{payreq.KIND_ICON[p['kind']]} #{p['id']} • {p['first_name'] or p['user_id']} • {fmt_usd(p['amount'])}",
-                   f"prq:v:{p['id']}")] for p in rows]
+                   f"prq:v:{p['id']}:{origin}")] for p in rows]
     nav = []
     if page > 0:
-        nav.append(ab("◀️", f"prq:l:{g}:{page - 1}"))
+        nav.append(ab("◀️", f"prq:l:{g}:{page - 1}:{came_from}"))
     if (page + 1) * PAGE < total:
-        nav.append(ab("▶️", f"prq:l:{g}:{page + 1}"))
+        nav.append(ab("▶️", f"prq:l:{g}:{page + 1}:{came_from}"))
     if nav:
         buttons.append(nav)
-    buttons.append([ab("🔙 بازگشت", "adm:pq")])
+    buttons.append([ab("🔙 بازگشت", home_cb(came_from))])
     await show(cb, f"{label} — {total} مورد" + ("" if rows else "\n\n<i>موردی نیست.</i>"), kb(*buttons))
 
 
-async def detail(event, ctx: AppContext, rid: int) -> None:
+async def detail(event, ctx: AppContext, rid: int, origin: str = "c") -> None:
     r = await payreq.get(ctx, rid)
     if not r:
-        return await home(event, ctx)
+        return await show(event, "این پرداخت پیدا نشد.", kb([ab("🔙 بازگشت", back_of(origin))]))
     rows = []
     if r["status"] == "pending_review":
-        rows.append([ab("✅ تایید", f"prq:ok:{rid}", "success"), ab("❌ رد", f"prq:no:{rid}", "danger")])
+        rows.append([ab("✅ تایید", origins.fit(f"prq:ok:{rid}", origin), "success"),
+                     ab("❌ رد", origins.fit(f"prq:no:{rid}", origin), "danger")])
     if r["receipt_kind"] in ("photo", "document"):
         rows.append([ab("🖼 نمایش رسید", f"prq:rcpt:{rid}")])
     if r["status"] in payreq.OPEN:
-        rows.append([ab("🚫 لغو درخواست", f"prq:cx:{rid}", "danger")])
+        rows.append([ab("🚫 لغو درخواست", origins.fit(f"prq:cx:{rid}", origin))])
+    here = origins.chain(f"p{rid}", origin)
     if r["ticket_id"]:
-        rows.append([ab("🎫 تیکت", f"tka:v:{r['ticket_id']}")])
-    rows.append([ab("🔙 بازگشت", "adm:pq")])
+        rows.append([ab("🎫 گفتگو", origins.fit(f"tka:v:{r['ticket_id']}", here))])
+    rows.append([ab("👤 پروفایل کاربر", origins.fit(f"usr:{r['user_id']}", here))])
+    rows.append([ab("🔙 بازگشت", back_of(origin))])
     await show(event, await payreq.card(ctx, r, limit=3500), kb(*rows))
 
 
-@router.callback_query(F.data.regexp(r"^prq:v:\d+$"))
+@router.callback_query(F.data.regexp(r"^prq:v:\d+(:\w+)?$"))
 async def cb_view(cb: CallbackQuery, ctx: AppContext) -> None:
-    await detail(cb, ctx, int(cb.data.split(":")[2]))
+    await detail(cb, ctx, int(cb.data.split(":")[2]), origins.of(cb.data))
 
 
 @router.callback_query(F.data.regexp(r"^prq:rcpt:\d+$"))
@@ -106,46 +129,45 @@ async def cb_receipt(cb: CallbackQuery, ctx: AppContext) -> None:
 
 # ----------------------------------------------------------------------------- decisions
 def by(event) -> str:
-    from ...core.htmlutil import esc
     return esc(event.from_user.full_name)
 
 
-@router.callback_query(F.data.regexp(r"^prq:ok:\d+$"))
+@router.callback_query(F.data.regexp(r"^prq:ok:\d+(:\w+)?$"))
 async def cb_ok(cb: CallbackQuery, ctx: AppContext) -> None:
-    rid = int(cb.data.split(":")[2])
+    rid, origin = int(cb.data.split(":")[2]), origins.of(cb.data)
     if not await payreq.transition(ctx, rid, ("pending_review",), "paid", decided_by=cb.from_user.id,
                                    decided_at=int(time.time())):
         await cb.answer("این پرداخت قبلاً بررسی شده یا دیگر در انتظار تایید نیست.", show_alert=True)
-        await payreq.refresh_cards(cb.bot, ctx, rid, final=True)
-        return await detail(cb, ctx, rid)
+        return await detail(cb, ctx, rid, origin)
     r = await payreq.get(ctx, rid)
     await ctx.audit(cb.from_user.id, "payreq_approve", f"#{rid} {r['kind']} {r['amount']}")
     async with ctx.speak(r["user_id"]):
         text = payreq.t(ctx, r["kind"], "approved", req_id=rid)
-    await send(cb.bot, r["user_id"], text, kind="keep")
+        markup = kb([ctx.buttons.make("home", "menu:home")])
+    await send(cb.bot, r["user_id"], text, markup, kind="keep")
     await payreq.refresh_cards(cb.bot, ctx, rid, f"✅ تایید شد — {by(cb)}", final=True)
-    await detail(cb, ctx, rid)
+    await detail(cb, ctx, rid, origin)
 
 
-@router.callback_query(F.data.regexp(r"^prq:no:\d+$"))
+@router.callback_query(F.data.regexp(r"^prq:no:\d+(:\w+)?$"))
 async def cb_no(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
-    rid = int(cb.data.split(":")[2])
+    rid, origin = int(cb.data.split(":")[2]), origins.of(cb.data)
     r = await payreq.get(ctx, rid)
     if not r or r["status"] != "pending_review":
         return await cb.answer("این پرداخت دیگر در انتظار تایید نیست.", show_alert=True)
     await ask(cb, state, "pq_reject", f"❌ دلیل رد پرداخت #{rid} را بنویسید (برای کاربر ارسال می‌شود).\n"
-              "برای دلیل پیش‌فرض یک نقطه «.» بفرستید.", f"prq:v:{rid}", rid=rid)
+              "برای دلیل پیش‌فرض یک نقطه «.» بفرستید.", origins.fit(f"prq:v:{rid}", origin), rid=rid, origin=origin)
 
 
 @on_input("pq_reject")
 async def in_reject(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    rid = d["rid"]
+    rid, origin = d["rid"], d.get("origin", "c")
     reason = (msg.text or "").strip()
     reason = "پرداخت پیدا نشد یا رسید معتبر نیست." if reason in (".", "") else reason[:300]
     if not await payreq.transition(ctx, rid, ("pending_review",), "rejected", reject_reason=reason,
                                    decided_by=msg.from_user.id, decided_at=int(time.time())):
         await flash(msg, "این پرداخت قبلاً بررسی شده است.")
-        return await detail(msg, ctx, rid)
+        return await detail(msg, ctx, rid, origin)
     r = await payreq.get(ctx, rid)
     await ctx.audit(msg.from_user.id, "payreq_reject", f"#{rid}: {reason}")
     async with ctx.speak(r["user_id"]):
@@ -154,19 +176,19 @@ async def in_reject(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -
                     [payreq.btn(ctx, r["kind"], "cancel", f"pay:cancel:{rid}")])
     await send(msg.bot, r["user_id"], text, markup, kind="action")
     await payreq.refresh_cards(msg.bot, ctx, rid, f"❌ رد شد — {by(msg)}", final=True)
-    await detail(msg, ctx, rid)
+    await detail(msg, ctx, rid, origin)
 
 
-@router.callback_query(F.data.regexp(r"^prq:cx:\d+$"))
+@router.callback_query(F.data.regexp(r"^prq:cx:\d+(:\w+)?$"))
 async def cb_cancel(cb: CallbackQuery, ctx: AppContext) -> None:
-    rid = int(cb.data.split(":")[2])
+    rid, origin = int(cb.data.split(":")[2]), origins.of(cb.data)
     await show(cb, f"🚫 درخواست پرداخت #{rid} لغو شود؟ (به کاربر اطلاع داده می‌شود)",
-               kb([ab("✅ بله، لغو کن", f"prq:cxok:{rid}", "danger"), ab("↩️ نه", f"prq:v:{rid}")]))
+               kb([ab("✅ بله، لغو کن", origins.fit(f"prq:cxok:{rid}", origin)), ab("↩️ نه", origins.fit(f"prq:v:{rid}", origin))]))
 
 
-@router.callback_query(F.data.regexp(r"^prq:cxok:\d+$"))
+@router.callback_query(F.data.regexp(r"^prq:cxok:\d+(:\w+)?$"))
 async def cb_cancel_ok(cb: CallbackQuery, ctx: AppContext) -> None:
-    rid = int(cb.data.split(":")[2])
+    rid, origin = int(cb.data.split(":")[2]), origins.of(cb.data)
     if await payreq.transition(ctx, rid, payreq.OPEN, "cancelled", decided_by=cb.from_user.id,
                                decided_at=int(time.time())):
         r = await payreq.get(ctx, rid)
@@ -175,86 +197,97 @@ async def cb_cancel_ok(cb: CallbackQuery, ctx: AppContext) -> None:
             text = payreq.t(ctx, r["kind"], "cancelled", req_id=rid)
         await send(cb.bot, r["user_id"], text, kind="notice", ttl=86400)
         await payreq.refresh_cards(cb.bot, ctx, rid, f"🚫 لغو شد — {by(cb)}", final=True)
-    await detail(cb, ctx, rid)
+    await detail(cb, ctx, rid, origin)
 
 
-# ----------------------------------------------------------------------------- create from a support ticket
+# ----------------------------------------------------------------------------- create under a conversation
 def manual_allowed(ctx: AppContext, role: str | None) -> bool:
     return can(role, "wallets") or bool(ctx.settings.get("manual_wallet_admins"))
 
 
-@create_router.callback_query(F.data.regexp(r"^tka:p:\d+$"))
-async def cb_start(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
-    tid = int(cb.data.split(":")[2])
-    t = await tickets.get(ctx, tid)
-    if not t or t["status"] == "closed":
-        return await cb.answer("این تیکت بسته شده است.", show_alert=True)
-    if not await payreq.all_wallets(ctx) and not manual_allowed(ctx, await ctx.role_of(cb.from_user.id)):
-        return await cb.answer("هیچ ولت فعالی ثبت نشده است (پنل ← فروش و پرداخت).", show_alert=True)
-    await ask(cb, state, "pq_amount", f"💳 <b>درخواست پرداخت برای تیکت #{tid}</b>\n\n"
-              "مبلغ را به <b>دلار</b> بفرستید (مثلاً <code>25</code> یا <code>12.5</code>).", f"tka:v:{tid}", tid=tid)
+def ticket_back(d: dict) -> str:
+    return origins.fit(f"tka:v:{d['tid']}", d.get("origin", "c"))
+
+
+NOTE_PROMPT = "📝 توضیح کوتاه برای کاربر بنویسید (بابت چه چیزی؟) یا یک نقطه «.» بفرستید."
+
+
+@create_router.callback_query(F.data.regexp(r"^tka:p:\d+(:\w+)?$"))
+async def cb_start(cb: CallbackQuery, ctx: AppContext, state: FSMContext, role: str | None) -> None:
+    tid, origin = int(cb.data.split(":")[2]), origins.of(cb.data)
+    row = await tickets.get(ctx, tid)
+    if not row or row["status"] == "closed":
+        return await cb.answer("این گفتگو بسته شده است.", show_alert=True)
+    if not await payreq.wallets(ctx) and not manual_allowed(ctx, role):
+        return await cb.answer("هیچ ولت فعالی ثبت نشده است (پنل ← دونیت و پرداخت ← ولت‌ها).", show_alert=True)
+    await ask(cb, state, "pq_amount", f"💳 <b>درخواست پرداخت برای گفتگوی #{tid}</b>\n\n"
+              "مبلغ را به <b>دلار</b> بفرستید (مثلاً <code>25</code> یا <code>12.5</code>).",
+              origins.fit(f"tka:v:{tid}", origin), tid=tid, origin=origin)
 
 
 @on_input("pq_amount")
 async def in_amount(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    tid = d["tid"]
+    tid, origin = d["tid"], d.get("origin", "c")
     v = parse_number(msg.text)
     if v is None or not 0 < v <= payreq.MAX_AMOUNT:
         await flash(msg, f"⚠️ مبلغ نامعتبر (بین 0.01 تا {payreq.MAX_AMOUNT}).")
-        return await ask(msg, state, "pq_amount", "💳 مبلغ را به دلار بفرستید.", f"tka:v:{tid}", tid=tid)
+        return await ask(msg, state, "pq_amount", "💳 مبلغ را به دلار بفرستید.", ticket_back(d), tid=tid, origin=origin)
     cents = int(round(v * 100))
     role = await ctx.role_of(msg.from_user.id)
-    wallets = await payreq.all_wallets(ctx)
-    rows = [[ab(f"{w['network']} — {w['address'][:6]}…{w['address'][-4:]}", f"prq:w:{tid}:{cents}:{w['id']}")]
+    wallets = await payreq.wallets(ctx)
+    rows = [[ab(f"{w['network']} — {w['address'][:6]}…{w['address'][-4:]}", origins.fit(f"prq:w:{tid}:{cents}:{w['id']}", origin))]
             for w in wallets]
     if manual_allowed(ctx, role):
-        rows.append([ab("✍️ وارد کردن آدرس دستی", f"prq:m:{tid}:{cents}")])
-    rows.append([ab("🔙 انصراف", f"tka:v:{tid}")])
+        rows.append([ab("✍️ وارد کردن آدرس دستی", origins.fit(f"prq:m:{tid}:{cents}", origin))])
+    rows.append([ab("🔙 بازگشت", origins.fit(f"tka:p:{tid}", origin)), ab("✖️ انصراف", ticket_back(d))])
     extra = "" if wallets else "\n\n⚠️ <i>ولتی ثبت نشده؛ آدرس را دستی وارد کنید.</i>"
     await show(msg, f"💳 مبلغ: <b>{fmt_usd(cents / 100)}</b>\nولت پرداخت را انتخاب کنید:{extra}", kb(*rows))
 
 
-@create_router.callback_query(F.data.regexp(r"^prq:w:\d+:\d+:\d+$"))
+@create_router.callback_query(F.data.regexp(r"^prq:w:\d+:\d+:\d+(:\w+)?$"))
 async def cb_wallet(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
-    _, _, tid, cents, wid = cb.data.split(":")
-    w = await ctx.db.fetchone("SELECT * FROM wallets WHERE id=? AND enabled=1", (int(wid),))
+    parts = cb.data.split(":")
+    tid, cents, wid = int(parts[2]), int(parts[3]), int(parts[4])
+    origin = parts[5] if len(parts) > 5 else "c"
+    w = await ctx.db.fetchone("SELECT * FROM wallets WHERE id=? AND enabled=1", (wid,))
     if not w:
         return await cb.answer("این ولت دیگر فعال نیست.", show_alert=True)
-    await ask(cb, state, "pq_note", "📝 توضیح کوتاه برای کاربر بنویسید (بابت چه چیزی؟) یا یک نقطه «.» بفرستید.",
-              f"tka:v:{tid}", tid=int(tid), cents=int(cents), network=w["network"], address=w["address"])
+    await ask(cb, state, "pq_note", NOTE_PROMPT, origins.fit(f"tka:v:{tid}", origin), tid=tid, cents=cents, origin=origin,
+              network=w["network"], address=w["address"])
 
 
-@create_router.callback_query(F.data.regexp(r"^prq:m:\d+:\d+$"))
+@create_router.callback_query(F.data.regexp(r"^prq:m:\d+:\d+(:\w+)?$"))
 async def cb_manual(cb: CallbackQuery, ctx: AppContext, state: FSMContext, role: str | None) -> None:
     if not manual_allowed(ctx, role):
         return await cb.answer("فقط مالک (یا ادمین‌هایی که مالک اجازه داده) می‌توانند آدرس دستی وارد کنند.",
                                show_alert=True)
-    _, _, tid, cents = cb.data.split(":")
+    parts = cb.data.split(":")
+    tid, cents = int(parts[2]), int(parts[3])
+    origin = parts[4] if len(parts) > 4 else "c"
     await ask(cb, state, "pq_man_net", "✍️ نام شبکه/ارز را بفرستید (مثلاً <code>USDT (TRC20)</code>).",
-              f"tka:v:{tid}", tid=int(tid), cents=int(cents))
+              origins.fit(f"tka:v:{tid}", origin), tid=tid, cents=cents, origin=origin)
 
 
 @on_input("pq_man_net")
 async def in_man_net(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    keep = {"tid": d["tid"], "cents": d["cents"], "origin": d.get("origin", "c")}
     net = (msg.text or "").strip()[:40]
     if not net:
         await flash(msg, "⚠️ نام خالی است.")
-        return await ask(msg, state, "pq_man_net", "✍️ نام شبکه/ارز را بفرستید.", f"tka:v:{d['tid']}", tid=d["tid"],
-                         cents=d["cents"])
-    await ask(msg, state, "pq_man_addr", f"✍️ آدرس ولت <b>{net}</b> را بفرستید.", f"tka:v:{d['tid']}",
-              tid=d["tid"], cents=d["cents"], network=net)
+        return await ask(msg, state, "pq_man_net", "✍️ نام شبکه/ارز را بفرستید.", ticket_back(d), **keep)
+    await ask(msg, state, "pq_man_addr", f"✍️ آدرس ولت <b>{esc(net)}</b> را بفرستید.", ticket_back(d),
+              network=net, **keep)
 
 
 @on_input("pq_man_addr")
 async def in_man_addr(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    from .wallets_ui import valid_address
+    keep = {"tid": d["tid"], "cents": d["cents"], "origin": d.get("origin", "c"), "network": d["network"]}
     addr = (msg.text or "").strip()
     if not valid_address(addr):
         await flash(msg, "⚠️ آدرس نامعتبر است.")
-        return await ask(msg, state, "pq_man_addr", f"✍️ آدرس ولت {d['network']} را بفرستید.", f"tka:v:{d['tid']}",
-                         tid=d["tid"], cents=d["cents"], network=d["network"])
-    await ask(msg, state, "pq_note", "📝 توضیح کوتاه برای کاربر بنویسید (بابت چه چیزی؟) یا یک نقطه «.» بفرستید.",
-              f"tka:v:{d['tid']}", tid=d["tid"], cents=d["cents"], network=d["network"], address=addr)
+        return await ask(msg, state, "pq_man_addr", f"✍️ آدرس ولت {esc(d['network'])} را بفرستید.", ticket_back(d),
+                         **keep)
+    await ask(msg, state, "pq_note", NOTE_PROMPT, ticket_back(d), address=addr, **keep)
 
 
 @on_input("pq_note")
@@ -262,23 +295,26 @@ async def in_note(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> 
     note = (msg.text or "").strip()
     note = "" if note in (".", "") else note[:200]
     tid = d["tid"]
-    t = await tickets.get(ctx, tid)
-    if not t or t["status"] == "closed":
-        await flash(msg, "این تیکت بسته شده است.")
+    row = await tickets.get(ctx, tid)
+    if not row or row["status"] == "closed":
+        await flash(msg, "این گفتگو بسته شده است.")
     else:
-        rid = await payreq.create(ctx, "support", t["user_id"], d["cents"] / 100, ticket_id=tid, note=note,
-                                  network=d["network"], address=d["address"], created_by=msg.from_user.id)
-        async with ctx.speak(t["user_id"]):
-            r = await payreq.get(ctx, rid)
-            text, markup = await payreq.request_text(ctx, r), payreq.user_markup(ctx, r)
-        sent = await send(msg.bot, t["user_id"], text, markup, kind="action", ticket_id=tid)
-        if sent is None:
-            await payreq.transition(ctx, rid, ("awaiting_payment",), "cancelled")
-            await flash(msg, "❌ ارسال نشد؛ کاربر ربات را بلاک کرده یا در دسترس نیست.")
-        else:
-            await tickets.add_msg(ctx, tid, "admin", t["user_id"], sent.message_id,
-                                  f"💳 درخواست پرداخت {fmt_usd(d['cents'] / 100)}", admin_id=msg.from_user.id)
-            await ctx.audit(msg.from_user.id, "payreq_create", f"#{rid} ticket #{tid} {d['cents'] / 100}$")
-            await flash(msg, f"✅ درخواست پرداخت #{rid} برای کاربر ارسال شد.", seconds=8)
-    from .tickets_ui import detail as ticket_detail
-    await ticket_detail(msg, ctx, tid, await ctx.role_of(msg.from_user.id))
+        await send_request(msg, ctx, row, d, note)
+    await ticket_detail(msg, ctx, tid, await ctx.role_of(msg.from_user.id), d.get("origin", "c"))
+
+
+async def send_request(msg: Message, ctx: AppContext, row, d: dict, note: str) -> None:
+    tid, amount = row["id"], d["cents"] / 100
+    rid = await payreq.create(ctx, "support", row["user_id"], amount, ticket_id=tid, note=note,
+                              network=d["network"], address=d["address"], created_by=msg.from_user.id)
+    async with ctx.speak(row["user_id"]):
+        r = await payreq.get(ctx, rid)
+        text, markup = await payreq.request_text(ctx, r), payreq.user_markup(ctx, r)
+    sent = await send(msg.bot, row["user_id"], text, markup, kind="action", ticket_id=tid, req_id=rid)
+    if sent is None:
+        await payreq.transition(ctx, rid, ("awaiting_payment",), "cancelled")
+        return await flash(msg, "❌ ارسال نشد؛ کاربر ربات را بلاک کرده یا در دسترس نیست.")
+    await tickets.add_msg(ctx, tid, "admin", row["user_id"], sent.message_id, f"💳 درخواست پرداخت {fmt_usd(amount)}",
+                          admin_id=msg.from_user.id)
+    await ctx.audit(msg.from_user.id, "payreq_create", f"#{rid} ticket #{tid} {amount}$")
+    await flash(msg, f"✅ درخواست پرداخت #{rid} برای کاربر ارسال شد.", seconds=8)

@@ -1,0 +1,107 @@
+"""Forced channel membership: users must be members of every enabled channel before they can use the bot.
+
+Membership is checked with getChatMember (the bot must be an admin of the channel). A positive answer is cached
+for a few minutes so menus stay fast. When the bot cannot check a channel at all (it was removed, the channel was
+deleted...), users are let through instead of being locked out, and the owners are warned (at most once an hour)."""
+from __future__ import annotations
+
+import logging
+import re
+import time
+
+from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import InlineKeyboardMarkup
+
+from ..context import AppContext
+from ..core.htmlutil import esc
+from ..ui import ab, kb, send
+
+log = logging.getLogger("mcmanagerbot.force_join")
+
+JOINED = {"member", "administrator", "creator"}
+MEMBER_TTL = 600                 # seconds a positive membership answer is trusted
+ALERT_GAP = 3600                 # at most one "cannot check the channel" warning per channel and hour
+CACHE_LIMIT = 50000
+
+_members: dict[tuple[int, str], float] = {}
+_alerts: dict[str, float] = {}
+_USERNAME = re.compile(r"^@?([A-Za-z][A-Za-z0-9_]{3,31})$")
+_LINK = re.compile(r"^(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z][A-Za-z0-9_]{3,31})/?$")
+
+
+def parse_chat(text: str) -> str | None:
+    """'@name' / 'name' / 't.me/name' / '-100123' -> the chat reference getChatMember accepts; None if invalid."""
+    t = (text or "").strip()
+    if re.fullmatch(r"-100\d{5,}", t):
+        return t
+    m = _USERNAME.match(t) or _LINK.match(t)
+    return f"@{m.group(1)}" if m else None
+
+
+def valid_link(url: str) -> bool:
+    return url.startswith(("https://t.me/", "http://t.me/", "https://telegram.me/")) and " " not in url
+
+
+def channels(ctx: AppContext, only_enabled: bool = True) -> list[dict]:
+    items = ctx.settings.get("force_join_channels") or []
+    return [c for c in items if c.get("enabled", True) or not only_enabled]
+
+
+def active(ctx: AppContext) -> bool:
+    return bool(ctx.settings.get("force_join_enabled")) and bool(channels(ctx))
+
+
+def forget(user_id: int | None = None) -> None:
+    """Drop cached answers (all of them, or one user's) - e.g. after the channel list changed."""
+    if user_id is None:
+        _members.clear()
+        _alerts.clear()
+        return
+    for key in [k for k in _members if k[0] == user_id]:
+        _members.pop(key, None)
+
+
+async def _alert_owners(bot: Bot, ctx: AppContext, chat: str, error: str) -> None:
+    now = time.monotonic()
+    if now - _alerts.get(chat, -ALERT_GAP) < ALERT_GAP:
+        return
+    _alerts[chat] = now
+    for owner in await ctx.admin_ids("settings"):
+        await send(bot, owner, f"⚠️ <b>عضویت اجباری:</b> ربات نمی‌تواند عضویت کانال <code>{esc(chat)}</code> را بررسی کند "
+                               f"(<code>{esc(error[:150])}</code>).\nتا رفع مشکل، کاربران بدون بررسی وارد می‌شوند. "
+                               "ربات را ادمین کانال کنید.", kb([ab("📣 تنظیمات عضویت اجباری", "adm:fj")]),
+                   kind="notice", ttl=6 * 3600)
+
+
+async def is_member(bot: Bot, ctx: AppContext, user_id: int, chat: str) -> bool:
+    key = (user_id, chat)
+    now = time.monotonic()
+    if _members.get(key, 0) > now:
+        return True
+    try:
+        member = await bot.get_chat_member(chat, user_id)
+    except TelegramAPIError as e:
+        log.warning("cannot check membership of %s in %s: %s", user_id, chat, e)
+        await _alert_owners(bot, ctx, chat, str(e))
+        return True                                   # fail open: a broken setup must not lock every user out
+    joined = member.status in JOINED or (member.status == "restricted" and bool(getattr(member, "is_member", False)))
+    if joined:
+        if len(_members) > CACHE_LIMIT:
+            _members.clear()
+        _members[key] = now + MEMBER_TTL
+    return joined
+
+
+async def missing(bot: Bot, ctx: AppContext, user_id: int) -> list[dict]:
+    """The enabled channels this user has not joined yet."""
+    if not active(ctx):
+        return []
+    return [c for c in channels(ctx) if not await is_member(bot, ctx, user_id, c["chat"])]
+
+
+def markup(ctx: AppContext, chans: list[dict]) -> InlineKeyboardMarkup:
+    rows = [[ctx.buttons.make("force_join_open", url=c["url"], title=c.get("title") or c["chat"])]
+            for c in chans if c.get("url")]
+    rows.append([ctx.buttons.make("force_join_check", "fj:check")])
+    return kb(*rows)

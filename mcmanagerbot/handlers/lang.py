@@ -9,6 +9,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from .. import commands
 from ..context import AppContext
 from ..core import i18n
+from ..services import force_join
 from ..ui import kb, show
 from .start import send_home
 
@@ -45,4 +46,7 @@ async def cb_set(cb: CallbackQuery, ctx: AppContext, role: str | None, state: FS
     await ctx.set_lang(cb.from_user.id, code)
     with i18n.lang_ctx(code):                    # everything below already speaks the new language
         await commands.set_for_user(cb.bot, cb.from_user.id, code, role is not None)
+        chans = await force_join.missing(cb.bot, ctx, cb.from_user.id) if role is None else []
+        if chans:                                # the language is set; the channel comes before the menu
+            return await show(cb, ctx.texts.get("force_join"), force_join.markup(ctx, chans))
         await send_home(cb, ctx, role)           # main menu in the chosen language

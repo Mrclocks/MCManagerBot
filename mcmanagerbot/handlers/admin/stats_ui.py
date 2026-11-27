@@ -10,14 +10,12 @@ from ...context import AppContext
 from ...core import jdate
 from ...core.htmlutil import esc
 from ...core.utils import fmt_usd
+from ...services.tickets import KIND_ICON, KIND_NAME
 from ...ui import ab, kb, show
 from .guards import guard
 
 router = guard(Router(name="admin-stats"), "stats")
 log_router = guard(Router(name="admin-log"), "backup")     # owner only
-
-PAID = "('awaiting_ad','ad_review','ad_ready','publishing','active','finished')"
-
 
 async def stats_text(ctx: AppContext, now: int | None = None) -> str:
     db = ctx.db
@@ -27,27 +25,23 @@ async def stats_text(ctx: AppContext, now: int | None = None) -> str:
     new24 = await q("SELECT COUNT(*) FROM users WHERE created_at>?", (now - 86400,), 0)
     new7 = await q("SELECT COUNT(*) FROM users WHERE created_at>?", (now - 7 * 86400,), 0)
     blocked = await q("SELECT COUNT(*) FROM users WHERE blocked=1", default=0)
-    rev = {}
-    for label, secs in (("today", 86400), ("7d", 7 * 86400), ("30d", 30 * 86400), ("all", None)):
-        sql = f"SELECT COALESCE(SUM(total),0) FROM orders WHERE status IN {PAID}"
-        params: tuple = ()
+    lines = ["📊 <b>آمار</b>", "",
+             f"👥 کاربران: <b>{users}</b>  (امروز +{new24}، هفته +{new7}، مسدودکننده‌ی ربات: {blocked})", "",
+             "📨 <b>گفتگوها</b> (منتظر پاسخ / پاسخ‌داده / بسته)"]
+    counts = {(r["kind"], r["status"]): r["n"] for r in await db.fetchall(
+        "SELECT kind, status, COUNT(*) AS n FROM tickets GROUP BY kind, status")}
+    for kind, name in KIND_NAME.items():
+        o, a, c = (counts.get((kind, st), 0) for st in ("open", "answered", "closed"))
+        lines.append(f"• {KIND_ICON[kind]} {name}: {o} / {a} / {c}")
+    lines += ["", "💝 <b>دونیت و پرداخت</b> (تاییدشده)"]
+    for label, secs in (("۲۴ ساعت اخیر", 86400), ("۷ روز", 7 * 86400), ("۳۰ روز", 30 * 86400), ("کل", None)):
+        sql, params = "SELECT COALESCE(SUM(amount),0) FROM pay_requests WHERE status='paid'", ()
         if secs:
-            sql += " AND decided_at>?"
-            params = (now - secs,)
-        rev[label] = await q(sql, params, 0)
-    cnt = {s: await q("SELECT COUNT(*) FROM orders WHERE status=?", (s,), 0) for s in
-           ("pending_review", "awaiting_ad", "active", "finished", "rejected", "cancelled")}
-    paid_n = await q(f"SELECT COUNT(*) FROM orders WHERE status IN {PAID}", default=0)
-    return "\n".join([
-        "📊 <b>آمار</b>", "",
-        f"👥 کاربران: <b>{users}</b>  (امروز +{new24}، هفته +{new7}، مسدودکننده‌ی ربات: {blocked})", "",
-        "💰 <b>درآمد</b> (سفارش‌های تاییدشده)",
-        f"• ۲۴ ساعت اخیر: {fmt_usd(rev['today'])}", f"• ۷ روز: {fmt_usd(rev['7d'])}",
-        f"• ۳۰ روز: {fmt_usd(rev['30d'])}", f"• کل: <b>{fmt_usd(rev['all'])}</b>  ({paid_n} سفارش)", "",
-        "📥 <b>سفارش‌ها</b>",
-        f"• در انتظار تایید: {cnt['pending_review']}", f"• منتظر متن تبلیغ: {cnt['awaiting_ad']}",
-        f"• 🟢 فعال: {cnt['active']}", f"• 🏁 پایان‌یافته: {cnt['finished']}",
-        f"• رد شده: {cnt['rejected']}  |  لغو شده: {cnt['cancelled']}"])
+            sql, params = sql + " AND decided_at>?", (now - secs,)
+        lines.append(f"• {label}: {fmt_usd(await q(sql, params, 0))}")
+    pending = await q("SELECT COUNT(*) FROM pay_requests WHERE status='pending_review'", default=0)
+    lines.append(f"• 🔎 در انتظار تایید: {pending}")
+    return "\n".join(lines)
 
 
 @router.callback_query(F.data == "adm:stats")

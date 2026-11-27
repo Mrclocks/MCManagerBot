@@ -37,24 +37,26 @@ def norm(lang: str | None) -> str:
 # Small strings that are assembled in code (not editable texts)
 MISC = {
     "fa": {
-        "order_line": "#{id} • {days} روز • {total}$ • {status}",
-        "until": " (تا {end})",
-        "continue_pay": "💳 ادامه‌ی پرداخت سفارش #{id}",
-        "discount_line": "\n🏷 تخفیف: {pct}٪",
+        "ticket_line": "#{id} • {kind} • {category} • {status}",
         "option_gone": "این گزینه دیگر موجود نیست.",
-        "change_up": "{n} روز افزایش داده",
-        "change_down": "{n} روز کاهش داده",
         "note_line": "\n📝 بابت: {note}",
+        "kind_feature": "💡 درخواست فیچر",
+        "kind_bug": "🐞 گزارش باگ",
+        "kind_pm": "✉️ پیام شخصی",
+        "status_open": "🔴 منتظر پاسخ",
+        "status_answered": "🟢 پاسخ داده شده",
+        "status_closed": "⚪️ بسته",
     },
     "en": {
-        "order_line": "#{id} • {days} days • {total}$ • {status}",
-        "until": " (until {end})",
-        "continue_pay": "💳 Continue payment for order #{id}",
-        "discount_line": "\n🏷 Discount: {pct}%",
+        "ticket_line": "#{id} • {kind} • {category} • {status}",
         "option_gone": "This option is no longer available.",
-        "change_up": "increased by {n} day(s)",
-        "change_down": "decreased by {n} day(s)",
         "note_line": "\n📝 For: {note}",
+        "kind_feature": "💡 Feature request",
+        "kind_bug": "🐞 Bug report",
+        "kind_pm": "✉️ Personal message",
+        "status_open": "🔴 Waiting for an answer",
+        "status_answered": "🟢 Answered",
+        "status_closed": "⚪️ Closed",
     },
 }
 LANG_BUTTON = "🌐 Language / زبان"

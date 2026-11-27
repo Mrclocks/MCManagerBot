@@ -17,11 +17,10 @@ from .inputs import ask, on_input
 
 router = guard(Router(name="admin-menu"), "settings")
 
-KIND_NAMES = {"ads": "📢 خرید تبلیغ (سیستمی)", "text": "📝 نمایش متن", "url": "🔗 لینک",
-              "submenu": "📂 زیرمنو", "support": "🆘 پشتیبانی (سیستمی)",
-              "service": "🛎 درخواست خدمات (سیستمی؛ پیش‌فرض خاموش، اگر روشن شود کنار دکمه‌ی تبلیغات می‌آید)",
-              "pay_service": "💳 پرداخت خدمات (سیستمی؛ پیش‌فرض خاموش — ولت آن در 🛒 فروش و پرداخت تنظیم می‌شود)",
-              "donate": "💝 دونیت (سیستمی؛ پیش‌فرض خاموش — ولت آن در 🛒 فروش و پرداخت تنظیم می‌شود)"}
+KIND_NAMES = {"text": "📝 نمایش متن", "url": "🔗 لینک", "submenu": "📂 زیرمنو",
+              "feature": "💡 درخواست فیچر (سیستمی)", "bug": "🐞 گزارش باگ (سیستمی)",
+              "pm": "✉️ پیام شخصی (سیستمی)",
+              "donate": "💝 دونیت (سیستمی — ولت‌ها در 💝 دونیت و پرداخت تنظیم می‌شود)"}
 
 
 def _back(parent: int | None) -> str:
@@ -49,8 +48,8 @@ async def list_screen(event, ctx: AppContext, parent_id: int | None) -> None:
     keyboard = menu_svc.layout(rows, edit_btn)
     keyboard.append([ab("➕ افزودن دکمه", f"adm:mnew:{parent_id or 0}"),
                      ab("📐 تعیین چیدمان", f"adm:mlay:{parent_id or 0}")])
-    keyboard.append([ab("🔙 بازگشت", "adm:c:look" if not parent_id else _back(
-        await ctx.db.scalar("SELECT parent_id FROM menu_items WHERE id=?", (parent_id,))))])
+    # a sub-menu's buttons are opened from that sub-menu's own screen: back returns there
+    keyboard.append([ab("🔙 بازگشت", f"adm:mi:{parent_id}" if parent_id else "adm:c:look")])
     await show(event, "\n".join(lines), kb(*keyboard))
 
 
@@ -151,7 +150,7 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
         n = await ctx.db.scalar("SELECT COUNT(*) FROM menu_items WHERE parent_id=?", (i,), 0)
         extra = f"\n⚠️ {n} دکمه‌ی داخل آن هم حذف می‌شود." if n else ""
         await show(cb, f"🗑 دکمه «{esc(r['title'])}» حذف شود؟{extra}",
-                   kb([ab("✅ بله، حذف کن", f"adm:mi:{i}:delok", "danger"), ab("↩️ نه", back)]))
+                   kb([ab("✅ بله، حذف شود", f"adm:mi:{i}:delok"), ab("↩️ نه", back)]))
         return
     elif action == "delok":
         if not r["system"]:

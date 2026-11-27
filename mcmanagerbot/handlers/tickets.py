@@ -1,0 +1,200 @@
+"""User side of conversations: feature requests, bug reports and personal messages.
+
+Flow: main menu -> section (its description + the category picker) -> category -> write the message.
+Every step's back button returns to the step before it."""
+from __future__ import annotations
+
+from aiogram import F, Router
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
+
+from .. import menu
+from ..context import AppContext
+from ..core import i18n, jdate
+from ..core.ticket_defaults import CATEGORIES
+from ..services import tickets
+from ..services.tickets import category_label, t
+from ..ui import flash, kb, show
+
+router = Router(name="tickets")
+
+# feature requests and bug reports open a new item each time (limited); a personal message continues the open
+# conversation of its category
+CONTINUES = {"pm"}
+
+
+class Conversation(StatesGroup):
+    wait = State()
+
+
+def home_btn(ctx: AppContext):
+    return ctx.buttons.make("home", "menu:home")
+
+
+def close_btn(ctx: AppContext, tid: int):
+    return ctx.buttons.make("ticket_close", f"tk:close:{tid}")
+
+
+def mine_btn(ctx: AppContext):
+    return ctx.buttons.make("my_tickets", "tk:mine")
+
+
+async def guard_section(event, ctx: AppContext, state: FSMContext, kind: str) -> bool:
+    """False (and the reason shown) when the section is off or the user has too many open items."""
+    if not await menu.is_enabled(ctx, kind):
+        await state.clear()
+        await show(event, t(ctx, kind, "off"), kb([home_btn(ctx)]))
+        return False
+    if kind not in CONTINUES:
+        n = await tickets.open_count(ctx, event.from_user.id, kind)
+        if n >= ctx.settings.get("ticket_max_open"):
+            await state.clear()
+            await show(event, t(ctx, kind, "too_many", count=n), kb([mine_btn(ctx)], [home_btn(ctx)]))
+            return False
+    return True
+
+
+async def section(event, ctx: AppContext, state: FSMContext, kind: str) -> None:
+    """The section's description and its category picker."""
+    await state.clear()
+    if not await guard_section(event, ctx, state, kind):
+        return
+    cats = [ctx.buttons.make(f"cat_{c}", f"tk:cat:{kind}:{c}") for c in CATEGORIES]
+    await show(event, t(ctx, kind, "intro"), kb(cats, [ctx.buttons.make("back", "menu:home")]))
+
+
+@router.callback_query(F.data.regexp(r"^tk:new:(feature|bug|pm)$"))
+async def cb_new(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    await section(cb, ctx, state, cb.data.split(":")[2])
+
+
+@router.callback_query(F.data.regexp(r"^tk:cat:(feature|bug|pm):(bot|migration|template)$"))
+async def cb_category(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    _, _, kind, cat = cb.data.split(":")
+    if not await guard_section(cb, ctx, state, kind):
+        return
+    back = ctx.buttons.make("back", f"tk:new:{kind}")
+    label = category_label(ctx, cat)
+    await state.set_state(Conversation.wait)
+    if kind in CONTINUES:
+        row = await tickets.open_ticket(ctx, cb.from_user.id, kind, cat)
+        if row:
+            await state.set_data({"kind": kind, "cat": cat, "tid": row["id"]})
+            return await show(cb, t(ctx, kind, "open", ticket_id=row["id"], category=label),
+                              kb([close_btn(ctx, row["id"])], [back, home_btn(ctx)]))
+    await state.set_data({"kind": kind, "cat": cat})
+    await show(cb, t(ctx, kind, "prompt", category=label), kb([back, home_btn(ctx)]))
+
+
+async def own_ticket(cb: CallbackQuery, ctx: AppContext):
+    row = await tickets.get(ctx, int(cb.data.split(":")[2]))
+    if not row or row["user_id"] != cb.from_user.id or row["status"] == "closed":
+        await show(cb, ctx.texts.get("ticket_gone"), kb([mine_btn(ctx)], [home_btn(ctx)]))
+        return None
+    return row
+
+
+@router.callback_query(F.data.regexp(r"^tk:reply:\d+$"))
+async def cb_reply(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    row = await own_ticket(cb, ctx)
+    if not row:
+        return
+    await state.set_state(Conversation.wait)
+    await state.set_data({"kind": row["kind"], "cat": row["category"], "tid": row["id"]})
+    await show(cb, ctx.texts.get("ticket_reply_prompt", ticket_id=row["id"]),
+               kb([close_btn(ctx, row["id"])], [ctx.buttons.make("back", f"tk:v:{row['id']}"), home_btn(ctx)]))
+
+
+@router.callback_query(F.data.regexp(r"^tk:close:\d+$"))
+async def cb_close(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    row = await own_ticket(cb, ctx)
+    if not row:
+        return
+    await state.clear()
+    await tickets.close(cb.bot, ctx, row["id"], cb.from_user.id, by_user=True)
+    await show(cb, t(ctx, row["kind"], "closed", ticket_id=row["id"]), tickets.after_close_markup(ctx, row["kind"]))
+
+
+async def target_ticket(msg: Message, ctx: AppContext, d: dict) -> tuple[int | None, str | None]:
+    """(ticket id, problem text key) for a message typed in a conversation; a new item is created when needed."""
+    uid, kind, cat = msg.from_user.id, d["kind"], d["cat"]
+    row = await tickets.get(ctx, d["tid"]) if d.get("tid") else None
+    if row and (row["user_id"] != uid or row["status"] == "closed"):
+        row = None
+    if row is None and kind in CONTINUES:
+        row = await tickets.open_ticket(ctx, uid, kind, cat)
+    if row is not None:
+        if await tickets.unanswered(ctx, row["id"]) >= ctx.settings.get("ticket_max_pending"):
+            return None, "ticket_wait"
+        return row["id"], None
+    if kind not in CONTINUES and await tickets.open_count(ctx, uid, kind) >= ctx.settings.get("ticket_max_open"):
+        return None, "too_many"
+    return await tickets.create(ctx, uid, kind, cat, tickets.preview_of(msg)), None
+
+
+@router.message(Conversation.wait)
+async def got_message(msg: Message, ctx: AppContext, state: FSMContext, role: str | None) -> None:
+    d = await state.get_data()
+    if not tickets.valid(d.get("kind", ""), d.get("cat")):
+        await state.clear()
+        return await show(msg, ctx.texts.get("unknown"), await menu.user_menu(ctx, None, role))
+    if not tickets.content_type(msg):
+        return await flash(msg, ctx.texts.get("ticket_bad"))
+    kind = d["kind"]
+    if not await menu.is_enabled(ctx, kind):
+        await state.clear()
+        return await show(msg, t(ctx, kind, "off"), kb([home_btn(ctx)]))
+    tid, problem = await target_ticket(msg, ctx, d)
+    if problem == "ticket_wait":
+        return await flash(msg, ctx.texts.get("ticket_wait"))
+    if problem == "too_many":
+        await state.clear()
+        n = ctx.settings.get("ticket_max_open")
+        return await show(msg, t(ctx, kind, "too_many", count=n), kb([mine_btn(ctx)], [home_btn(ctx)]))
+    await tickets.user_message(msg.bot, ctx, tid, msg)
+    await state.update_data(tid=tid)              # follow-up messages join the same conversation
+    await show(msg, t(ctx, kind, "sent", ticket_id=tid, category=category_label(ctx, d["cat"])),
+               kb([close_btn(ctx, tid)], [mine_btn(ctx), home_btn(ctx)]))
+
+
+# ---- "my messages" ---------------------------------------------------------------------------------------------
+def ticket_line(ctx: AppContext, row) -> str:
+    return i18n.tr("ticket_line", id=row["id"], kind=i18n.tr(f"kind_{row['kind']}"),
+                   category=category_label(ctx, row["category"]), status=tickets.status_label(row["status"]))
+
+
+async def my_tickets(event, ctx: AppContext, state: FSMContext) -> None:
+    await state.clear()
+    rows = await ctx.db.fetchall("SELECT * FROM tickets WHERE user_id=? ORDER BY updated_at DESC, id DESC LIMIT 10",
+                                 (event.from_user.id,))
+    if not rows:
+        return await show(event, ctx.texts.get("my_tickets_empty"), kb([home_btn(ctx)]))
+    buttons = [[InlineKeyboardButton(text=ticket_line(ctx, r), callback_data=f"tk:v:{r['id']}")] for r in rows]
+    buttons.append([home_btn(ctx)])
+    await show(event, ctx.texts.get("my_tickets_title"), kb(*buttons))
+
+
+@router.callback_query(F.data == "tk:mine")
+async def cb_mine(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    await my_tickets(cb, ctx, state)
+
+
+@router.callback_query(F.data.regexp(r"^tk:v:\d+$"))
+async def cb_view(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    """One of the user's own conversations: its status and last messages."""
+    await state.clear()
+    row = await tickets.get(ctx, int(cb.data.split(":")[2]))
+    if not row or row["user_id"] != cb.from_user.id:
+        return await show(cb, ctx.texts.get("ticket_gone"), kb([mine_btn(ctx)], [home_btn(ctx)]))
+    lang = i18n.current()
+    lines = [f"<b>{ticket_line(ctx, row)}</b>", jdate.fmt(row["created_at"], ctx.tz, lang=lang), ""]
+    lines += await tickets.history(ctx, row["id"], lang=lang)
+    rows = []
+    if row["status"] != "closed":
+        rows.append([ctx.buttons.make("ticket_reply", f"tk:reply:{row['id']}"), close_btn(ctx, row["id"])])
+    else:
+        rows.append([ctx.buttons.make("ticket_new", f"tk:new:{row['kind']}")])
+    rows.append([ctx.buttons.make("back", "tk:mine"), home_btn(ctx)])
+    await show(cb, "\n".join(lines)[:4000], kb(*rows))
+

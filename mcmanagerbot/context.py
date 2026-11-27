@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
 
 from .config import Config
-from .core import ads_defaults, pay_defaults  # noqa: F401  (register default texts/buttons)
+from .core import pay_defaults, ticket_defaults  # noqa: F401  (register default texts/buttons)
 from contextlib import asynccontextmanager
 
 from .core import i18n

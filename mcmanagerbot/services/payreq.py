@@ -1,11 +1,10 @@
-"""Free payments: donations, service payments and payment requests that an admin sends from a support ticket.
+"""Payments: donations and payment requests that an admin sends under a conversation.
 
 Lifecycle:  awaiting_payment -> awaiting_receipt -> pending_review -> paid
                               \\-> rejected (the user may send a new receipt)
             any open state   -> cancelled / expired
-Wallets: user-started payments use the wallets of their scope (donate / service); when that scope has no enabled
-wallet they fall back to the ads wallets (the default). Admin-created requests carry ONE wallet snapshot (picked
-from the existing wallets or, if allowed, typed by hand).
+Wallets: a donation shows every enabled wallet. Admin-created requests carry ONE wallet snapshot (picked from the
+existing wallets or, if allowed, typed by hand).
 """
 from __future__ import annotations
 
@@ -27,8 +26,8 @@ from ..ui import ab, kb
 log = logging.getLogger("mcmanagerbot.payreq")
 
 OPEN = ("awaiting_payment", "awaiting_receipt", "pending_review", "rejected")
-KIND_ICON = {"support": "💳", "donate": "💝", "service": "🛎"}
-KIND_FA = {"support": "درخواست پرداخت", "donate": "دونیت", "service": "پرداخت خدمات"}
+KIND_ICON = {"support": "💳", "donate": "💝"}
+KIND_FA = {"support": "درخواست پرداخت", "donate": "دونیت"}
 STATUS_FA = {"awaiting_payment": "⏳ منتظر پرداخت", "awaiting_receipt": "📎 منتظر رسید", "pending_review": "🔎 در انتظار تایید",
              "rejected": "❌ رد شده", "paid": "✅ پرداخت‌شده", "cancelled": "🚫 لغو شده", "expired": "⌛️ منقضی"}
 MAX_AMOUNT = 100000
@@ -80,24 +79,9 @@ async def open_count(ctx: AppContext, user_id: int, kind: str) -> int:
 
 
 # ---- wallets ---------------------------------------------------------------------------
-async def wallets_for(ctx: AppContext, kind: str):
-    """Wallets a user-started payment shows: its own scope, else the ads wallets (the default)."""
-    if kind in ("donate", "service"):
-        own = await ctx.db.fetchall("SELECT * FROM wallets WHERE enabled=1 AND scope=? ORDER BY sort, id", (kind,))
-        if own:
-            return own
-    return await ctx.db.fetchall("SELECT * FROM wallets WHERE enabled=1 AND scope='ads' ORDER BY sort, id")
-
-
-async def all_wallets(ctx: AppContext):
-    """Every enabled wallet of every scope, without duplicates (for an admin to choose from)."""
-    seen, out = set(), []
-    for w in await ctx.db.fetchall("SELECT * FROM wallets WHERE enabled=1 ORDER BY scope='ads' DESC, scope, sort, id"):
-        key = (w["network"], w["address"])
-        if key not in seen:
-            seen.add(key)
-            out.append(w)
-    return out
+async def wallets(ctx: AppContext):
+    """Enabled wallets, in their configured order."""
+    return await ctx.db.fetchall("SELECT * FROM wallets WHERE enabled=1 ORDER BY sort, id")
 
 
 def wallet_block(network: str, address: str, label: str = "") -> str:
@@ -107,11 +91,7 @@ def wallet_block(network: str, address: str, label: str = "") -> str:
 async def wallets_html(ctx: AppContext, r) -> str:
     if r["wallet_address"]:
         return wallet_block(r["wallet_network"] or "", r["wallet_address"])
-    return "\n\n".join(wallet_block(w["network"], w["address"], w["label"]) for w in await wallets_for(ctx, r["kind"]))
-
-
-def ready_for(wallets) -> bool:
-    return bool(wallets)
+    return "\n\n".join(wallet_block(w["network"], w["address"], w["label"]) for w in await wallets(ctx))
 
 
 # ---- user-facing request message --------------------------------------------------------
@@ -124,7 +104,10 @@ async def request_text(ctx: AppContext, r) -> str:
 
 def user_markup(ctx: AppContext, r) -> InlineKeyboardMarkup:
     rid, kind = r["id"], r["kind"]
-    return kb([btn(ctx, kind, "paid", f"pay:paid:{rid}")], [btn(ctx, kind, "cancel", f"pay:cancel:{rid}")])
+    last = [ctx.buttons.make("home", "menu:home")]
+    if kind == "donate":             # a donation the user just started: back = choose another amount
+        last.insert(0, ctx.buttons.make("back", f"pay:back:{rid}"))
+    return kb([btn(ctx, kind, "paid", f"pay:paid:{rid}")], [btn(ctx, kind, "cancel", f"pay:cancel:{rid}")], last)
 
 
 # ---- receipts ---------------------------------------------------------------------------
@@ -146,16 +129,18 @@ async def duplicate_of(ctx: AppContext, r) -> str | None:
         return None
     other = await ctx.db.fetchone("SELECT id FROM pay_requests WHERE receipt_key=? AND id<>? AND status IN "
                                   "('pending_review','paid') LIMIT 1", (r["receipt_key"], r["id"]))
-    if other:
-        return f"پرداخت آزاد #{other['id']}"
-    order = await ctx.db.fetchone("SELECT id FROM orders WHERE receipt_key=? AND status NOT IN ('rejected','cancelled',"
-                                  "'expired_unpaid') LIMIT 1", (r["receipt_key"],))
-    return f"سفارش تبلیغ #{order['id']}" if order else None
+    return f"پرداخت #{other['id']}" if other else None
 
 
 # ---- admin cards ---------------------------------------------------------------------------
-def review_markup(rid: int) -> InlineKeyboardMarkup:
-    return kb([ab("✅ تایید", f"prq:ok:{rid}", "success"), ab("❌ رد", f"prq:no:{rid}", "danger")])
+def review_markup(r) -> InlineKeyboardMarkup:
+    """Buttons under a receipt card: decide, or open the details / the conversation it belongs to."""
+    rid = r["id"]
+    rows = [[ab("✅ تایید", f"prq:ok:{rid}", "success"), ab("❌ رد", f"prq:no:{rid}", "danger")],
+            [ab("📜 جزئیات", f"prq:v:{rid}:c"), ab("👤 پروفایل کاربر", f"usr:{r['user_id']}:p{rid}")]]
+    if r["ticket_id"]:
+        rows.append([ab("🎫 گفتگو", f"tka:v:{r['ticket_id']}:p{rid}")])
+    return kb(*rows)
 
 
 async def card(ctx: AppContext, r, status_line: str = "", limit: int | None = None) -> str:
@@ -164,13 +149,13 @@ async def card(ctx: AppContext, r, status_line: str = "", limit: int | None = No
     if u and u["username"]:
         who += f" (@{esc(u['username'])})"
     wallet = (f"{esc(r['wallet_network'] or '')} <code>{esc(r['wallet_address'])}</code>" if r["wallet_address"]
-              else "ولت‌های پیش‌فرض این بخش")
+              else "ولت‌های دونیت")
     lines = [f"{KIND_ICON[r['kind']]} <b>{KIND_FA[r['kind']]} #{r['id']}</b>  {STATUS_FA[r['status']]}",
              f"👤 {who} — <code>{r['user_id']}</code>", f"💰 مبلغ: <b>{fmt_usd(r['amount'])}</b>", f"👛 {wallet}"]
     if r["note"]:
         lines.append(f"📝 {esc(r['note'])}")
     if r["ticket_id"]:
-        lines.append(f"🎫 تیکت #{r['ticket_id']}")
+        lines.append(f"🎫 گفتگو #{r['ticket_id']}")
     lines.append(f"🕒 {jdate.fmt(r['created_at'], ctx.tz)}")
     if r["receipt_kind"] == "text":
         lines.append(f"🧾 رسید: <code>{esc((r['receipt_text'] or '')[:300])}</code>")
@@ -190,30 +175,29 @@ async def card(ctx: AppContext, r, status_line: str = "", limit: int | None = No
 async def notify_admins(bot: Bot, ctx: AppContext, rid: int) -> int:
     r = await get(ctx, rid)
     sent = 0
-    for admin_id in await ctx.admin_ids("orders"):
+    for admin_id in await ctx.admin_ids("payments"):
         try:
             if r["receipt_kind"] == "photo":
                 m = await bot.send_photo(admin_id, r["receipt_file_id"], caption=await card(ctx, r, limit=1000),
-                                         reply_markup=review_markup(rid))
+                                         reply_markup=review_markup(r))
             elif r["receipt_kind"] == "document":
                 m = await bot.send_document(admin_id, r["receipt_file_id"], caption=await card(ctx, r, limit=1000),
-                                            reply_markup=review_markup(rid))
+                                            reply_markup=review_markup(r))
             else:
-                m = await bot.send_message(admin_id, await card(ctx, r), reply_markup=review_markup(rid))
+                m = await bot.send_message(admin_id, await card(ctx, r), reply_markup=review_markup(r))
         except TelegramAPIError as e:
             log.warning("cannot notify admin %s about payment #%s: %s", admin_id, rid, e)
             continue
         await ctx.db.execute("INSERT OR REPLACE INTO pay_notifs(req_id, admin_id, message_id, is_photo) VALUES(?,?,?,?)",
                              (rid, admin_id, m.message_id, 0 if r["receipt_kind"] == "text" else 1))
-        await ctx.cleaner.track(admin_id, m.message_id, "card")      # stays until decided
+        await ctx.cleaner.track(admin_id, m.message_id, "card", req_id=rid)      # stays until decided
         sent += 1
     return sent
 
 
 async def refresh_cards(bot: Bot, ctx: AppContext, rid: int, status_line: str = "", final: bool = False) -> None:
     r = await get(ctx, rid)
-    markup = None if final else review_markup(rid)
-    hours = ctx.settings.get("cleanup_hours")
+    markup = kb([ab("📜 جزئیات", f"prq:v:{rid}:c")]) if final else review_markup(r)
     for n in await ctx.db.fetchall("SELECT * FROM pay_notifs WHERE req_id=?", (rid,)):
         try:
             if n["is_photo"]:
@@ -225,5 +209,5 @@ async def refresh_cards(bot: Bot, ctx: AppContext, rid: int, status_line: str = 
         except TelegramAPIError as e:
             if "not modified" not in str(e):
                 log.debug("pay card refresh failed for %s: %s", n["admin_id"], e)
-        if final and hours and hours > 0:       # decided: the card goes away later (0 = keep forever)
-            await ctx.cleaner.track(n["admin_id"], n["message_id"], "notice", ttl=hours * 3600)
+    if final:                                   # decided: the cards go away later (cleanup_hours; 0 = keep)
+        await ctx.cleaner.finalize_request(rid)

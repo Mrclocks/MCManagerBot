@@ -18,7 +18,7 @@ from .inputs import ask, on_input
 router = guard(Router(name="admin-admins"), "admins")
 
 ROLE_HELP = ("👑 مالک: دسترسی کامل\n🛡 ادمین: همه‌چیز به‌جز مدیریت ادمین‌ها و بکاپ\n"
-             "✅ تاییدکننده: فقط تایید/رد سفارش‌ها")
+             "✅ تاییدکننده: فقط تایید/رد رسیدهای پرداخت و دیدن آمار")
 
 
 async def label_of(ctx: AppContext, uid: int) -> str:
@@ -67,7 +67,7 @@ async def cb_detail(cb: CallbackQuery, ctx: AppContext) -> None:
             await ctx.audit(cb.from_user.id, "admin_role", f"{uid}={parts[4]}")
         elif parts[3] == "del":
             await show(cb, "🗑 این ادمین حذف شود؟",
-                       kb([ab("✅ بله", f"adm:ad:{uid}:delok", "danger"), ab("↩️ نه", f"adm:ad:{uid}")]))
+                       kb([ab("✅ بله، حذف شود", f"adm:ad:{uid}:delok"), ab("↩️ نه", f"adm:ad:{uid}")]))
             return
         elif parts[3] == "delok":
             await ctx.db.execute("DELETE FROM admins WHERE user_id=?", (uid,))

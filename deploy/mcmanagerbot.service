@@ -1,5 +1,5 @@
 [Unit]
-Description=MCManagerBot (Telegram ads bot)
+Description=MCManagerBot (MrClock Telegram manager bot)
 After=network-online.target
 Wants=network-online.target
 

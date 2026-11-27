@@ -1,8 +1,12 @@
-"""Support tickets and service requests: one conversation engine for both.
+"""Conversations: feature requests, bug reports and personal messages - one engine for all three.
+
+Every conversation has a kind (feature / bug / pm) and a category (bot / migration / template), so both the user
+and the admins always see what it is about.
 
 * A user message (any type: text, photo, file, voice...) is copied to every admin with the `support` permission,
-  together with a header and the buttons  ✉️ پاسخ / 🔒 بستن  (+ 🚫 رد for support).
-* An admin's answer (any type) is copied to the user with the buttons  ✍️ پاسخ / ✅ بستن تیکت.
+  together with a header (kind, category, user) and the buttons that act on it (reply, close, reject, payment
+  request, history, user profile).
+* An admin's answer (any type) is copied to the user with the buttons  ✍️ پاسخ / 🔒 بستن گفتگو.
 * Everything is stored (ticket_msgs), so the whole history can be shown again from the admin panel.
 * Both sides' messages are "keep" messages: the clean-up never deletes a conversation.
 * Only the newest admin card of a ticket keeps its buttons; older ones are stripped (no pile of live buttons).
@@ -17,15 +21,31 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramFor
 from aiogram.types import InlineKeyboardMarkup, Message, ReplyParameters
 
 from ..context import AppContext
-from ..core import jdate
-from ..core.htmlutil import esc, strip_icons, strip_premium
-from ..ui import ab, kb
+from ..core import i18n, jdate
+from ..core.htmlutil import esc, plain, strip_icons, strip_premium
+from ..core.ticket_defaults import CATEGORIES, KINDS, text_key
+from ..ui import ab, kb, send
 
 log = logging.getLogger("mcmanagerbot.tickets")
 
-KIND_ICON = {"support": "🆘", "service": "🛎"}
-KIND_NAME = {"support": "پشتیبانی", "service": "درخواست خدمات"}
+KIND_ICON = {"feature": "💡", "bug": "🐞", "pm": "✉️"}
+KIND_NAME = {"feature": "درخواست فیچر", "bug": "گزارش باگ", "pm": "پیام شخصی"}
+CAT_NAME = {"bot": "🤖 بات", "migration": "🔄 مهاجرت", "template": "🎨 تمپلیت"}
 STATUS_NAMES = {"open": "🔴 منتظر پاسخ", "answered": "🟢 پاسخ داده شده", "closed": "⚪️ بسته"}
+
+
+def t(ctx: AppContext, kind: str, stage: str, **values) -> str:
+    """A section's own text for a stage (call inside `ctx.speak(user)` when writing to another user)."""
+    return ctx.texts.get(text_key(kind, stage), **values)
+
+
+def category_label(ctx: AppContext, category: str) -> str:
+    """The category as the user sees it: its (editable) button label, in the current language."""
+    return plain(ctx.buttons.label(f"cat_{category}"))
+
+
+def valid(kind: str, category: str | None = None) -> bool:
+    return kind in KINDS and (category is None or category in CATEGORIES)
 CAPTIONED = ("photo", "video", "document", "animation", "audio", "voice")
 ACCEPTED = CAPTIONED + ("text", "sticker", "video_note")
 
@@ -33,16 +53,16 @@ ACCEPTED = CAPTIONED + ("text", "sticker", "video_note")
 def content_type(msg: Message) -> str | None:
     if msg.text:
         return None if msg.text.startswith("/") else "text"
-    for t in ACCEPTED:
-        if getattr(msg, t, None):
-            return t
+    for ctype in ACCEPTED:
+        if getattr(msg, ctype, None):
+            return ctype
     return None
 
 
 def preview_of(msg: Message) -> str:
-    t = content_type(msg)
+    ctype = content_type(msg)
     label = {"photo": "🖼 عکس", "video": "🎬 ویدیو", "document": "📎 فایل", "animation": "🎞 گیف", "audio": "🎵 صوت",
-             "voice": "🎤 ویس", "sticker": "🙂 استیکر", "video_note": "⏺ ویدیو مسیج"}.get(t or "", "")
+             "voice": "🎤 ویس", "sticker": "🙂 استیکر", "video_note": "⏺ ویدیو مسیج"}.get(ctype or "", "")
     body = (msg.text or msg.caption or "").strip().replace("\n", " ")
     return ((label + " " if label else "") + body)[:200] or "—"
 
@@ -52,9 +72,9 @@ async def get(ctx: AppContext, tid: int):
     return await ctx.db.fetchone("SELECT * FROM tickets WHERE id=?", (tid,))
 
 
-async def open_ticket(ctx: AppContext, user_id: int, kind: str):
-    return await ctx.db.fetchone("SELECT * FROM tickets WHERE user_id=? AND kind=? AND status<>'closed' "
-                                 "ORDER BY id DESC LIMIT 1", (user_id, kind))
+async def open_ticket(ctx: AppContext, user_id: int, kind: str, category: str):
+    return await ctx.db.fetchone("SELECT * FROM tickets WHERE user_id=? AND kind=? AND category=? AND status<>'closed' "
+                                 "ORDER BY id DESC LIMIT 1", (user_id, kind, category))
 
 
 async def open_count(ctx: AppContext, user_id: int, kind: str) -> int:
@@ -62,10 +82,10 @@ async def open_count(ctx: AppContext, user_id: int, kind: str) -> int:
                                (user_id, kind), 0)
 
 
-async def create(ctx: AppContext, user_id: int, kind: str, subject: str, status: str = "open") -> int:
+async def create(ctx: AppContext, user_id: int, kind: str, category: str, subject: str, status: str = "open") -> int:
     now = int(time.time())
-    return await ctx.db.execute("INSERT INTO tickets(user_id, kind, status, subject, created_at, updated_at) "
-                                "VALUES(?,?,?,?,?,?)", (user_id, kind, status, subject[:120], now, now))
+    return await ctx.db.execute("INSERT INTO tickets(user_id, kind, category, status, subject, created_at, updated_at) "
+                                "VALUES(?,?,?,?,?,?,?)", (user_id, kind, category, status, subject[:120], now, now))
 
 
 async def add_msg(ctx: AppContext, tid: int, sender: str, chat_id: int, message_id: int, preview: str,
@@ -87,16 +107,24 @@ async def unanswered(ctx: AppContext, tid: int) -> int:
 
 
 # ---- rendering ------------------------------------------------------------------------
-def admin_markup(t) -> InlineKeyboardMarkup:
-    tid = t["id"]
-    first = [ab("✉️ پاسخ", f"tka:r:{tid}", "success"), ab("🔒 بستن", f"tka:c:{tid}")]
-    if t["kind"] == "support":
-        first.append(ab("🚫 رد", f"tka:x:{tid}", "danger"))
-    return kb(first, [ab("💳 درخواست پرداخت", f"tka:p:{tid}", "primary"), ab("📜 جزئیات و تاریخچه", f"tka:v:{tid}")])
+def admin_markup(row) -> InlineKeyboardMarkup:
+    """Buttons under a conversation card in an admin's chat: everything an admin can do with it."""
+    tid = row["id"]
+    return kb([ab("✉️ پاسخ", f"tka:r:{tid}", "success"), ab("🔒 بستن", f"tka:c:{tid}"),
+               ab("🚫 رد", f"tka:x:{tid}", "danger")],
+              [ab("💳 درخواست پرداخت", f"tka:p:{tid}", "primary"), ab("📜 جزئیات و تاریخچه", f"tka:v:{tid}:c")],
+              [ab("👤 پروفایل کاربر", f"usr:{row['user_id']}:t{tid}")])
 
 
 def user_markup(ctx: AppContext, tid: int) -> InlineKeyboardMarkup:
-    return kb([ctx.buttons.make("ticket_reply", f"tk:reply:{tid}"), ctx.buttons.make("ticket_close", f"tk:close:{tid}")])
+    """Buttons under an answer in the user's chat."""
+    return kb([ctx.buttons.make("ticket_reply", f"tk:reply:{tid}"), ctx.buttons.make("ticket_close", f"tk:close:{tid}")],
+              [ctx.buttons.make("my_tickets", "tk:mine"), ctx.buttons.make("home", "menu:home")])
+
+
+def after_close_markup(ctx: AppContext, kind: str) -> InlineKeyboardMarkup:
+    """Buttons under a "closed / declined" notice: start a new one of the same kind, or go home."""
+    return kb([ctx.buttons.make("ticket_new", f"tk:new:{kind}")], [ctx.buttons.make("home", "menu:home")])
 
 
 async def who(ctx: AppContext, user_id: int) -> str:
@@ -107,27 +135,28 @@ async def who(ctx: AppContext, user_id: int) -> str:
     return f"{name} — <code>{user_id}</code>"
 
 
-async def admin_header(ctx: AppContext, t) -> str:
-    n = await ctx.db.scalar("SELECT COUNT(*) FROM ticket_msgs WHERE ticket_id=? AND sender='user'", (t["id"],), 0)
-    return (f"{KIND_ICON[t['kind']]} <b>{KIND_NAME[t['kind']]} #{t['id']}</b>  {STATUS_NAMES[t['status']]}\n"
-            f"👤 {await who(ctx, t['user_id'])}\n💬 پیام {n} کاربر")
+async def admin_header(ctx: AppContext, row) -> str:
+    n = await ctx.db.scalar("SELECT COUNT(*) FROM ticket_msgs WHERE ticket_id=? AND sender='user'", (row["id"],), 0)
+    return (f"{KIND_ICON[row['kind']]} <b>{KIND_NAME[row['kind']]} #{row['id']}</b>  {STATUS_NAMES[row['status']]}\n"
+            f"🗂 دسته: <b>{CAT_NAME[row['category']]}</b>\n"
+            f"👤 {await who(ctx, row['user_id'])}\n💬 پیام {n} کاربر")
 
 
 async def copy_with_header(bot: Bot, chat_id: int, msg: Message, header: str,
                            markup: InlineKeyboardMarkup | None) -> tuple[list[int], int | None, bool]:
     """Deliver `msg` (any type) to `chat_id` with an HTML header and buttons.
     Returns (all new message ids, id of the message carrying the buttons, carrier-is-media)."""
-    t = content_type(msg)
+    ctype = content_type(msg)
     body = msg.html_text if (msg.text or msg.caption) else ""
 
     async def attempt(plain: bool):
         h = strip_premium(header) if plain else header
         b = strip_premium(body) if plain else body
         m = strip_icons(markup) if plain else markup
-        if t == "text" and len(h) + len(b) < 4000:
+        if ctype == "text" and len(h) + len(b) < 4000:
             sent = await bot.send_message(chat_id, f"{h}\n\n{b}", reply_markup=m)
             return [sent.message_id], sent.message_id, False
-        if t in CAPTIONED and len(h) + len(b) < 1000:
+        if ctype in CAPTIONED and len(h) + len(b) < 1000:
             r = await bot.copy_message(chat_id, msg.chat.id, msg.message_id,
                                        caption=f"{h}\n\n{b}" if b else h, reply_markup=m)
             return [r.message_id], r.message_id, True
@@ -162,12 +191,12 @@ async def strip_cards(bot: Bot, ctx: AppContext, tid: int) -> None:
 
 
 async def deliver_to_admins(bot: Bot, ctx: AppContext, tid: int, msg: Message) -> int:
-    t = await get(ctx, tid)
+    row = await get(ctx, tid)
     await strip_cards(bot, ctx, tid)
-    header = await admin_header(ctx, t)
+    header = await admin_header(ctx, row)
     sent = 0
     for admin_id in await ctx.admin_ids("support"):
-        ids, carrier, media = await copy_with_header(bot, admin_id, msg, header, admin_markup(t))
+        ids, carrier, media = await copy_with_header(bot, admin_id, msg, header, admin_markup(row))
         if not carrier:
             continue
         for mid in ids:
@@ -190,27 +219,27 @@ async def user_message(bot: Bot, ctx: AppContext, tid: int, msg: Message) -> int
 
 async def admin_reply(bot: Bot, ctx: AppContext, tid: int, msg: Message, header: str | None = None) -> bool:
     """Copy an admin's answer to the ticket's user. False if the user can't be reached."""
-    t = await get(ctx, tid)
-    if not t:
+    row = await get(ctx, tid)
+    if not row:
         return False
-    async with ctx.speak(t["user_id"]):
+    async with ctx.speak(row["user_id"]):
         if header is None:
-            header = ctx.texts.get("support_reply" if t["kind"] == "support" else "service_reply", ticket_id=tid)
+            header = t(ctx, row["kind"], "reply", ticket_id=tid, category=category_label(ctx, row["category"]))
         markup = user_markup(ctx, tid)
-    ids, carrier, _ = await copy_with_header(bot, t["user_id"], msg, header, markup)
+    ids, carrier, _ = await copy_with_header(bot, row["user_id"], msg, header, markup)
     if not carrier:
         return False
     for mid in ids:
-        await ctx.cleaner.keep(t["user_id"], mid, tid)
+        await ctx.cleaner.keep(row["user_id"], mid, tid)
     await add_msg(ctx, tid, "admin", msg.chat.id, msg.message_id, preview_of(msg), admin_id=msg.from_user.id)
     await ctx.cleaner.keep(msg.chat.id, msg.message_id, tid)          # the admin's answer stays on record
     await ctx.audit(msg.from_user.id, "ticket_reply", f"#{tid}")
     return True
 
 
-async def admin_message(bot: Bot, ctx: AppContext, user_id: int, msg: Message) -> int | None:
-    """An admin writes to a user first (users panel): it becomes a ticket the user can answer."""
-    tid = await create(ctx, user_id, "support", "پیام مدیریت", status="answered")
+async def admin_message(bot: Bot, ctx: AppContext, user_id: int, category: str, msg: Message) -> int | None:
+    """An admin writes to a user first (users panel): it becomes a personal-message conversation the user can answer."""
+    tid = await create(ctx, user_id, "pm", category, "پیام مدیریت", status="answered")
     async with ctx.speak(user_id):
         header = ctx.texts.get("admin_message") + f" — #{tid}"
     if await admin_reply(bot, ctx, tid, msg, header=header):
@@ -225,20 +254,21 @@ async def close(bot: Bot, ctx: AppContext, tid: int, by: int | None, *, reason: 
                               "WHERE id=? AND status<>'closed'", (int(time.time()), by, reason, tid))
     if not n:
         return False
-    t = await get(ctx, tid)
+    row = await get(ctx, tid)
     await strip_cards(bot, ctx, tid)
     await ctx.audit(by, "ticket_reject" if reject else "ticket_close", f"#{tid}" + (" (user)" if by_user else ""))
-    from ..ui import send
     if by_user:
         for admin_id in await ctx.admin_ids("support"):
-            await send(bot, admin_id, f"🔒 کاربر {KIND_NAME[t['kind']]} #{tid} را بست.", kind="notice", ttl=6 * 3600)
+            await send(bot, admin_id, f"🔒 کاربر {KIND_NAME[row['kind']]} #{tid} ({CAT_NAME[row['category']]}) را بست.",
+                       kb([ab("📜 جزئیات", f"tka:v:{tid}:c")]), kind="notice", ttl=6 * 3600)
         return True
-    async with ctx.speak(t["user_id"]):
+    async with ctx.speak(row["user_id"]):
         if reject:
-            text = ctx.texts.get("support_rejected", ticket_id=tid, reason=reason or "—")
+            text = t(ctx, row["kind"], "rejected", ticket_id=tid, reason=reason or "—")
         else:
-            text = ctx.texts.get("support_closed" if t["kind"] == "support" else "service_closed", ticket_id=tid)
-    await send(bot, t["user_id"], text, kind="keep", ticket_id=tid)
+            text = t(ctx, row["kind"], "closed", ticket_id=tid)
+        markup = after_close_markup(ctx, row["kind"])
+    await send(bot, row["user_id"], text, markup, kind="keep", ticket_id=tid)
     return True
 
 
@@ -247,11 +277,16 @@ async def reopen(ctx: AppContext, tid: int) -> bool:
                                       "WHERE id=? AND status='closed'", (int(time.time()), tid)))
 
 
-async def history(ctx: AppContext, tid: int, limit: int = 10) -> list[str]:
+def status_label(status: str) -> str:
+    """Status in the current user's language."""
+    return i18n.tr(f"status_{status}")
+
+
+async def history(ctx: AppContext, tid: int, limit: int = 10, lang: str = "fa") -> list[str]:
     rows = await ctx.db.fetchall("SELECT * FROM (SELECT * FROM ticket_msgs WHERE ticket_id=? ORDER BY id DESC LIMIT ?) "
                                  "ORDER BY id", (tid, limit))
     out = []
     for r in rows:
         icon = "👤" if r["sender"] == "user" else "🛡"
-        out.append(f"{icon} <i>{jdate.fmt(r['created_at'], ctx.tz)}</i> — {esc(r['preview'])}")
+        out.append(f"{icon} <i>{jdate.fmt(r['created_at'], ctx.tz, lang=lang)}</i> — {esc(r['preview'])}")
     return out

@@ -7,38 +7,45 @@ from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
 from ...core.perms import ROLE_NAMES, can
-from ...services import orders
+from ...services import counters, force_join
+from ...services.counters import badge
 from ...ui import ab, kb, show
 from .categories import CATEGORIES, visible
 from .guards import guard
 
 router = guard(Router(name="admin-panel"))
 
+QUEUES = (("feature", "💡 درخواست فیچر"), ("bug", "🐞 گزارش باگ"), ("pm", "✉️ پیام شخصی"))
+
+
+def queue_button(label: str, count: int, cb: str):
+    """A queue button: its counter (and the blue colour) only appear when something is waiting."""
+    return ab(label + badge(count), cb, "primary" if count else None)
+
 
 async def panel_screen(event: Message | CallbackQuery, ctx: AppContext, role: str) -> None:
-    pending = await ctx.db.scalar("SELECT (SELECT COUNT(*) FROM orders WHERE status IN ('pending_review','ad_review'))"
-                                  " + (SELECT COUNT(*) FROM pay_requests WHERE status='pending_review')", default=0)
+    p = await counters.pending(ctx, role)
     rows = []
-    top = []
-    if can(role, "orders"):
-        top.append(ab("📥 سفارش‌ها" + (f" ({pending})" if pending else ""), "adm:ord", "primary" if pending else None))
     if can(role, "support"):
-        tk = await ctx.db.scalar("SELECT COUNT(*) FROM tickets WHERE status='open'", default=0)
-        top.append(ab("🎫 پشتیبانی" + (f" ({tk})" if tk else ""), "adm:tk", "primary" if tk else None))
+        rows.append([queue_button(label, getattr(p, kind), f"tka:k:{kind}") for kind, label in QUEUES[:2]])
+        rows.append([queue_button(QUEUES[2][1], p.pm, "tka:k:pm")]
+                    + ([queue_button("💳 پرداخت‌ها", p.payments, "adm:pq:h")] if can(role, "payments") else []))
+    elif can(role, "payments"):
+        rows.append([queue_button("💳 پرداخت‌ها", p.payments, "adm:pq:h")])
     if can(role, "stats"):
-        top.append(ab("📊 آمار", "adm:stats"))
-    if top:
-        rows.append(top)
+        rows.append([ab("📊 آمار", "adm:stats")])
     cats = [ab(CATEGORIES[c][0], f"adm:c:{c}") for c in CATEGORIES if visible(role, c)]
     rows += [cats[i:i + 2] for i in range(0, len(cats), 2)]
     rows.append([ab("🏠 منوی کاربر", "menu:home")])
 
-    lines = [f"🛠 <b>پنل مدیریت</b>  —  {ROLE_NAMES[role]}"]
-    issues = await orders.setup_issues(ctx) if can(role, "settings") else []
-    if issues:
-        lines += ["", "⚠️ <b>برای راه‌اندازی کامل:</b>"] + [f"• {i}" for i in issues]
-    elif can(role, "orders") and pending:
-        lines += ["", f"🔔 {pending} مورد منتظر بررسی شماست."]
+    lines = [f"🛠 <b>پنل مدیریت MrClock</b>  —  {ROLE_NAMES[role]}"]
+    waiting = [f"• {label}: {getattr(p, kind)}" for kind, label in QUEUES if getattr(p, kind)]
+    if p.payments:
+        waiting.append(f"• 💳 پرداخت منتظر تایید: {p.payments}")
+    if waiting:
+        lines += ["", "🔔 <b>منتظر شما:</b>"] + waiting
+    if can(role, "settings") and ctx.settings.get("force_join_enabled") and not force_join.channels(ctx):
+        lines += ["", "⚠️ عضویت اجباری روشن است ولی هیچ کانال فعالی ثبت نشده."]
     await show(event, "\n".join(lines), kb(*rows))
 
 

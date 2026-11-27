@@ -4,13 +4,11 @@ import itertools
 from datetime import datetime
 from pathlib import Path
 
-import pytest
 import pytest_asyncio
-from aiogram import Bot, Dispatcher
+from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.base import BaseSession
 from aiogram.enums import ParseMode
-from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.methods import (EditMessageText, GetMyDescription, GetMyName, GetMyShortDescription,
                              SendMessage, TelegramMethod)
 from aiogram.types import (BotDescription, BotName, BotShortDescription, CallbackQuery, Chat, Message,
@@ -19,7 +17,7 @@ from aiogram.types import (BotDescription, BotName, BotShortDescription, Callbac
 from mcmanagerbot.config import Config
 from mcmanagerbot.context import build_context
 from mcmanagerbot.handlers import build_dispatcher
-from mcmanagerbot.middlewares import CoreMiddleware
+from mcmanagerbot.services import force_join
 
 OWNER = 1001
 USER = 2002
@@ -31,6 +29,7 @@ class FakeSession(BaseSession):
         self.calls: list[tuple[str, dict]] = []
         self._ids = itertools.count(100)
         self.reject_premium = False
+        self.member_status: dict[int, str] = {}       # channel membership per user (default: a member)
 
     async def close(self): ...
     async def stream_content(self, *a, **k): ...
@@ -67,9 +66,16 @@ class FakeSession(BaseSession):
         if type(method).__name__ == "GetMe":
             return User(id=99, is_bot=True, first_name="bot", username="testbot")
         if type(method).__name__ == "GetChatMember":
-            from aiogram.types import ChatMemberAdministrator
-            return ChatMemberAdministrator.model_construct(status="administrator", user=User(id=99, is_bot=True,
-                                                           first_name="bot"), can_delete_messages=True)
+            from aiogram.types import ChatMemberAdministrator, ChatMemberMember
+            if getattr(self, "fail_member", None):
+                from aiogram.exceptions import TelegramBadRequest
+                raise TelegramBadRequest(method, self.fail_member)
+            uid = data.get("user_id")
+            if uid == 99:
+                return ChatMemberAdministrator.model_construct(status="administrator", user=User(
+                    id=99, is_bot=True, first_name="bot"), can_delete_messages=True)
+            status = self.member_status.get(uid, "member")
+            return ChatMemberMember.model_construct(status=status, user=User(id=uid, is_bot=False, first_name="u"))
         if isinstance(method, GetMyName):
             return BotName(name="TestBot")
         if isinstance(method, GetMyShortDescription):
@@ -138,7 +144,9 @@ async def h(tmp_path: Path):
                                                                    link_preview_is_disabled=True))
     dp = build_dispatcher(ctx)
     await ctx.settings.set("throttle_ms", 0)
+    force_join.forget()
     yield Harness(bot, dp, ctx, session)
+    force_join.forget()
     await ctx.db.close()
 
     def detach(r):  # module-level routers are singletons; free them for the next test

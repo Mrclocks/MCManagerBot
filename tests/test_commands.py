@@ -1,6 +1,6 @@
-from conftest import OWNER, USER
+from conftest import OWNER
+from helpers import callbacks
 from mcmanagerbot import commands
-from test_phase3 import setup_shop
 
 
 async def test_default_commands_and_menu_button(h):
@@ -8,9 +8,7 @@ async def test_default_commands_and_menu_button(h):
     sets = [d for n, d in h.session.calls if n == "SetMyCommands"]
     assert sets and all(c["description"] for d in sets for c in d["commands"])
     names = [c["command"] for c in sets[0]["commands"]]
-    assert names == ["start", "ads", "myorders", "support", "help", "language", "cancel"]
-    assert any(c["command"] == "settopic" for d in sets for c in d["commands"])
-    assert any(c["command"] == "setarchive" for d in sets for c in d["commands"])
+    assert names == ["start", "feature", "bug", "pm", "donate", "mytickets", "help", "language", "cancel"]
     assert h.session.last("SetChatMenuButton")["menu_button"]["type"] == "commands"
 
 
@@ -25,17 +23,26 @@ async def test_admin_gets_extra_command_and_loses_it_when_removed(h):
     assert last["scope"]["chat_id"] == 555 and "admin" not in [c["command"] for c in last["commands"]]
 
 
-async def test_help_ads_and_myorders_commands(h):
+async def test_section_commands_open_their_sections(h):
     await h.say("/help")
-    assert "راهنما" in h.screen()[0] and "/ads" in h.screen()[0]
-    await h.say("/myorders")
-    assert "هنوز سفارشی" in h.screen()[0]
-    await setup_shop(h)
-    await h.say("/ads")
-    assert "تبلیغات پاسارگارد" in h.screen()[0]
-    await h.press("ads:days:3")
-    await h.say("/myorders")
-    text, rows = h.screen()
-    assert "#1" in text and "ads:inv:1" in str(rows)
-    await h.press("ads:inv:1")
-    assert "سفارش #1" in h.screen()[0]
+    assert "راهنما" in h.screen()[0] and "/feature" in h.screen()[0] and "tk:mine" in callbacks(h)
+    await h.say("/feature")
+    assert "tk:cat:feature:bot" in callbacks(h)
+    await h.say("/bug")
+    assert "tk:cat:bug:migration" in callbacks(h)
+    await h.say("/pm")
+    assert "tk:cat:pm:template" in callbacks(h)
+    await h.say("/donate")
+    assert "pay:amt:10" in callbacks(h)
+    await h.say("/mytickets")
+    assert "هنوز پیامی نفرستاده‌اید" in h.screen()[0]
+
+
+async def test_a_command_wins_over_a_half_written_message(h):
+    await h.press("tk:new:bug")
+    await h.press("tk:cat:bug:bot")
+    await h.say("/mytickets")                                   # not swallowed as the bug report
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM tickets") == 0
+    assert "پیامی نفرستاده‌اید" in h.screen()[0]
+    await h.say("/cancel")
+    assert "خوش آمدید" in h.screen()[0]
