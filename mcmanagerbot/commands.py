@@ -10,7 +10,7 @@ from aiogram.types import (BotCommand, BotCommandScopeAllChatAdministrators, Bot
 
 from .core.i18n_en import COMMANDS_EN
 
-log = logging.getLogger("pgadsbot.commands")
+log = logging.getLogger("mcmanagerbot.commands")
 
 COMMANDS_FA = {
     "start": "🏠 منوی اصلی ربات",

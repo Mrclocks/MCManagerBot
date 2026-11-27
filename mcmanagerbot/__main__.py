@@ -14,7 +14,7 @@ from .handlers import build_dispatcher
 from . import commands, errors
 from .services import scheduler
 
-log = logging.getLogger("pgadsbot")
+log = logging.getLogger("mcmanagerbot")
 
 
 def make_bot(token: str) -> Bot:
@@ -32,7 +32,7 @@ async def main() -> None:
 
     errors.install(dp, ctx, bot)
     me = await bot.get_me()
-    log.info("PGadsBot %s started as @%s", __version__, me.username)
+    log.info("MCManagerBot %s started as @%s", __version__, me.username)
     try:
         await commands.apply_defaults(bot)
         for admin_id in await ctx.admin_ids():

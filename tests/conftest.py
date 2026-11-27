@@ -16,10 +16,10 @@ from aiogram.methods import (EditMessageText, GetMyDescription, GetMyName, GetMy
 from aiogram.types import (BotDescription, BotName, BotShortDescription, CallbackQuery, Chat, Message,
                            Update, User)
 
-from pgadsbot.config import Config
-from pgadsbot.context import build_context
-from pgadsbot.handlers import build_dispatcher
-from pgadsbot.middlewares import CoreMiddleware
+from mcmanagerbot.config import Config
+from mcmanagerbot.context import build_context
+from mcmanagerbot.handlers import build_dispatcher
+from mcmanagerbot.middlewares import CoreMiddleware
 
 OWNER = 1001
 USER = 2002

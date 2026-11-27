@@ -3,8 +3,8 @@ from datetime import datetime
 from aiogram.types import Chat, Message, Update
 
 from conftest import OWNER, USER
-from pgadsbot.core.utils import fmt_usd, parse_number
-from pgadsbot.services import pricing
+from mcmanagerbot.core.utils import fmt_usd, parse_number
+from mcmanagerbot.services import pricing
 
 
 def test_number_parsing():

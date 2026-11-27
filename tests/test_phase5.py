@@ -1,9 +1,9 @@
 import asyncio
 
 from conftest import OWNER, USER
-from pgadsbot.handlers.admin import broadcast_ui
-from pgadsbot.services import scheduler
-from pgadsbot.handlers.admin.stats_ui import stats_text
+from mcmanagerbot.handlers.admin import broadcast_ui
+from mcmanagerbot.services import scheduler
+from mcmanagerbot.handlers.admin.stats_ui import stats_text
 from test_phase3 import setup_shop
 
 APPROVER = 4004

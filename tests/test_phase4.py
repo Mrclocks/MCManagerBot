@@ -4,7 +4,7 @@ from datetime import datetime
 from aiogram.types import Chat, Message, Update
 
 from conftest import OWNER, USER
-from pgadsbot.services import orders, scheduler
+from mcmanagerbot.services import orders, scheduler
 from test_phase3 import setup_shop
 
 DAY = 86400
@@ -62,7 +62,7 @@ async def test_copy_mode_and_protected_fallback(h):
     await h.ctx.db.execute("UPDATE orders SET status='ad_ready' WHERE id=1")
     await h.ctx.settings.set("publish_mode", "forward")
     h.session.fail_forward = "Bad Request: CHAT_FORWARDS_RESTRICTED protected content"
-    from pgadsbot.services import publisher
+    from mcmanagerbot.services import publisher
     h.session.fail_forward = None
     # protected content on forward -> falls back to copy
     class P(Exception): ...

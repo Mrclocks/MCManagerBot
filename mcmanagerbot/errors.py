@@ -12,7 +12,7 @@ from .context import AppContext
 from .core.htmlutil import esc
 from .ui import send
 
-log = logging.getLogger("pgadsbot.errors")
+log = logging.getLogger("mcmanagerbot.errors")
 _last: dict[str, float] = {}
 
 

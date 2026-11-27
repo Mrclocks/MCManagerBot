@@ -3,8 +3,8 @@ from datetime import datetime
 from aiogram.types import Chat, Message, PhotoSize, Update
 
 from conftest import OWNER, USER
-from pgadsbot.core import jdate
-from pgadsbot.services import orders
+from mcmanagerbot.core import jdate
+from mcmanagerbot.services import orders
 
 ADMIN2 = 3003
 

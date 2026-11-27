@@ -14,7 +14,7 @@ from ..core.utils import fmt_num, fmt_usd
 from ..ui import ab, kb
 from .orders import STATUS_NAMES
 
-log = logging.getLogger("pgadsbot.review")
+log = logging.getLogger("mcmanagerbot.review")
 
 
 def review_markup(oid: int) -> InlineKeyboardMarkup:

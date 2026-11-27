@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# /usr/local/bin/pgadsbot - management command for the PGadsBot service
+# /usr/local/bin/mcmanagerbot - management command for the MCManagerBot service
 set -uo pipefail
 
-APP="${PGADSBOT_APP:-/opt/pgadsbot}"
-ETC="${PGADSBOT_ETC:-/etc/pgadsbot}"
-SVC="${PGADSBOT_SERVICE:-pgadsbot}"
-RUN_AS="${PGADSBOT_USER:-pgadsbot}"
-BIN="${PGADSBOT_BIN:-/usr/local/bin/pgadsbot}"
-UNIT_DIR="${PGADSBOT_UNIT_DIR:-/etc/systemd/system}"
+APP="${MCMANAGERBOT_APP:-/opt/mcmanagerbot}"
+ETC="${MCMANAGERBOT_ETC:-/etc/mcmanagerbot}"
+SVC="${MCMANAGERBOT_SERVICE:-mcmanagerbot}"
+RUN_AS="${MCMANAGERBOT_USER:-mcmanagerbot}"
+BIN="${MCMANAGERBOT_BIN:-/usr/local/bin/mcmanagerbot}"
+UNIT_DIR="${MCMANAGERBOT_UNIT_DIR:-/etc/systemd/system}"
 
 [[ -f "$ETC/install.conf" ]] && source "$ETC/install.conf"
 BRANCH="${BRANCH:-main}"
-REPO="${REPO:-mrclocks/pgadsbot}"
+REPO="${REPO:-Mrclocks/MCManagerBot}"
 
 die()       { echo "✗ $*" >&2; exit 1; }
 need_root() { [[ $EUID -eq 0 ]] || die "Run this command with sudo."; }
@@ -29,19 +29,19 @@ git_auth() {
 # run python with the bot's configuration loaded (values may contain spaces)
 py() { as_app bash -c 'set -a; . "$1/env"; set +a; shift; exec "$@"' _ "$ETC" "$APP/venv/bin/python" "$@"; }
 short()     { git_read log -1 --format='%h %s (%cr)' "${1:-HEAD}" 2>/dev/null || echo "unknown"; }
-wait_active() { local i; for i in $(seq 1 "${PGADSBOT_WAIT:-${1:-15}}"); do systemctl is-active --quiet "$SVC" && return 0; sleep 1; done; return 1; }
+wait_active() { local i; for i in $(seq 1 "${MCMANAGERBOT_WAIT:-${1:-15}}"); do systemctl is-active --quiet "$SVC" && return 0; sleep 1; done; return 1; }
 
 install_files() {   # refresh systemd units and this very script from the freshly downloaded code
   local f
-  for f in pgadsbot.service pgadsbot-backup.service pgadsbot-backup.timer; do
+  for f in mcmanagerbot.service mcmanagerbot-backup.service mcmanagerbot-backup.timer; do
     [[ -f "$APP/deploy/$f" ]] && install -m 644 "$APP/deploy/$f" "$UNIT_DIR/$f"
   done
   systemctl daemon-reload
 }
 self_update() {     # replace atomically (the running script keeps its old inode)
-  [[ -f "$APP/deploy/pgadsbot-cli.sh" ]] || return 0
-  cmp -s "$APP/deploy/pgadsbot-cli.sh" "$BIN" && return 0
-  cp "$APP/deploy/pgadsbot-cli.sh" "$BIN.new" && chmod 755 "$BIN.new" && mv -f "$BIN.new" "$BIN" \
+  [[ -f "$APP/deploy/mcmanagerbot-cli.sh" ]] || return 0
+  cmp -s "$APP/deploy/mcmanagerbot-cli.sh" "$BIN" && return 0
+  cp "$APP/deploy/mcmanagerbot-cli.sh" "$BIN.new" && chmod 755 "$BIN.new" && mv -f "$BIN.new" "$BIN" \
     && echo "  (management command refreshed)"
 }
 deps()      { as_app "$APP/venv/bin/pip" install -q -r "$APP/requirements.txt"; }
@@ -60,11 +60,11 @@ do_update() {
     if [[ "$BRANCH" != main ]] && git_auth fetch --quiet origin main 2>/dev/null; then
       local ahead; ahead="$(git_read rev-list --count "HEAD..origin/main" 2>/dev/null || echo 0)"
       [[ "$ahead" -gt 0 ]] && echo "⚠ This server follows branch '$BRANCH', but 'main' has $ahead newer commit(s)." \
-                               "Switch with:  sudo pgadsbot branch main"
+                               "Switch with:  sudo mcmanagerbot branch main"
     fi
     return 0
   fi
-  (cd "$APP" && py -m pgadsbot.tools backup >/dev/null 2>&1) && echo "  (database backed up)"
+  (cd "$APP" && py -m mcmanagerbot.tools backup >/dev/null 2>&1) && echo "  (database backed up)"
   git_auth reset --hard --quiet "origin/$BRANCH" || die "could not switch to the new version"
   if ! deps; then
     echo "✗ Installing libraries failed; rolling back..."; rollback "$prev"; exit 1
@@ -83,7 +83,7 @@ do_update() {
 }
 rollback() {
   git_auth reset --hard --quiet "$1"; deps; install_files; systemctl restart "$SVC"
-  wait_active 20 && echo "↩ Rolled back to $(short)" || echo "✗ Rollback also failed - check: pgadsbot logs"
+  wait_active 20 && echo "↩ Rolled back to $(short)" || echo "✗ Rollback also failed - check: mcmanagerbot logs"
 }
 
 cmd="${1:-help}"; shift || true
@@ -98,10 +98,10 @@ case "$cmd" in
     need_root
     ed="${EDITOR:-}"; [[ -z $ed ]] && for ed in nano vim vi; do command -v "$ed" >/dev/null && break; done
     "$ed" "$ETC/env" && systemctl restart "$SVC" && echo "Configuration applied.";;
-  backup)   need_root; (cd "$APP" && py -m pgadsbot.tools backup);;
+  backup)   need_root; (cd "$APP" && py -m mcmanagerbot.tools backup);;
   restore)
-    need_root; f="${1:-}"; [[ -f "$f" ]] || die "Usage: pgadsbot restore /path/to/file.db"
-    systemctl stop "$SVC"; (cd "$APP" && py -m pgadsbot.tools restore "$f") && echo "Restored."; systemctl start "$SVC";;
+    need_root; f="${1:-}"; [[ -f "$f" ]] || die "Usage: mcmanagerbot restore /path/to/file.db"
+    systemctl stop "$SVC"; (cd "$APP" && py -m mcmanagerbot.tools restore "$f") && echo "Restored."; systemctl start "$SVC";;
   update)   do_update;;
   branch)
     need_root
@@ -111,24 +111,24 @@ case "$cmd" in
     BRANCH="$1"; echo "Now following branch: $BRANCH"; do_update;;
   uninstall)
     need_root
-    read -rp "Remove the bot and its service? (data in /var/lib/pgadsbot is kept) [y/N] " a
+    read -rp "Remove the bot and its service? (data in /var/lib/mcmanagerbot is kept) [y/N] " a
     [[ "$a" =~ ^[yY]$ ]] || exit 0
-    systemctl disable --now "$SVC" pgadsbot-backup.timer 2>/dev/null
-    rm -f "$UNIT_DIR"/pgadsbot*.service "$UNIT_DIR"/pgadsbot*.timer "$BIN"
+    systemctl disable --now "$SVC" mcmanagerbot-backup.timer 2>/dev/null
+    rm -f "$UNIT_DIR"/mcmanagerbot*.service "$UNIT_DIR"/mcmanagerbot*.timer "$BIN"
     systemctl daemon-reload; rm -rf "$APP"
-    echo "Removed. (config: $ETC, data: /var/lib/pgadsbot)";;
+    echo "Removed. (config: $ETC, data: /var/lib/mcmanagerbot)";;
   *) cat <<H
-PGadsBot commands:
-  pgadsbot status          service status, version and branch
-  pgadsbot version         current version
-  pgadsbot logs [N]        live log
-  pgadsbot restart|stop|start
-  pgadsbot update          update (backs up first, rolls back automatically on failure)
-  pgadsbot branch [NAME]   show / switch the branch this server follows (e.g. main), then update
-  pgadsbot config          edit the settings file (.env) and restart
-  pgadsbot backup          backup the database now
-  pgadsbot restore FILE    restore a backup
-  pgadsbot uninstall
+MCManagerBot commands:
+  mcmanagerbot status          service status, version and branch
+  mcmanagerbot version         current version
+  mcmanagerbot logs [N]        live log
+  mcmanagerbot restart|stop|start
+  mcmanagerbot update          update (backs up first, rolls back automatically on failure)
+  mcmanagerbot branch [NAME]   show / switch the branch this server follows (e.g. main), then update
+  mcmanagerbot config          edit the settings file (.env) and restart
+  mcmanagerbot backup          backup the database now
+  mcmanagerbot restore FILE    restore a backup
+  mcmanagerbot uninstall
 H
   ;;
 esac

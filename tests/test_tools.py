@@ -1,6 +1,6 @@
 import sqlite3
 
-from pgadsbot import tools
+from mcmanagerbot import tools
 
 
 async def test_backup_and_restore(h, tmp_path):

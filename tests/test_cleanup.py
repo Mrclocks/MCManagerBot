@@ -4,7 +4,7 @@ from aiogram.types import Chat, Message, Update
 from datetime import datetime
 
 from conftest import OWNER, USER
-from pgadsbot.services import orders, scheduler
+from mcmanagerbot.services import orders, scheduler
 from test_phase3 import setup_shop
 from test_phase4 import calls, send_ad, to_awaiting_ad
 
@@ -136,7 +136,7 @@ async def test_important_messages_are_never_swept(h):
 
 
 async def test_broadcast_source_is_held_then_removed(h, monkeypatch):
-    from pgadsbot.handlers.admin import broadcast_ui
+    from mcmanagerbot.handlers.admin import broadcast_ui
     monkeypatch.setattr(broadcast_ui, "SEND_DELAY", 0)
     await h.say("/start", uid=11)
     await h.press("adm:bc", uid=OWNER)

@@ -14,7 +14,7 @@ from ...ui import ab, flash, kb, send, show
 from .guards import guard
 from .inputs import ask, on_input
 
-log = logging.getLogger("pgadsbot.broadcast")
+log = logging.getLogger("mcmanagerbot.broadcast")
 router = guard(Router(name="admin-broadcast"), "broadcast")
 
 PENDING: dict[int, dict] = {}      # admin id -> {"mid": int, "btn": (text, url) | None}

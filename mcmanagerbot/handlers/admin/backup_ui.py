@@ -19,7 +19,7 @@ async def make_backup_bytes(ctx: AppContext) -> tuple[bytes, str]:
     with tempfile.TemporaryDirectory() as d:
         out = Path(d) / "backup.db"
         await ctx.db.backup_to(out)
-        return out.read_bytes(), f"pgadsbot-{time.strftime('%Y%m%d-%H%M')}.db"
+        return out.read_bytes(), f"mcmanagerbot-{time.strftime('%Y%m%d-%H%M')}.db"
 
 
 async def screen(event, ctx: AppContext) -> None:
@@ -27,7 +27,7 @@ async def screen(event, ctx: AppContext) -> None:
     await show(event, "💾 <b>بکاپ</b>\n\nفایل دیتابیس شامل همه‌ی سفارش‌ها، کاربران و تنظیمات است. "
                       "آن را جای امن نگه دارید.\n\n"
                       f"ارسال خودکار روزانه به مالک: {'🟢 روشن' if auto else '⚪️ خاموش'}\n\n"
-                      "<i>بازگردانی روی سرور: <code>sudo pgadsbot restore فایل.db</code></i>",
+                      "<i>بازگردانی روی سرور: <code>sudo mcmanagerbot restore فایل.db</code></i>",
                kb([ab("💾 بکاپ همین الان", "adm:bk:now")],
                   [ab("⚪️ خاموش کردن ارسال روزانه" if auto else "🟢 روشن کردن ارسال روزانه", "adm:bk:auto")],
                   [ab("🔙 بازگشت", "adm:c:sys")]))

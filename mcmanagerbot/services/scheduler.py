@@ -15,7 +15,7 @@ from ..core import jdate
 from ..ui import kb, send
 from . import health, orders, payments, publisher
 
-log = logging.getLogger("pgadsbot.scheduler")
+log = logging.getLogger("mcmanagerbot.scheduler")
 TICK_SECONDS = 30
 
 

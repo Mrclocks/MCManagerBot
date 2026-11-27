@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# PGadsBot interactive installer (Ubuntu / Debian).
-#   curl -fsSL https://raw.githubusercontent.com/mrclocks/pgadsbot/main/deploy/install.sh | sudo bash
+# MCManagerBot interactive installer (Ubuntu / Debian).
+#   curl -fsSL https://raw.githubusercontent.com/Mrclocks/MCManagerBot/main/deploy/install.sh | sudo bash
 # (private repo: pass GH_TOKEN=<read-only token> to both curl -H "Authorization: token ..." and sudo)
 # Re-running is safe: it updates the code and keeps your existing configuration.
 set -euo pipefail
 
-REPO="${REPO:-mrclocks/pgadsbot}"
+REPO="${REPO:-Mrclocks/MCManagerBot}"
 BRANCH="${BRANCH:-main}"
-APP=/opt/pgadsbot
-ETC=/etc/pgadsbot
-DATA=/var/lib/pgadsbot
-USER_NAME=pgadsbot
+APP=/opt/mcmanagerbot
+ETC=/etc/mcmanagerbot
+DATA=/var/lib/mcmanagerbot
+USER_NAME=mcmanagerbot
 
 c_ok=$'\e[32m'; c_err=$'\e[31m'; c_dim=$'\e[2m'; c_b=$'\e[1m'; c_0=$'\e[0m'
 say()  { echo "${c_b}▶ $*${c_0}"; }
@@ -31,7 +31,7 @@ command -v systemctl >/dev/null || die "systemd was not found."
 
 echo "${c_b}
 ╔══════════════════════════════════╗
-║      PGadsBot installer          ║
+║      MCManagerBot installer      ║
 ╚══════════════════════════════════╝${c_0}"
 
 # ---- 1. packages ---------------------------------------------------------
@@ -144,19 +144,19 @@ fi
 
 # ---- 5. services ---------------------------------------------------------
 say "Installing the systemd service and daily backup..."
-install -m 644 "$APP"/deploy/pgadsbot.service /etc/systemd/system/
-install -m 644 "$APP"/deploy/pgadsbot-backup.service /etc/systemd/system/
-install -m 644 "$APP"/deploy/pgadsbot-backup.timer /etc/systemd/system/
-install -m 755 "$APP"/deploy/pgadsbot-cli.sh /usr/local/bin/pgadsbot
+install -m 644 "$APP"/deploy/mcmanagerbot.service /etc/systemd/system/
+install -m 644 "$APP"/deploy/mcmanagerbot-backup.service /etc/systemd/system/
+install -m 644 "$APP"/deploy/mcmanagerbot-backup.timer /etc/systemd/system/
+install -m 755 "$APP"/deploy/mcmanagerbot-cli.sh /usr/local/bin/mcmanagerbot
 systemctl daemon-reload
-systemctl enable --now pgadsbot-backup.timer >/dev/null 2>&1
-systemctl enable pgadsbot >/dev/null 2>&1
-systemctl restart pgadsbot
+systemctl enable --now mcmanagerbot-backup.timer >/dev/null 2>&1
+systemctl enable mcmanagerbot >/dev/null 2>&1
+systemctl restart mcmanagerbot
 sleep 4
-if systemctl is-active --quiet pgadsbot; then
+if systemctl is-active --quiet mcmanagerbot; then
   ok "The bot is running"
 else
-  journalctl -u pgadsbot -n 25 --no-pager || true
+  journalctl -u mcmanagerbot -n 25 --no-pager || true
   die "The service did not start; see the log above."
 fi
 
@@ -172,9 +172,9 @@ fi
 cat <<EOF
 
 Management commands:
-  pgadsbot status     service status
-  pgadsbot logs       live log
-  pgadsbot update     update to the latest version
-  pgadsbot config     edit settings
-  pgadsbot backup     backup the database now
+  mcmanagerbot status     service status
+  mcmanagerbot logs       live log
+  mcmanagerbot update     update to the latest version
+  mcmanagerbot config     edit settings
+  mcmanagerbot backup     backup the database now
 EOF

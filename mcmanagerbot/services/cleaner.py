@@ -26,7 +26,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramNetworkError, TelegramR
 
 from ..db import Database
 
-log = logging.getLogger("pgadsbot.cleaner")
+log = logging.getLogger("mcmanagerbot.cleaner")
 
 MAX_ATTEMPTS = 5
 DELETE_WINDOW = 47 * 3600          # a little under Telegram's 48h limit for private chats

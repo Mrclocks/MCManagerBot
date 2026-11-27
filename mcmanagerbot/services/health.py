@@ -12,7 +12,7 @@ from ..context import AppContext
 from ..core.htmlutil import esc
 from ..ui import send
 
-log = logging.getLogger("pgadsbot.health")
+log = logging.getLogger("mcmanagerbot.health")
 
 
 async def chat_problem(bot: Bot, chat_id: int, *, need_delete: bool) -> str | None:

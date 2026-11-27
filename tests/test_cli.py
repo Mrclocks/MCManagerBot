@@ -1,4 +1,4 @@
-"""The server management command (deploy/pgadsbot-cli.sh) against a real git repo, with the system pieces stubbed."""
+"""The server management command (deploy/mcmanagerbot-cli.sh) against a real git repo, with the system pieces stubbed."""
 import os
 import shutil
 import stat
@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CLI = ROOT / "deploy" / "pgadsbot-cli.sh"
+CLI = ROOT / "deploy" / "mcmanagerbot-cli.sh"
 SERVICE_UID = 54321
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0 or not shutil.which("setpriv"), reason="needs root + setpriv")
@@ -51,7 +51,7 @@ class Server:
         git("clone", "-q", str(self.remote), str(self.work), cwd=self.t)
         (self.work / "deploy").mkdir()
         (self.work / "requirements.txt").write_text("")
-        (self.work / "deploy" / "pgadsbot.service").write_text("[Unit]\nDescription=v1\n")
+        (self.work / "deploy" / "mcmanagerbot.service").write_text("[Unit]\nDescription=v1\n")
         self.commit("v1")
         git("clone", "-q", str(self.remote), str(self.app), cwd=self.t)
         (self.app / "venv" / "bin").mkdir(parents=True)
@@ -63,7 +63,7 @@ class Server:
         os.chmod(self.calls, 0o666)                                # the "service user" stubs append to it
         (self.etc / "env").write_text("BOT_TOKEN=1:x\nTZ_NAME=Asia/Tehran\n")
         (self.etc / "install.conf").write_text("REPO=x/y\nBRANCH=main\n")
-        (self.bin / "pgadsbot").write_text("#!/bin/sh\n# old cli\n")
+        (self.bin / "mcmanagerbot").write_text("#!/bin/sh\n# old cli\n")
         (self.t / "gitconfig").write_text(GITCONFIG)
         self.stub("runuser", 'shift 3\nexec setpriv --reuid=%d --regid=%d --clear-groups env HOME=%s GIT_CONFIG_GLOBAL=%s "$@"'
                   % (SERVICE_UID, SERVICE_UID, self.t, self.t / "gitconfig"))
@@ -95,9 +95,9 @@ class Server:
         git("push", "-q", "origin", f"HEAD:{name}", cwd=self.work)
 
     def cli(self, *args):
-        env = {**os.environ, "PATH": f"{self.stubs}:{os.environ['PATH']}", "PGADSBOT_APP": str(self.app),
-               "PGADSBOT_ETC": str(self.etc), "PGADSBOT_BIN": str(self.bin / "pgadsbot"),
-               "PGADSBOT_UNIT_DIR": str(self.units), "PGADSBOT_USER": "svc", "PGADSBOT_WAIT": "1"}
+        env = {**os.environ, "PATH": f"{self.stubs}:{os.environ['PATH']}", "MCMANAGERBOT_APP": str(self.app),
+               "MCMANAGERBOT_ETC": str(self.etc), "MCMANAGERBOT_BIN": str(self.bin / "mcmanagerbot"),
+               "MCMANAGERBOT_UNIT_DIR": str(self.units), "MCMANAGERBOT_USER": "svc", "MCMANAGERBOT_WAIT": "1"}
         env.pop("GIT_CONFIG_GLOBAL", None)
         return run(["bash", str(CLI), *args], env=env, check=False)
 
@@ -109,7 +109,7 @@ class Server:
 def srv():
     s = Server()
     # the cli under test is the one shipped in the repo
-    shutil.copy(CLI, s.work / "deploy" / "pgadsbot-cli.sh")
+    shutil.copy(CLI, s.work / "deploy" / "mcmanagerbot-cli.sh")
     s.commit("add cli")
     git("pull", "-q", cwd=s.app)
     subprocess.run(["chown", "-R", f"{SERVICE_UID}:{SERVICE_UID}", str(s.app)], check=True)
@@ -119,24 +119,24 @@ def srv():
 
 def test_update_pulls_new_commits_even_though_root_does_not_own_the_checkout(srv):
     srv.cli("update")                                              # settle (first run refreshes files)
-    srv.commit("v2", {"deploy/pgadsbot.service": "[Unit]\nDescription=v2\n"})
+    srv.commit("v2", {"deploy/mcmanagerbot.service": "[Unit]\nDescription=v2\n"})
     before = srv.head(srv.app)
     r = srv.cli("update")
     assert r.returncode == 0, r.stdout + r.stderr
     assert srv.head(srv.app) == srv.head(srv.work) != before       # really updated, not just "success"
     assert "Updated" in r.stdout and "1 new commit" in r.stdout
-    assert "v2" in (srv.units / "pgadsbot.service").read_text()    # systemd unit refreshed too
+    assert "v2" in (srv.units / "mcmanagerbot.service").read_text()    # systemd unit refreshed too
     calls = srv.calls.read_text()
-    assert "systemctl restart pgadsbot" in calls
+    assert "systemctl restart mcmanagerbot" in calls
     assert "pip install" in calls
 
 
 def test_update_refreshes_the_management_command_itself(srv):
-    new_cli = (srv.work / "deploy" / "pgadsbot-cli.sh").read_text() + "\n# newer version\n"
-    srv.commit("new cli", {"deploy/pgadsbot-cli.sh": new_cli})
+    new_cli = (srv.work / "deploy" / "mcmanagerbot-cli.sh").read_text() + "\n# newer version\n"
+    srv.commit("new cli", {"deploy/mcmanagerbot-cli.sh": new_cli})
     r = srv.cli("update")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "# newer version" in (srv.bin / "pgadsbot").read_text()
+    assert "# newer version" in (srv.bin / "mcmanagerbot").read_text()
     assert "management command refreshed" in r.stdout
 
 
@@ -155,7 +155,7 @@ def test_a_server_pinned_to_a_stale_branch_is_told_to_switch(srv):
     subprocess.run(["chown", "-R", f"{SERVICE_UID}:{SERVICE_UID}", str(srv.app)], check=True)
     r = srv.cli("update")
     assert "Already up to date" in r.stdout
-    assert "'main' has 1 newer commit" in r.stdout and "pgadsbot branch main" in r.stdout
+    assert "'main' has 1 newer commit" in r.stdout and "mcmanagerbot branch main" in r.stdout
     r = srv.cli("branch", "main")                                  # the fix suggested above
     assert r.returncode == 0 and "Updated" in r.stdout, r.stdout + r.stderr
     assert "BRANCH=main" in (srv.etc / "install.conf").read_text()

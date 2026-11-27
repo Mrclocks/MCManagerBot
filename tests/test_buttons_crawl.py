@@ -110,7 +110,7 @@ async def test_every_callback_in_the_code_base_is_handled(h):
     """Static check: every literal callback_data / ab(...) string in the sources matches some registered handler."""
     import pathlib
     import aiogram
-    src = "\n".join(p.read_text() for p in pathlib.Path("pgadsbot").rglob("*.py"))
+    src = "\n".join(p.read_text() for p in pathlib.Path("mcmanagerbot").rglob("*.py"))
     literals = set(re.findall(r'(?:callback_data=|ab\([^"\n]*?,\s*|make\([^"\n]*?,\s*)f?"((?:adm|ord|usr|ads|menu|bc|tka|tk):[^"{]*)', src))
     assert literals
     for lit in sorted(literals):

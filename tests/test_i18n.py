@@ -5,12 +5,12 @@ import pytest
 from aiogram.types import Chat, Message, Update
 
 from conftest import OWNER, USER
-from pgadsbot import commands
-from pgadsbot.core import i18n
-from pgadsbot.core.buttons import BTN_DEFS
-from pgadsbot.core.i18n_en import BTN_EN, COMMANDS_EN, STATUS_EN, TEXT_EN
-from pgadsbot.core.texts import TEXT_DEFS
-from pgadsbot.services import orders, scheduler
+from mcmanagerbot import commands
+from mcmanagerbot.core import i18n
+from mcmanagerbot.core.buttons import BTN_DEFS
+from mcmanagerbot.core.i18n_en import BTN_EN, COMMANDS_EN, STATUS_EN, TEXT_EN
+from mcmanagerbot.core.texts import TEXT_DEFS
+from mcmanagerbot.services import orders, scheduler
 from test_phase3 import setup_shop
 from test_phase4 import calls, send_ad, to_awaiting_ad
 
@@ -29,7 +29,7 @@ def sent_to(h, chat):
 
 # ------------------------------------------------------------------ completeness ----
 def test_every_text_has_an_exact_english_twin():
-    import pgadsbot.context  # noqa: F401  (registers all defaults)
+    import mcmanagerbot.context  # noqa: F401  (registers all defaults)
     assert set(TEXT_EN) == set(TEXT_DEFS), set(TEXT_DEFS) ^ set(TEXT_EN)
     for key, d in TEXT_DEFS.items():
         en = TEXT_EN[key]
@@ -40,7 +40,7 @@ def test_every_text_has_an_exact_english_twin():
 
 
 def test_every_button_status_and_command_is_translated():
-    import pgadsbot.context  # noqa: F401
+    import mcmanagerbot.context  # noqa: F401
     assert set(BTN_EN) == set(BTN_DEFS)
     for key, d in BTN_DEFS.items():
         assert set(FIELD.findall(BTN_EN[key])) == set(FIELD.findall(d.label)), key
@@ -118,8 +118,8 @@ async def test_language_can_be_changed_any_time(h):
 
 async def test_existing_users_keep_persian_after_the_upgrade(tmp_path):
     import sqlite3
-    from pgadsbot import migrations
-    from pgadsbot.db import Database
+    from mcmanagerbot import migrations
+    from mcmanagerbot.db import Database
     path = tmp_path / "old.db"
     con = sqlite3.connect(path)
     for i, sql in enumerate(migrations.MIGRATIONS[:8], 1):

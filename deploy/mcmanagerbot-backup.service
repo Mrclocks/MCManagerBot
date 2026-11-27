@@ -1,0 +1,9 @@
+[Unit]
+Description=MCManagerBot daily database backup
+
+[Service]
+Type=oneshot
+User=mcmanagerbot
+EnvironmentFile=/etc/mcmanagerbot/env
+WorkingDirectory=/opt/mcmanagerbot
+ExecStart=/opt/mcmanagerbot/venv/bin/python -m mcmanagerbot.tools backup

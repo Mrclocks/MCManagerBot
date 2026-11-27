@@ -1,5 +1,5 @@
 from conftest import OWNER, USER
-from pgadsbot import commands
+from mcmanagerbot import commands
 from test_phase3 import setup_shop
 
 

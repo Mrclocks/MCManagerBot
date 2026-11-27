@@ -1,4 +1,4 @@
-# PGadsBot — ربات تبلیغات پاسارگارد
+# MCManagerBot — ربات تبلیغات پاسارگارد
 
 ربات تلگرام برای فروش و انتشار خودکار تبلیغات در یک تاپیک: پرداخت با ولت، تایید ادمین، انتشار، حذف خودکار پس از اتمام مدت.
 همه‌ی تنظیمات از داخل خود ربات (`/admin`) انجام می‌شود؛ وب‌پنل لازم نیست.
@@ -8,7 +8,7 @@
 ریپو باید عمومی باشد. روی سرور (با root یا sudo) اجرا کنید:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mrclocks/pgadsbot/main/deploy/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/Mrclocks/MCManagerBot/main/deploy/install.sh | sudo bash
 ```
 
 نصب‌کننده توکن ربات، آیدی مالک و منطقه‌ی زمانی را می‌پرسد، همه‌چیز را نصب می‌کند و سرویس systemd می‌سازد.
@@ -17,13 +17,13 @@ curl -fsSL https://raw.githubusercontent.com/mrclocks/pgadsbot/main/deploy/insta
 
 | دستور | کار |
 |---|---|
-| `pgadsbot status` | وضعیت و نسخه |
-| `pgadsbot logs` | لاگ زنده |
-| `pgadsbot update` | بروزرسانی (با بکاپ قبل از آپدیت و بازگشت خودکار در صورت خطا) |
-| `pgadsbot config` | ویرایش تنظیمات و ری‌استارت |
-| `pgadsbot backup` / `restore FILE` | بکاپ و بازگردانی |
+| `mcmanagerbot status` | وضعیت و نسخه |
+| `mcmanagerbot logs` | لاگ زنده |
+| `mcmanagerbot update` | بروزرسانی (با بکاپ قبل از آپدیت و بازگشت خودکار در صورت خطا) |
+| `mcmanagerbot config` | ویرایش تنظیمات و ری‌استارت |
+| `mcmanagerbot backup` / `restore FILE` | بکاپ و بازگردانی |
 
-بکاپ خودکار روزانه ساعت ۰۴:۰۰ در `/var/lib/pgadsbot/backups` (۱۴ نسخه) نگه‌داری می‌شود.
+بکاپ خودکار روزانه ساعت ۰۴:۰۰ در `/var/lib/mcmanagerbot/backups` (۱۴ نسخه) نگه‌داری می‌شود.
 
 ## اجرای محلی (توسعه)
 
@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/mrclocks/pgadsbot/main/deploy/insta
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env   # BOT_TOKEN و OWNER_ID را پر کنید
-python -m pgadsbot
+python -m mcmanagerbot
 pytest
 ```
 

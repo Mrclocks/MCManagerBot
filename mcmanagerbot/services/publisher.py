@@ -14,7 +14,7 @@ from ..core.htmlutil import esc
 from ..ui import ab, kb, send
 from . import orders
 
-log = logging.getLogger("pgadsbot.publisher")
+log = logging.getLogger("mcmanagerbot.publisher")
 
 MAX_ATTEMPTS = 5
 

@@ -3,7 +3,7 @@ from datetime import datetime
 from aiogram.types import Chat, Message, Update
 
 from conftest import OWNER, USER
-from pgadsbot.services import orders
+from mcmanagerbot.services import orders
 from test_phase3 import setup_shop
 from test_phase4 import calls, send_ad, to_awaiting_ad
 
@@ -58,7 +58,7 @@ async def test_manual_publish_mode_flow(h):
     prev = [d for d in calls(h, "ForwardMessages") if d["chat_id"] == OWNER]
     assert prev and prev[0]["from_chat_id"] == USER                 # admin sees the ad itself
     # nothing is published by the scheduler while waiting
-    from pgadsbot.services import scheduler
+    from mcmanagerbot.services import scheduler
     await scheduler.tick(h.bot, h.ctx, now=10 ** 10)
     assert not any(d["chat_id"] == -100 for d in calls(h, "ForwardMessages"))
     await h.press("ord:pub:1", uid=OWNER)

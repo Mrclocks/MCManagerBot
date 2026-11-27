@@ -1,5 +1,5 @@
 from conftest import OWNER, USER
-from pgadsbot.services import chains, orders, payments, scheduler
+from mcmanagerbot.services import chains, orders, payments, scheduler
 from test_phase3 import setup_shop
 
 TX = "ab" * 32

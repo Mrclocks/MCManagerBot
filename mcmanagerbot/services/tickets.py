@@ -21,7 +21,7 @@ from ..core import jdate
 from ..core.htmlutil import esc, strip_icons, strip_premium
 from ..ui import ab, kb
 
-log = logging.getLogger("pgadsbot.tickets")
+log = logging.getLogger("mcmanagerbot.tickets")
 
 KIND_ICON = {"support": "🆘", "service": "🛎"}
 KIND_NAME = {"support": "پشتیبانی", "service": "درخواست خدمات"}

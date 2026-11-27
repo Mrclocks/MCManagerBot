@@ -11,7 +11,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from .core.htmlutil import has_premium, markup_has_icons, strip_icons, strip_premium
 
-log = logging.getLogger("pgadsbot.ui")
+log = logging.getLogger("mcmanagerbot.ui")
 
 NOT_MODIFIED = "message is not modified"
 

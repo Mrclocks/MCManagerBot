@@ -18,7 +18,7 @@ from .services.cleaner import Cleaner
 from . import ui
 from .db import Database
 
-log = logging.getLogger("pgadsbot")
+log = logging.getLogger("mcmanagerbot")
 
 
 @dataclass

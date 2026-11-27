@@ -1,4 +1,4 @@
-"""Maintenance commands: python -m pgadsbot.tools backup|restore|check."""
+"""Maintenance commands: python -m mcmanagerbot.tools backup|restore|check."""
 from __future__ import annotations
 
 import shutil
@@ -12,14 +12,14 @@ from .config import load_config
 
 def backup(dest_dir: Path, db_path: Path, keep: int = 14) -> Path:
     dest_dir.mkdir(parents=True, exist_ok=True)
-    out = dest_dir / f"pgadsbot-{time.strftime('%Y%m%d-%H%M%S')}.db"
+    out = dest_dir / f"mcmanagerbot-{time.strftime('%Y%m%d-%H%M%S')}.db"
     src = sqlite3.connect(db_path)
     dst = sqlite3.connect(out)
     with dst:
         src.backup(dst)
     src.close()
     dst.close()
-    for old in sorted(dest_dir.glob("pgadsbot-*.db"))[:-keep]:
+    for old in sorted(dest_dir.glob("mcmanagerbot-*.db"))[:-keep]:
         old.unlink(missing_ok=True)
     return out
 
@@ -33,7 +33,7 @@ def restore(src: Path, db_path: Path) -> None:
     except sqlite3.DatabaseError:
         ok, has_schema = "bad", None
     if ok != "ok" or not has_schema:
-        raise SystemExit("backup file is not a valid PGadsBot database")
+        raise SystemExit("backup file is not a valid MCManagerBot database")
     if db_path.exists():
         shutil.copy2(db_path, db_path.with_suffix(".db.before-restore"))
     for ext in ("-wal", "-shm"):
@@ -50,7 +50,7 @@ def main(argv: list[str]) -> int:
         restore(Path(argv[1]), cfg.db_path)
         print("restored")
     else:
-        print("usage: python -m pgadsbot.tools backup | restore FILE")
+        print("usage: python -m mcmanagerbot.tools backup | restore FILE")
         return 2
     return 0
 

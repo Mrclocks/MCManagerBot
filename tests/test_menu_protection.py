@@ -1,5 +1,5 @@
 from conftest import OWNER, USER
-from pgadsbot import menu
+from mcmanagerbot import menu
 
 MAIN = {"ads": None, "support": None, "service": None}
 URLS = ("https://t.me/Pasar_Guard", "https://t.me/PasarGuardGP")
@@ -59,8 +59,8 @@ async def test_missing_main_buttons_come_back_and_edited_ones_are_left_alone(h):
 
 async def test_old_databases_get_their_buttons_protected_by_the_migration(tmp_path):
     import sqlite3
-    from pgadsbot import migrations
-    from pgadsbot.db import Database
+    from mcmanagerbot import migrations
+    from mcmanagerbot.db import Database
     path = tmp_path / "old.db"
     con = sqlite3.connect(path)
     for i, sql in enumerate(migrations.MIGRATIONS[:9], 1):

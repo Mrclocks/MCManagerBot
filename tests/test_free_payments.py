@@ -1,7 +1,7 @@
 import re
 
 from conftest import OWNER, USER
-from pgadsbot.services import payreq, scheduler
+from mcmanagerbot.services import payreq, scheduler
 from test_phase3 import setup_shop
 
 ADMIN = 5005
@@ -380,7 +380,7 @@ async def test_settings_stay_categorized(h):
 
 async def test_ads_are_unaffected_by_donate_wallets(h):
     await add_wallet(h, "donate")                                          # only a donate wallet exists
-    from pgadsbot.services import orders
+    from mcmanagerbot.services import orders
     assert "ولت" in await orders.readiness(h.ctx)                          # ads still need their own wallet
     assert any("ولت" in i for i in await orders.setup_issues(h.ctx))
     await h.press("ads:start")
@@ -406,7 +406,7 @@ SECTION_KEYS = {"donate": "dn", "service": "sp", "support": "rq"}
 
 async def mark_all(h, p, lang="fa"):
     """Give every text of section `p` a unique marker so we can see exactly which stage shows what."""
-    from pgadsbot.core.texts import TEXT_DEFS
+    from mcmanagerbot.core.texts import TEXT_DEFS
     keys = [k for k in TEXT_DEFS if k.startswith(p + "_")]
     for k in keys:
         await h.ctx.texts.set(k, f"⟦{k}⟧ {{req_id}}", lang)

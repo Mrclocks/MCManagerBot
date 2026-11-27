@@ -24,7 +24,7 @@ from ..core.htmlutil import esc
 from ..core.utils import fmt_usd
 from ..ui import ab, kb
 
-log = logging.getLogger("pgadsbot.payreq")
+log = logging.getLogger("mcmanagerbot.payreq")
 
 OPEN = ("awaiting_payment", "awaiting_receipt", "pending_review", "rejected")
 KIND_ICON = {"support": "💳", "donate": "💝", "service": "🛎"}

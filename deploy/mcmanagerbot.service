@@ -1,0 +1,22 @@
+[Unit]
+Description=MCManagerBot (Telegram ads bot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mcmanagerbot
+Group=mcmanagerbot
+WorkingDirectory=/opt/mcmanagerbot
+EnvironmentFile=/etc/mcmanagerbot/env
+ExecStart=/opt/mcmanagerbot/venv/bin/python -m mcmanagerbot
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/mcmanagerbot
+
+[Install]
+WantedBy=multi-user.target

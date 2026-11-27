@@ -9,9 +9,9 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import Chat, Message, Update, User
 
 from conftest import OWNER, USER
-from pgadsbot.db import Database
-from pgadsbot.migrations import MIGRATIONS
-from pgadsbot.services import chains, health, orders, scheduler
+from mcmanagerbot.db import Database
+from mcmanagerbot.migrations import MIGRATIONS
+from mcmanagerbot.services import chains, health, orders, scheduler
 from test_phase3 import setup_shop
 from test_phase4 import calls, send_ad, to_awaiting_ad
 from test_phase6 import TX, bsc_http, prepare
@@ -179,7 +179,7 @@ async def test_one_failing_step_does_not_stop_ad_removal(h, monkeypatch):
 
 
 async def test_send_never_raises_for_unreachable_users(h):
-    from pgadsbot.ui import send
+    from mcmanagerbot.ui import send
     orig = h.session.make_request
 
     async def gone(bot, method, timeout=None):
@@ -228,7 +228,7 @@ async def test_inputs_cleanup_can_be_switched_off(h):
 
 # ---------------------------------------------------------------- FSM storage ----
 async def test_state_survives_a_restart(h):
-    from pgadsbot.handlers import build_dispatcher
+    from mcmanagerbot.handlers import build_dispatcher
     await setup_shop(h)
     await h.press("ads:days:1")
     await h.press("ads:paid:1")                                 # now waiting for the receipt

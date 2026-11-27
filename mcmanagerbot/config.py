@@ -34,7 +34,7 @@ class Config:
 
 
 def load_config(env_file: str | Path | None = None) -> Config:
-    path = Path(env_file or os.environ.get("PGADSBOT_ENV", ".env"))
+    path = Path(env_file or os.environ.get("MCMANAGERBOT_ENV", ".env"))
     for k, v in parse_env_file(path).items():
         os.environ.setdefault(k, v)
 
@@ -47,7 +47,7 @@ def load_config(env_file: str | Path | None = None) -> Config:
         bot_token=token,
         owner_id=int(owner) if owner.isdigit() and int(owner) > 0 else None,
         claim_code=os.environ.get("CLAIM_CODE", "").strip() or None,
-        db_path=Path(os.environ.get("DB_PATH", str(data_dir / "pgadsbot.db"))),
+        db_path=Path(os.environ.get("DB_PATH", str(data_dir / "mcmanagerbot.db"))),
         backup_dir=Path(os.environ.get("BACKUP_DIR", str(data_dir / "backups"))),
         timezone=os.environ.get("TZ_NAME", "Asia/Tehran"),
         log_level=os.environ.get("LOG_LEVEL", "INFO").upper(),

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import aiohttp
 
-log = logging.getLogger("pgadsbot.chains")
+log = logging.getLogger("mcmanagerbot.chains")
 
 CHAINS = {
     "": "خاموش (فقط دستی)",
