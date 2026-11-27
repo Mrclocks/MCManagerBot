@@ -84,21 +84,16 @@ async def in_tz(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> No
     await cat_screen(msg, ctx, await ctx.role_of(msg.from_user.id), "sys")
 
 
-# ---------------- bot profile (per language: Telegram shows each client its own) ----------------
+# ---------------- bot profile ----------------
 async def profile_screen(event, ctx: AppContext) -> None:
     bot = event.bot
-    lines = ["🤖 <b>پروفایل ربات</b>", "<i>تلگرام به هر کاربر نسخه‌ی زبان خودش را نشان می‌دهد.</i>"]
-    for code, label in (("fa", "🇮🇷 پیش‌فرض / فارسی"), ("en", "🇬🇧 English")):
-        lc = code if code != "fa" else None
-        name = (await bot.get_my_name(language_code=lc)).name
-        about = (await bot.get_my_short_description(language_code=lc)).short_description
-        desc = (await bot.get_my_description(language_code=lc)).description
-        lines += ["", f"<b>{label}</b>", f"نام: {esc(name) or '—'}", f"درباره (About): {esc(about) or '—'}",
-                  f"توضیحات (Description): {esc(desc) or '—'}"]
+    name = (await bot.get_my_name()).name
+    about = (await bot.get_my_short_description()).short_description
+    desc = (await bot.get_my_description()).description
+    lines = ["🤖 <b>پروفایل ربات</b>", "", f"نام: {esc(name) or '—'}", f"درباره (About): {esc(about) or '—'}",
+             f"توضیحات (Description): {esc(desc) or '—'}"]
     await show(event, "\n".join(lines), kb(
-        [ab("✏️ نام", "adm:bp:name"), ab("🇬🇧 Name", "adm:bp:name:en")],
-        [ab("✏️ درباره", "adm:bp:about"), ab("🇬🇧 About", "adm:bp:about:en")],
-        [ab("✏️ توضیحات", "adm:bp:desc"), ab("🇬🇧 Description", "adm:bp:desc:en")],
+        [ab("✏️ نام", "adm:bp:name"), ab("✏️ درباره", "adm:bp:about"), ab("✏️ توضیحات", "adm:bp:desc")],
         [ab("🔙 بازگشت", "adm:c:look")]))
 
 
@@ -110,30 +105,28 @@ async def cb_bp(cb: CallbackQuery, ctx: AppContext) -> None:
 _LIMITS = {"name": 64, "about": 120, "desc": 512}
 
 
-@router.callback_query(F.data.regexp(r"^adm:bp:(name|about|desc)(:en)?$"))
+@router.callback_query(F.data.regexp(r"^adm:bp:(name|about|desc)$"))
 async def cb_bp_edit(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
-    parts = cb.data.split(":")
-    field, lang = parts[2], ("en" if len(parts) > 3 else "fa")
-    await ask(cb, state, "bp_edit", f"✏️ مقدار جدید ({'انگلیسی' if lang == 'en' else 'فارسی/پیش‌فرض'}) را بفرستید "
-              f"(حداکثر {_LIMITS[field]} نویسه).\nبرای پاک کردن، یک نقطه «.» بفرستید.", "adm:bp", field=field, lang=lang)
+    field = cb.data.split(":")[2]
+    await ask(cb, state, "bp_edit", f"✏️ مقدار جدید را بفرستید (حداکثر {_LIMITS[field]} نویسه).\n"
+              "برای پاک کردن، یک نقطه «.» بفرستید.", "adm:bp", field=field)
 
 
 @on_input("bp_edit")
 async def in_bp(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     val = (msg.text or "").strip()
     val = "" if val == "." else val
-    lc = "en" if d.get("lang") == "en" else None
     if len(val) > _LIMITS[d["field"]]:
         await flash(msg, "⚠️ متن بلندتر از حد مجاز است.")
     else:
         try:
             bot = msg.bot
             if d["field"] == "name":
-                await bot.set_my_name(val, language_code=lc)
+                await bot.set_my_name(val)
             elif d["field"] == "about":
-                await bot.set_my_short_description(val, language_code=lc)
+                await bot.set_my_short_description(val)
             else:
-                await bot.set_my_description(val, language_code=lc)
+                await bot.set_my_description(val)
         except TelegramBadRequest as e:
             await flash(msg, f"⚠️ تلگرام نپذیرفت: {esc(e.message)}")
     await profile_screen(msg, ctx)

@@ -3,14 +3,11 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
 from .config import Config
 from .core import pay_defaults, ticket_defaults  # noqa: F401  (register default texts/buttons)
-from contextlib import asynccontextmanager
-
-from .core import i18n
 from .core.buttons import Buttons
 from .core.settings import Settings
 from .core.texts import Texts
@@ -29,41 +26,10 @@ class AppContext:
     texts: Texts
     buttons: Buttons
     cleaner: Cleaner
-    _langs: dict = field(default_factory=dict)
 
     @property
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.settings.get("timezone") or self.config.timezone)
-
-    # ---- languages ----------------------------------------------------------
-    async def get_lang(self, user_id: int) -> str | None:
-        """The language the user explicitly chose, or None if they haven't picked one yet."""
-        lang = self._langs.get(user_id)
-        if lang is None:
-            lang = await self.db.scalar("SELECT lang FROM users WHERE id=?", (user_id,))
-            if lang in i18n.LANGS:
-                if len(self._langs) > 20000:
-                    self._langs.clear()
-                self._langs[user_id] = lang
-            else:
-                lang = None
-        return lang
-
-    async def lang_of(self, user_id: int) -> str:
-        """Language to use when writing to a user (Persian if they never chose)."""
-        return i18n.norm(await self.get_lang(user_id))
-
-    async def set_lang(self, user_id: int, lang: str) -> None:
-        lang = i18n.norm(lang)
-        await self.db.execute("UPDATE users SET lang=? WHERE id=?", (lang, user_id))
-        self._langs[user_id] = lang
-
-    @asynccontextmanager
-    async def speak(self, user_id: int):
-        """Everything inside speaks `user_id`'s language (use when writing to a user other than the current one)."""
-        lang = await self.lang_of(user_id)
-        with i18n.lang_ctx(lang):
-            yield lang
 
     # ---- roles --------------------------------------------------------------
     async def role_of(self, user_id: int) -> str | None:

@@ -95,29 +95,16 @@ class Harness:
     def __init__(self, bot, dp, ctx, session):
         self.bot, self.dp, self.ctx, self.session = bot, dp, ctx, session
         self._uid = itertools.count(1)
-        self.auto_lang = True
-        self.codes: dict[int, str] = {}       # telegram language_code per user (tests of the first visit)
-        self._seeded: set[int] = set()
 
     def user(self, uid=USER):
-        return User(id=uid, is_bot=False, first_name=f"U{uid}", language_code=self.codes.get(uid))
-
-    async def _seed(self, uid):
-        """Existing-user behaviour: pre-select Persian so most tests skip the first-visit language question."""
-        if self.auto_lang and uid not in self._seeded:
-            self._seeded.add(uid)
-            await self.ctx.db.execute(
-                "INSERT INTO users(id, first_name, created_at, last_seen, lang) VALUES(?,?,?,?,'fa') "
-                "ON CONFLICT(id) DO UPDATE SET lang=COALESCE(lang,'fa')", (uid, f"U{uid}", 1, 1))
+        return User(id=uid, is_bot=False, first_name=f"U{uid}")
 
     async def say(self, text: str, uid=USER, entities=None):
-        await self._seed(uid)
         msg = Message(message_id=next(self._uid), date=datetime.now(), chat=Chat(id=uid, type="private"),
                       from_user=self.user(uid), text=text, entities=entities)
         return await self.dp.feed_update(self.bot, Update(update_id=next(self._uid), message=msg))
 
     async def press(self, data: str, uid=USER):
-        await self._seed(uid)
         base = Message(message_id=7, date=datetime.now(), chat=Chat(id=uid, type="private"),
                        from_user=User(id=99, is_bot=True, first_name="bot"), text="x")
         cb = CallbackQuery(id=str(next(self._uid)), from_user=self.user(uid), chat_instance="c",

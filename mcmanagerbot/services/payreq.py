@@ -17,7 +17,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardMarkup, Message
 
 from ..context import AppContext
-from ..core import i18n, jdate
+from ..core import jdate
 from ..core.pay_defaults import PREFIX
 from ..core.htmlutil import esc
 from ..core.utils import fmt_usd
@@ -39,7 +39,7 @@ def prefix(kind: str) -> str:
 
 
 def t(ctx: AppContext, kind: str, stage: str, **values) -> str:
-    """A section's own text for a stage (call inside `ctx.speak(user)` when writing to another user)."""
+    """A section's own text for a stage."""
     return ctx.texts.get(f"{PREFIX[kind]}_{stage}", **values)
 
 
@@ -96,8 +96,8 @@ async def wallets_html(ctx: AppContext, r) -> str:
 
 # ---- user-facing request message --------------------------------------------------------
 async def request_text(ctx: AppContext, r) -> str:
-    """The message the payer sees (call inside `ctx.speak(user)` for another user)."""
-    note = i18n.tr("note_line", note=esc(r["note"])) if r["note"] else ""
+    """The message the payer sees."""
+    note = f"\n📝 بابت: {esc(r['note'])}" if r["note"] else ""
     return t(ctx, r["kind"], "request", req_id=r["id"], amount=fmt_usd(r["amount"]), note_line_html=note,
              wallets_html=await wallets_html(ctx, r))
 

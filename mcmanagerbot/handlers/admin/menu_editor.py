@@ -74,18 +74,15 @@ async def item_screen(event, ctx: AppContext, item_id: int) -> None:
     ]
     if r["system"]:
         lines.append("🔒 <i>دکمه‌ی اصلی ربات است: حذف نمی‌شود، فقط می‌توانید فعال/غیرفعالش کنید یا ظاهرش را عوض کنید.</i>")
-    lines.insert(1, f"🇬🇧 عنوان انگلیسی: {esc(r['title_en']) if r['title_en'] else '— (برای کاربران انگلیسی، عنوان فارسی نمایش داده می‌شود)'}")
     if r["kind"] == "url":
         lines.append(f"لینک: <code>{esc(r['payload'])}</code>")
     if r["kind"] == "text":
-        lines.append("متن: " + ("تنظیم شده ✅" if r["payload"] else "⚠️ خالی")
-                     + f"  |  🇬🇧 متن انگلیسی: {'✅' if r['payload_en'] else '—'}")
-    preview = menu_svc.item_button(r, "adm:noop", lang="fa").model_copy(update={"url": None, "callback_data": "adm:noop"})
+        lines.append("متن: " + ("تنظیم شده ✅" if r["payload"] else "⚠️ خالی"))
+    preview = menu_svc.item_button(r, "adm:noop").model_copy(update={"url": None, "callback_data": "adm:noop"})
     i = r["id"]
     rows: list[Any] = [
         [preview],
         [ab("✏️ عنوان", f"adm:mi:{i}:title"), ab(f"🎨 رنگ: {STYLE_ICON[r['style']]}", f"adm:mi:{i}:style")],
-        [ab("🇬🇧 عنوان انگلیسی", f"adm:mi:{i}:title_en")],
         [ab("✨ ایموجی پریمیوم", f"adm:mi:{i}:emoji")]
         + ([ab("🧹 حذف ایموجی", f"adm:mi:{i}:noemoji")] if r["emoji_id"] else []),
         [ab("⬆️", f"adm:mi:{i}:up"), ab("⬇️", f"adm:mi:{i}:down"),
@@ -94,8 +91,6 @@ async def item_screen(event, ctx: AppContext, item_id: int) -> None:
     ]
     if r["kind"] in ("text", "url"):
         rows.append([ab("📝 ویرایش متن" if r["kind"] == "text" else "🔗 ویرایش لینک", f"adm:mi:{i}:content")])
-    if r["kind"] == "text":
-        rows.append([ab("🇬🇧 ویرایش متن انگلیسی", f"adm:mi:{i}:content_en")])
     if r["kind"] == "submenu":
         rows.append([ab("📂 ویرایش دکمه‌های داخل", f"adm:menu:{i}")])
     if not r["system"]:
@@ -129,12 +124,6 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
     elif action == "title":
         return await ask(cb, state, "mi_title", "✏️ عنوان جدید دکمه را بفرستید.\n"
                          "<i>اگر ایموجی پریمیوم هم بگذارید، به‌عنوان آیکون دکمه ثبت می‌شود.</i>", back, id=i)
-    elif action == "title_en":
-        return await ask(cb, state, "mi_title_en", "🇬🇧 عنوان <b>انگلیسی</b> دکمه را بفرستید.\n"
-                         "برای پاک کردن (نمایش عنوان فارسی) یک نقطه «.» بفرستید.", back, id=i)
-    elif action == "content_en":
-        return await ask(cb, state, "mi_content_en", "🇬🇧 متن <b>انگلیسی</b> این دکمه را بفرستید (قالب‌بندی حفظ می‌شود).\n"
-                         "برای پاک کردن یک نقطه «.» بفرستید.", back, id=i)
     elif action == "emoji":
         return await ask(cb, state, "mi_emoji", "✨ یک پیام حاوی <b>ایموجی پریمیوم</b> بفرستید "
                          "(فقط خود ایموجی کافی است).", back, id=i)
@@ -179,24 +168,6 @@ async def in_title(msg: Message, ctx: AppContext, d: dict, state: FSMContext) ->
         await ctx.db.execute("UPDATE menu_items SET title=? WHERE id=?", (title, d["id"]))
         if emoji_id:
             await ctx.db.execute("UPDATE menu_items SET emoji_id=? WHERE id=?", (emoji_id, d["id"]))
-    await item_screen(msg, ctx, d["id"])
-
-
-@on_input("mi_title_en")
-async def in_title_en(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    title, _ = split_title(msg)
-    await ctx.db.execute("UPDATE menu_items SET title_en=? WHERE id=?", (None if title in ("", ".") else title, d["id"]))
-    await item_screen(msg, ctx, d["id"])
-
-
-@on_input("mi_content_en")
-async def in_content_en(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    text = (msg.text or "").strip()
-    if not text:
-        await flash(msg, "⚠️ فقط متن بفرستید.")
-    else:
-        await ctx.db.execute("UPDATE menu_items SET payload_en=? WHERE id=?",
-                             (None if text == "." else msg.html_text, d["id"]))
     await item_screen(msg, ctx, d["id"])
 
 

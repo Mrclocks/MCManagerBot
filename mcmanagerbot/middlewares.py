@@ -1,4 +1,4 @@
-"""Per-update middleware: register user, ban / maintenance gate, language, forced channel join, throttle, callback ack,
+"""Per-update middleware: register user, ban / maintenance gate, forced channel join, throttle, callback ack,
 input clean-up."""
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
 from .context import AppContext
-from .core import htmlutil, i18n
+from .core import htmlutil
 from .services import force_join
 from .ui import send, show
 
@@ -35,27 +35,15 @@ class CoreMiddleware(BaseMiddleware):
         user = data.get("event_from_user")
         if user is None or user.is_bot:
             return await handler(event, data)
-        # everything for this update speaks the user's language (a guess from Telegram until they choose one)
-        chosen = await self.ctx.get_lang(user.id)
-        with i18n.lang_ctx(chosen or i18n.detect(user.language_code)):
-            data["lang_chosen"] = chosen
-            return await self._handle(handler, event, data, user)
-
-    @staticmethod
-    def _lang_exempt(event: TelegramObject) -> bool:
-        """Updates that must work before a language has been chosen."""
-        if isinstance(event, CallbackQuery):
-            return (event.data or "").startswith("lang:")
-        text = (getattr(event, "text", None) or "").strip()
-        return text.split("@")[0].split(" ")[0] in ("/claim", "/language")
+        return await self._handle(handler, event, data, user)
 
     @staticmethod
     def _join_exempt(event: TelegramObject) -> bool:
-        """Updates that must work before the user has joined the channels (language choice, the re-check)."""
+        """Updates that must work before the user has joined the channels (the re-check, claiming the bot)."""
         if isinstance(event, CallbackQuery):
-            return (event.data or "").startswith(("lang:", "fj:"))
+            return (event.data or "").startswith("fj:")
         text = (getattr(event, "text", None) or "").strip()
-        return text.split("@")[0].split(" ")[0] in ("/claim", "/language")
+        return text.split("@")[0].split(" ")[0] == "/claim"
 
     async def _handle(self, handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
                       event: TelegramObject, data: dict[str, Any], user) -> Any:
@@ -98,17 +86,6 @@ class CoreMiddleware(BaseMiddleware):
                     self._prune(self._denied, t - DENY_GAP)
                     await self._deny(event, ctx.texts.get("banned" if banned else "maintenance"))
                 return None
-
-        # first visit: ask for the language BEFORE showing anything else (the menu opens afterwards)
-        private = chat is None or chat.type == "private"
-        if data["lang_chosen"] is None and private and not is_edit and not self._lang_exempt(event):
-            from .handlers.lang import picker
-            if isinstance(event, CallbackQuery):
-                await self._ack(event)
-            await picker(event, ctx)
-            if isinstance(event, Message):
-                await ctx.cleaner.drop_input(event.bot, event.chat.id, event.message_id)
-            return None
 
         # forced channel membership (admins exempt): nothing else works until the user has joined
         if role is None and not is_edit and not self._join_exempt(event) and force_join.active(ctx):

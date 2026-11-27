@@ -72,7 +72,7 @@ async def cb_detail(cb: CallbackQuery, ctx: AppContext) -> None:
         elif parts[3] == "delok":
             await ctx.db.execute("DELETE FROM admins WHERE user_id=?", (uid,))
             await ctx.audit(cb.from_user.id, "admin_del", str(uid))
-            await commands.reset_for_user(cb.bot, uid, await ctx.lang_of(uid))
+            await commands.reset_for_user(cb.bot, uid)
             return await list_screen(cb, ctx)
     await detail_screen(cb, ctx, uid)
 
@@ -112,7 +112,7 @@ async def cb_add(cb: CallbackQuery, ctx: AppContext) -> None:
     await ctx.db.execute("INSERT INTO admins(user_id, role, added_by, added_at) VALUES(?,?,?,?)",
                          (uid, role, cb.from_user.id, int(time.time())))
     await ctx.audit(cb.from_user.id, "admin_add", f"{uid}={role}")
-    await commands.set_for_admin(cb.bot, uid, await ctx.lang_of(uid))
+    await commands.set_for_admin(cb.bot, uid)
     await send(cb.bot, uid, f"🎉 شما به‌عنوان {ROLE_NAMES[role]} به ربات اضافه شدید.\nبرای ورود به پنل: /admin",
                kind="keep")
     await detail_screen(cb, ctx, uid)

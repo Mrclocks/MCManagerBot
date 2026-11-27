@@ -10,7 +10,6 @@ from aiogram.types import CallbackQuery, Message
 
 from .. import menu
 from ..context import AppContext
-from ..core import i18n
 from ..core.htmlutil import plain
 from ..services import force_join
 from ..ui import ab, kb, show
@@ -86,13 +85,13 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, role: str | None, state: F
     item_id = int(cb.data.split(":")[2])
     row = await ctx.db.fetchone("SELECT * FROM menu_items WHERE id=? AND enabled=1", (item_id,))
     if not row:
-        await cb.answer(i18n.tr("option_gone"), show_alert=True)
+        await cb.answer("این گزینه دیگر موجود نیست.", show_alert=True)
         return
     if row["kind"] == "submenu":
         await show(cb, ctx.texts.get("menu_title"), await menu.user_menu(ctx, item_id, role))
     elif row["kind"] == "text":
         back = kb([ctx.buttons.make("back", menu.parent_cb(row["parent_id"])), ctx.buttons.make("home", "menu:home")])
-        text = (row["payload_en"] if i18n.current() == "en" and row["payload_en"] else None) or row["payload"] or "—"
+        text = row["payload"] or "—"
         await show(cb, text, back)
 
 

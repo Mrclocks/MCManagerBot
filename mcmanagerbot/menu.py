@@ -6,7 +6,6 @@ import re
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .context import AppContext
-from .core import i18n
 from .core.utils import ascii_digits
 from .services.counters import pending_total
 
@@ -16,11 +15,11 @@ SYSTEM_CALLBACKS = {"feature": "tk:new:feature", "bug": "tk:new:bug", "pm": "tk:
 
 # The main buttons of the bot: they can be switched on/off and restyled but never deleted.
 DEFAULT_ITEMS = [
-    # kind, title (fa), title (en), sort, join_prev, style, enabled
-    ("feature", "💡 درخواست فیچر", "💡 Feature request", 10, 0, "primary", 1),
-    ("bug", "🐞 گزارش باگ", "🐞 Bug report", 20, 1, "primary", 1),
-    ("pm", "✉️ پیام شخصی", "✉️ Personal message", 30, 0, "primary", 1),
-    ("donate", "💝 دونیت", "💝 Donate", 40, 1, "success", 1),
+    # kind, title, sort, join_prev, style, enabled
+    ("feature", "💡 درخواست فیچر", 10, 0, "primary", 1),
+    ("bug", "🐞 گزارش باگ", 20, 1, "primary", 1),
+    ("pm", "✉️ پیام شخصی", 30, 0, "primary", 1),
+    ("donate", "💝 دونیت", 40, 1, "success", 1),
 ]
 
 
@@ -28,14 +27,14 @@ async def ensure_defaults(ctx: AppContext) -> int:
     """Self-heal: the main buttons always exist and are protected from deletion. Returns how many had to be
     re-created. A button that exists - even switched off, renamed or restyled - is left as configured."""
     created = 0
-    for kind, fa, en, sort, join, style, enabled in DEFAULT_ITEMS:
+    for kind, title, sort, join, style, enabled in DEFAULT_ITEMS:
         row = await ctx.db.fetchone("SELECT id FROM menu_items WHERE kind=?", (kind,))
         if row:
             await ctx.db.execute("UPDATE menu_items SET system=1 WHERE kind=?", (kind,))
             continue
         await ctx.db.execute(
-            "INSERT INTO menu_items(parent_id, kind, title, title_en, payload, sort, join_prev, style, enabled, system) "
-            "VALUES(NULL,?,?,?,'',?,?,?,?,1)", (kind, fa, en, sort, join, style, enabled))
+            "INSERT INTO menu_items(parent_id, kind, title, payload, sort, join_prev, style, enabled, system) "
+            "VALUES(NULL,?,?,'',?,?,?,?,1)", (kind, title, sort, join, style, enabled))
         created += 1
     return created
 
@@ -53,14 +52,8 @@ async def items(ctx: AppContext, parent_id: int | None, only_enabled: bool = Tru
     return await ctx.db.fetchall(sql, (parent_id,))
 
 
-def item_title(row, lang: str | None = None) -> str:
-    """Button title in the viewer's language (falls back to the Persian title when no English one is set)."""
-    lang = lang or i18n.current()
-    return (row["title_en"] if lang == "en" and row["title_en"] else None) or row["title"]
-
-
-def item_button(row, cb: str | None = None, lang: str | None = None) -> InlineKeyboardButton:
-    kw = dict(text=item_title(row, lang), style=row["style"], icon_custom_emoji_id=row["emoji_id"])
+def item_button(row, cb: str | None = None) -> InlineKeyboardButton:
+    kw = dict(text=row["title"], style=row["style"], icon_custom_emoji_id=row["emoji_id"])
     if row["kind"] == "url":
         return InlineKeyboardButton(url=row["payload"], **kw)
     if cb is None:
@@ -118,8 +111,6 @@ def parent_cb(parent_id: int | None) -> str:
 async def user_menu(ctx: AppContext, parent_id: int | None, role: str | None) -> InlineKeyboardMarkup:
     rows = layout(await items(ctx, parent_id))
     if parent_id is None:
-        if ctx.settings.get("show_lang_button"):
-            rows.append([InlineKeyboardButton(text=i18n.LANG_BUTTON, callback_data="lang:open")])
         if role and ctx.settings.get("show_admin_button"):
             total = await pending_total(ctx, role)
             rows.append([ctx.buttons.make("admin_panel", "adm:home", count=f" ({total})" if total else "")])

@@ -28,9 +28,8 @@ async def expire_payreqs(bot: Bot, ctx: AppContext, now: int) -> None:
     for r in await ctx.db.fetchall("SELECT id, user_id, kind FROM pay_requests WHERE status IN (?,?,?) AND updated_at<? "
                                    "ORDER BY id LIMIT 200", (*UNPAID, now - ttl)):
         if await payreq.transition(ctx, r["id"], UNPAID, "expired"):
-            async with ctx.speak(r["user_id"]):
-                text = payreq.t(ctx, r["kind"], "expired", req_id=r["id"])
-                markup = kb([ctx.buttons.make("home", "menu:home")])
+            text = payreq.t(ctx, r["kind"], "expired", req_id=r["id"])
+            markup = kb([ctx.buttons.make("home", "menu:home")])
             await send(bot, r["user_id"], text, markup, kind="notice", ttl=86400)
 
 

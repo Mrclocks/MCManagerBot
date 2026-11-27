@@ -7,7 +7,6 @@ from conftest import OWNER, USER
 from helpers import calls, crawl, flat, keyboards
 from mcmanagerbot import commands, menu
 from mcmanagerbot.core.buttons import BTN_DEFS
-from mcmanagerbot.core.i18n_en import BTN_EN, TEXT_EN
 from mcmanagerbot.core.texts import TEXT_DEFS
 
 # buttons with outside effects are covered by their own tests
@@ -26,7 +25,7 @@ async def build_world(h):
     sub = await db.execute("INSERT INTO menu_items(parent_id, kind, title, sort) VALUES(NULL,'submenu','📂 بیشتر',60)")
     sub2 = await db.execute("INSERT INTO menu_items(parent_id, kind, title, sort) VALUES(?,'submenu','📂 عمیق‌تر',10)", (sub,))
     await db.execute("INSERT INTO menu_items(parent_id, kind, title, payload, sort) VALUES(?,'text','داخل','y',10)", (sub2,))
-    await db.execute("INSERT INTO users(id, username, first_name, created_at, last_seen, lang) VALUES(?,?,?,?,?,'fa') "
+    await db.execute("INSERT INTO users(id, username, first_name, created_at, last_seen) VALUES(?,?,?,?,?) "
                      "ON CONFLICT(id) DO NOTHING", (USER, "bob", "Bob", now, now))
     for i, (kind, cat, st) in enumerate((("feature", "bot", "open"), ("bug", "migration", "answered"),
                                          ("pm", "template", "closed"), ("pm", "bot", "open")), start=1):
@@ -46,8 +45,8 @@ def check_colours(all_buttons):
     wrong = []
     for b in all_buttons:
         text, style, cb = b["text"], b.get("style"), b.get("callback_data") or ""
-        if cb.startswith("lang:") or cb == "adm:noop":
-            continue                                  # the language picker marks the current choice; previews
+        if cb == "adm:noop":
+            continue                                  # previews in the button editor
         if text.startswith(RED) and style != "danger":
             wrong.append((text, cb, style))
         if text.startswith(GREEN) and style != "success":
@@ -105,11 +104,11 @@ async def test_back_returns_to_the_screen_it_came_from(h):
                 if child and child not in seen and child not in parents:
                     parents[child] = cb
                     queue.append(child)
-        # pagination / tabs and editor actions that redraw a related screen are not "children"; a donation amount
+        # pagination / tabs, editor actions that redraw a related screen and toasts (tka:m) are not "children"; a donation amount
         # creates a new invoice on every press (its own back chain is checked in test_donate)
-        wrong = [w for w in wrong if not w[0].startswith("pay:amt:") and not re.match(r"^(tka:l:|prq:l:|adm:mi:\d+:(up|down|join|style|noemoji)"
+        wrong = [w for w in wrong if not w[0].startswith("pay:amt:") and not re.match(r"^(tka:l:|tka:m:|prq:l:|adm:mi:\d+:(up|down|join|style|noemoji)"
                                                   r"|adm:wl:\d+:(up|down)|adm:ub:\w+:(style|noemoji|reset)"
-                                                  r"|adm:tx:\w+:(fa|en|\w+:reset)$|lang:)", w[1])]
+                                                  r"|adm:tx:\w+:reset$)", w[1])]
         assert not wrong, wrong[:10]
 
 
@@ -147,16 +146,15 @@ async def test_a_profile_opened_from_a_conversation_returns_to_it(h):
 def test_no_pasarguard_branding_in_any_default_text_button_or_command():
     import mcmanagerbot.context  # noqa: F401  (registers all defaults)
     banned = re.compile(r"پاسارگارد|pasar\s*guard|pasar_guard|pasarguardgp", re.I)
-    pieces = [d.default for d in TEXT_DEFS.values()] + list(TEXT_EN.values())
-    pieces += [d.label for d in BTN_DEFS.values()] + [d.title for d in BTN_DEFS.values()] + list(BTN_EN.values())
-    pieces += [t for item in menu.DEFAULT_ITEMS for t in item[1:3]]
-    pieces += list(commands.COMMANDS_FA.values()) + list(commands.COMMANDS_EN.values())
+    pieces = [d.default for d in TEXT_DEFS.values()]
+    pieces += [d.label for d in BTN_DEFS.values()] + [d.title for d in BTN_DEFS.values()]
+    pieces += [item[1] for item in menu.DEFAULT_ITEMS] + list(commands.COMMANDS_FA.values())
     assert not [p for p in pieces if banned.search(p)]
     assert any("MrClock" in p for p in pieces)
 
 
 async def test_no_pasarguard_link_or_name_in_a_fresh_database(h):
-    rows = await h.ctx.db.fetchall("SELECT title, title_en, payload FROM menu_items")
+    rows = await h.ctx.db.fetchall("SELECT title, payload FROM menu_items")
     blob = str([tuple(r) for r in rows]) + str(h.ctx.settings.get("force_join_channels"))
     assert "Pasar" not in blob and "پاسارگارد" not in blob
     await h.say("/start")

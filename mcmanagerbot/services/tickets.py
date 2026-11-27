@@ -21,7 +21,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramFor
 from aiogram.types import InlineKeyboardMarkup, Message, ReplyParameters
 
 from ..context import AppContext
-from ..core import i18n, jdate
+from ..core import jdate
 from ..core.htmlutil import esc, plain, strip_icons, strip_premium
 from ..core.ticket_defaults import CATEGORIES, KINDS, text_key
 from ..ui import ab, kb, send
@@ -35,12 +35,12 @@ STATUS_NAMES = {"open": "🔴 منتظر پاسخ", "answered": "🟢 پاسخ �
 
 
 def t(ctx: AppContext, kind: str, stage: str, **values) -> str:
-    """A section's own text for a stage (call inside `ctx.speak(user)` when writing to another user)."""
+    """A section's own text for a stage."""
     return ctx.texts.get(text_key(kind, stage), **values)
 
 
 def category_label(ctx: AppContext, category: str) -> str:
-    """The category as the user sees it: its (editable) button label, in the current language."""
+    """The category as the user sees it: its (editable) button label."""
     return plain(ctx.buttons.label(f"cat_{category}"))
 
 
@@ -222,10 +222,9 @@ async def admin_reply(bot: Bot, ctx: AppContext, tid: int, msg: Message, header:
     row = await get(ctx, tid)
     if not row:
         return False
-    async with ctx.speak(row["user_id"]):
-        if header is None:
-            header = t(ctx, row["kind"], "reply", ticket_id=tid, category=category_label(ctx, row["category"]))
-        markup = user_markup(ctx, tid)
+    if header is None:
+        header = t(ctx, row["kind"], "reply", ticket_id=tid, category=category_label(ctx, row["category"]))
+    markup = user_markup(ctx, tid)
     ids, carrier, _ = await copy_with_header(bot, row["user_id"], msg, header, markup)
     if not carrier:
         return False
@@ -240,8 +239,7 @@ async def admin_reply(bot: Bot, ctx: AppContext, tid: int, msg: Message, header:
 async def admin_message(bot: Bot, ctx: AppContext, user_id: int, category: str, msg: Message) -> int | None:
     """An admin writes to a user first (users panel): it becomes a personal-message conversation the user can answer."""
     tid = await create(ctx, user_id, "pm", category, "پیام مدیریت", status="answered")
-    async with ctx.speak(user_id):
-        header = ctx.texts.get("admin_message") + f" — #{tid}"
+    header = ctx.texts.get("admin_message") + f" — #{tid}"
     if await admin_reply(bot, ctx, tid, msg, header=header):
         return tid
     await ctx.db.execute("DELETE FROM tickets WHERE id=?", (tid,))
@@ -262,12 +260,11 @@ async def close(bot: Bot, ctx: AppContext, tid: int, by: int | None, *, reason: 
             await send(bot, admin_id, f"🔒 کاربر {KIND_NAME[row['kind']]} #{tid} ({CAT_NAME[row['category']]}) را بست.",
                        kb([ab("📜 جزئیات", f"tka:v:{tid}:c")]), kind="notice", ttl=6 * 3600)
         return True
-    async with ctx.speak(row["user_id"]):
-        if reject:
-            text = t(ctx, row["kind"], "rejected", ticket_id=tid, reason=reason or "—")
-        else:
-            text = t(ctx, row["kind"], "closed", ticket_id=tid)
-        markup = after_close_markup(ctx, row["kind"])
+    if reject:
+        text = t(ctx, row["kind"], "rejected", ticket_id=tid, reason=reason or "—")
+    else:
+        text = t(ctx, row["kind"], "closed", ticket_id=tid)
+    markup = after_close_markup(ctx, row["kind"])
     await send(bot, row["user_id"], text, markup, kind="keep", ticket_id=tid)
     return True
 
@@ -277,16 +274,11 @@ async def reopen(ctx: AppContext, tid: int) -> bool:
                                       "WHERE id=? AND status='closed'", (int(time.time()), tid)))
 
 
-def status_label(status: str) -> str:
-    """Status in the current user's language."""
-    return i18n.tr(f"status_{status}")
-
-
-async def history(ctx: AppContext, tid: int, limit: int = 10, lang: str = "fa") -> list[str]:
+async def history(ctx: AppContext, tid: int, limit: int = 10) -> list[str]:
     rows = await ctx.db.fetchall("SELECT * FROM (SELECT * FROM ticket_msgs WHERE ticket_id=? ORDER BY id DESC LIMIT ?) "
                                  "ORDER BY id", (tid, limit))
     out = []
     for r in rows:
         icon = "👤" if r["sender"] == "user" else "🛡"
-        out.append(f"{icon} <i>{jdate.fmt(r['created_at'], ctx.tz, lang=lang)}</i> — {esc(r['preview'])}")
+        out.append(f"{icon} <i>{jdate.fmt(r['created_at'], ctx.tz)}</i> — {esc(r['preview'])}")
     return out

@@ -1,10 +1,9 @@
 """Texts and buttons of the conversation sections (feature request, bug report, personal message), the three
 categories every conversation belongs to, and the forced channel membership screen. Every stage of every section
-has its own text, so each one can be edited separately (and per language) from the admin panel."""
+has its own text, so each one can be edited separately from the admin panel."""
 from __future__ import annotations
 
 from .buttons import BtnDef, register as register_btn
-from .i18n_en import BTN_EN, TEXT_EN
 from .texts import TextDef, register as register_text
 
 KINDS = ("feature", "bug", "pm")
@@ -26,80 +25,57 @@ STAGES = {
     "off": ("بخش غیرفعال است", {}),
 }
 
-# kind -> stage -> (fa, en). "open" exists only for personal messages (they continue one conversation per category);
+# kind -> stage -> default text. "open" exists only for personal messages (they continue one conversation per category);
 # feature requests and bug reports open a new item every time.
-DEFAULTS: dict[str, dict[str, tuple[str, str]]] = {
+DEFAULTS: dict[str, dict[str, str]] = {
     "feature": {
-        "intro": ("💡 <b>درخواست فیچر</b>\n\nایده یا قابلیتی که دوست دارید اضافه شود را برای ما بفرستید.\n"
-                  "ابتدا مشخص کنید درخواست شما مربوط به کدام بخش است:",
-                  "💡 <b>Feature request</b>\n\nTell us about an idea or a feature you would like to see.\n"
-                  "First choose which part your request is about:"),
-        "prompt": ("💡 <b>درخواست فیچر</b> — دسته: <b>{category}</b>\n\n"
-                   "درخواست خود را با جزئیات کامل بنویسید (متن، عکس، فایل یا ویس).",
-                   "💡 <b>Feature request</b> — category: <b>{category}</b>\n\n"
-                   "Describe your request in full detail (text, photo, file or voice)."),
+        "intro": ("💡 <b>درخواست فیچر</b>\n"
+                  "\n"
+                  "ایده یا قابلیتی که دوست دارید اضافه شود را برای ما بفرستید.\n"
+                  "ابتدا مشخص کنید درخواست شما مربوط به کدام بخش است:"),
+        "prompt": ("💡 <b>درخواست فیچر</b> — دسته: <b>{category}</b>\n"
+                   "\n"
+                   "درخواست خود را با جزئیات کامل بنویسید (متن، عکس، فایل یا ویس)."),
         "sent": ("✅ درخواست فیچر شما ثبت شد (#{ticket_id} — {category}).\n"
-                 "پاسخ همین‌جا ارسال می‌شود. اگر توضیح بیشتری دارید، همین حالا بفرستید.",
-                 "✅ Your feature request was registered (#{ticket_id} — {category}).\n"
-                 "The answer will be sent here. If you have more details, send them now."),
-        "reply": ("📩 <b>پاسخ درخواست فیچر</b> — #{ticket_id} ({category})",
-                  "📩 <b>Feature request reply</b> — #{ticket_id} ({category})"),
-        "closed": ("🔒 درخواست فیچر #{ticket_id} بسته شد.", "🔒 Feature request #{ticket_id} was closed."),
-        "rejected": ("❌ درخواست فیچر #{ticket_id} رد شد.\nدلیل: {reason}",
-                     "❌ Feature request #{ticket_id} was declined.\nReason: {reason}"),
-        "too_many": ("⚠️ شما {count} درخواست فیچر باز دارید؛ لطفاً تا پاسخ آن‌ها صبر کنید.",
-                     "⚠️ You have {count} open feature requests; please wait for their answers."),
-        "off": ("⏳ ثبت درخواست فیچر فعلاً غیرفعال است.", "⏳ Feature requests are currently turned off."),
+                 "پاسخ همین‌جا ارسال می‌شود. اگر توضیح بیشتری دارید، همین حالا بفرستید."),
+        "reply": "📩 <b>پاسخ درخواست فیچر</b> — #{ticket_id} ({category})",
+        "closed": "🔒 درخواست فیچر #{ticket_id} بسته شد.",
+        "rejected": "❌ درخواست فیچر #{ticket_id} رد شد.\nدلیل: {reason}",
+        "too_many": "⚠️ شما {count} درخواست فیچر باز دارید؛ لطفاً تا پاسخ آن‌ها صبر کنید.",
+        "off": "⏳ ثبت درخواست فیچر فعلاً غیرفعال است.",
     },
     "bug": {
-        "intro": ("🐞 <b>گزارش باگ</b>\n\nمشکلی دیده‌اید؟ گزارش دقیق شما به رفع سریع‌تر آن کمک می‌کند.\n"
-                  "ابتدا مشخص کنید باگ مربوط به کدام بخش است:",
-                  "🐞 <b>Bug report</b>\n\nFound a problem? A precise report helps us fix it faster.\n"
-                  "First choose which part the bug is about:"),
-        "prompt": ("🐞 <b>گزارش باگ</b> — دسته: <b>{category}</b>\n\n"
+        "intro": ("🐞 <b>گزارش باگ</b>\n"
+                  "\n"
+                  "مشکلی دیده‌اید؟ گزارش دقیق شما به رفع سریع‌تر آن کمک می‌کند.\n"
+                  "ابتدا مشخص کنید باگ مربوط به کدام بخش است:"),
+        "prompt": ("🐞 <b>گزارش باگ</b> — دسته: <b>{category}</b>\n"
+                   "\n"
                    "مشکل را بنویسید: چه کاری کردید، چه انتظاری داشتید و چه اتفاقی افتاد.\n"
-                   "اسکرین‌شات یا فایل لاگ هم می‌توانید بفرستید.",
-                   "🐞 <b>Bug report</b> — category: <b>{category}</b>\n\n"
-                   "Describe the problem: what you did, what you expected and what happened.\n"
-                   "You can also send a screenshot or a log file."),
+                   "اسکرین‌شات یا فایل لاگ هم می‌توانید بفرستید."),
         "sent": ("✅ گزارش باگ شما ثبت شد (#{ticket_id} — {category}).\n"
-                 "پاسخ همین‌جا ارسال می‌شود. اگر توضیح بیشتری دارید، همین حالا بفرستید.",
-                 "✅ Your bug report was registered (#{ticket_id} — {category}).\n"
-                 "The answer will be sent here. If you have more details, send them now."),
-        "reply": ("📩 <b>پاسخ گزارش باگ</b> — #{ticket_id} ({category})",
-                  "📩 <b>Bug report reply</b> — #{ticket_id} ({category})"),
-        "closed": ("🔒 گزارش باگ #{ticket_id} بسته شد.", "🔒 Bug report #{ticket_id} was closed."),
-        "rejected": ("❌ گزارش باگ #{ticket_id} رد شد.\nدلیل: {reason}",
-                     "❌ Bug report #{ticket_id} was declined.\nReason: {reason}"),
-        "too_many": ("⚠️ شما {count} گزارش باگ باز دارید؛ لطفاً تا پاسخ آن‌ها صبر کنید.",
-                     "⚠️ You have {count} open bug reports; please wait for their answers."),
-        "off": ("⏳ ثبت گزارش باگ فعلاً غیرفعال است.", "⏳ Bug reports are currently turned off."),
+                 "پاسخ همین‌جا ارسال می‌شود. اگر توضیح بیشتری دارید، همین حالا بفرستید."),
+        "reply": "📩 <b>پاسخ گزارش باگ</b> — #{ticket_id} ({category})",
+        "closed": "🔒 گزارش باگ #{ticket_id} بسته شد.",
+        "rejected": "❌ گزارش باگ #{ticket_id} رد شد.\nدلیل: {reason}",
+        "too_many": "⚠️ شما {count} گزارش باگ باز دارید؛ لطفاً تا پاسخ آن‌ها صبر کنید.",
+        "off": "⏳ ثبت گزارش باگ فعلاً غیرفعال است.",
     },
     "pm": {
-        "intro": ("✉️ <b>پیام شخصی</b>\n\nپیام شما مستقیم به MrClock می‌رسد و پاسخ همین‌جا ارسال می‌شود.\n"
-                  "ابتدا موضوع پیام را انتخاب کنید:",
-                  "✉️ <b>Personal message</b>\n\nYour message goes straight to MrClock and the answer is sent here.\n"
-                  "First choose the topic of your message:"),
-        "prompt": ("✉️ <b>پیام شخصی</b> — دسته: <b>{category}</b>\n\n"
-                   "پیام خود را بنویسید (متن، عکس، فایل یا ویس).",
-                   "✉️ <b>Personal message</b> — category: <b>{category}</b>\n\n"
-                   "Write your message (text, photo, file or voice)."),
+        "intro": ("✉️ <b>پیام شخصی</b>\n"
+                  "\n"
+                  "پیام شما مستقیم به MrClock می‌رسد و پاسخ همین‌جا ارسال می‌شود.\n"
+                  "ابتدا موضوع پیام را انتخاب کنید:"),
+        "prompt": "✉️ <b>پیام شخصی</b> — دسته: <b>{category}</b>\n\nپیام خود را بنویسید (متن، عکس، فایل یا ویس).",
         "sent": ("✅ پیام شما رسید (#{ticket_id} — {category}).\n"
-                 "پاسخ همین‌جا ارسال می‌شود. اگر توضیح دیگری دارید، همین حالا بفرستید.",
-                 "✅ Your message was delivered (#{ticket_id} — {category}).\n"
-                 "The answer will be sent here. If you have more to say, send it now."),
+                 "پاسخ همین‌جا ارسال می‌شود. اگر توضیح دیگری دارید، همین حالا بفرستید."),
         "open": ("✉️ گفتگوی #{ticket_id} شما در دسته‌ی <b>{category}</b> باز است.\n"
-                 "هر پیامی بفرستید به همین گفتگو اضافه می‌شود.",
-                 "✉️ Your conversation #{ticket_id} in <b>{category}</b> is open.\n"
-                 "Anything you send is added to this conversation."),
-        "reply": ("📩 <b>پاسخ MrClock</b> — #{ticket_id} ({category})",
-                  "📩 <b>Reply from MrClock</b> — #{ticket_id} ({category})"),
-        "closed": ("🔒 گفتگوی #{ticket_id} بسته شد.", "🔒 Conversation #{ticket_id} was closed."),
-        "rejected": ("❌ پیام #{ticket_id} رد شد.\nدلیل: {reason}",
-                     "❌ Message #{ticket_id} was declined.\nReason: {reason}"),
-        "too_many": ("⚠️ شما {count} گفتگوی باز دارید؛ لطفاً تا پاسخ آن‌ها صبر کنید.",
-                     "⚠️ You have {count} open conversations; please wait for their answers."),
-        "off": ("⏳ ارسال پیام شخصی فعلاً غیرفعال است.", "⏳ Personal messages are currently turned off."),
+                 "هر پیامی بفرستید به همین گفتگو اضافه می‌شود."),
+        "reply": "📩 <b>پاسخ MrClock</b> — #{ticket_id} ({category})",
+        "closed": "🔒 گفتگوی #{ticket_id} بسته شد.",
+        "rejected": "❌ پیام #{ticket_id} رد شد.\nدلیل: {reason}",
+        "too_many": "⚠️ شما {count} گفتگوی باز دارید؛ لطفاً تا پاسخ آن‌ها صبر کنید.",
+        "off": "⏳ ارسال پیام شخصی فعلاً غیرفعال است.",
     },
 }
 
@@ -120,17 +96,6 @@ COMMON_TEXTS = [
     TextDef("force_join_missing", "join", "هشدار «هنوز عضو نشده‌اید»",
             "⚠️ هنوز عضو همه‌ی کانال‌ها نشده‌اید."),
 ]
-COMMON_EN = {
-    "ticket_wait": "⏳ Your earlier messages haven't been answered yet; please wait for an answer.",
-    "ticket_bad": "⚠️ This type of message can't be sent. Send text, photo, video, file or voice.",
-    "ticket_gone": "This conversation is closed. Use the main menu to send a new message.",
-    "ticket_reply_prompt": "✍️ Send your message for #{ticket_id} (text, photo, file or voice).",
-    "admin_message": "📨 <b>Message from MrClock</b>",
-    "force_join": ("📣 <b>Join the channel</b>\n\nTo use the bot, please join the channel below first, "
-                   "then tap “✅ I've joined”."),
-    "force_join_missing": "⚠️ You haven't joined all the channels yet.",
-}
-
 BUTTONS = [
     BtnDef("cat_bot", "cats", "دسته‌بندی «بات»", "🤖 بات", "primary"),
     BtnDef("cat_migration", "cats", "دسته‌بندی «مهاجرت»", "🔄 مهاجرت", "primary"),
@@ -143,29 +108,15 @@ BUTTONS = [
            "primary"),
     BtnDef("force_join_check", "join", "دکمه‌ی «عضو شدم»", "✅ عضو شدم", "success"),
 ]
-BUTTONS_EN = {
-    "cat_bot": "🤖 Bot", "cat_migration": "🔄 Migration", "cat_template": "🎨 Template",
-    "ticket_reply": "✍️ Reply", "ticket_close": "🔒 Close conversation", "ticket_new": "➕ New message",
-    "my_tickets": "📨 My messages", "force_join_open": "📣 Join {title}", "force_join_check": "✅ I've joined",
-}
-
 
 def text_key(kind: str, stage: str) -> str:
     return f"{kind}_{stage}"
 
 
 def _register() -> None:
-    defs = []
-    for kind, stages in DEFAULTS.items():
-        for stage, (fa, en) in stages.items():
-            title, variables = STAGES[stage]
-            key = text_key(kind, stage)
-            defs.append(TextDef(key, kind, title, fa, variables))
-            TEXT_EN[key] = en
-    register_text(*defs, *COMMON_TEXTS)
-    TEXT_EN.update(COMMON_EN)
+    register_text(*[TextDef(text_key(kind, stage), kind, STAGES[stage][0], text, STAGES[stage][1])
+                    for kind, stages in DEFAULTS.items() for stage, text in stages.items()], *COMMON_TEXTS)
     register_btn(*BUTTONS)
-    BTN_EN.update(BUTTONS_EN)
 
 
 _register()

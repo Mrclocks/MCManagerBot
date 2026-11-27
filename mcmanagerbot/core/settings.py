@@ -10,7 +10,6 @@ from ..db import Database
 DEFAULTS: dict[str, Any] = {
     "maintenance": False,        # bot closed for non-admins
     "notify_new_user": False,    # tell owner about each new user
-    "show_lang_button": True,    # "🌐 Language / زبان" button at the bottom of the main menu
     "show_admin_button": True,   # show "🛠 پنل مدیریت" on the admins' main menu
     "throttle_ms": 400,          # min gap between actions of one user
     "backup_daily": True,        # send a DB backup to the owner every day

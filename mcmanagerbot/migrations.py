@@ -9,7 +9,6 @@ MIGRATIONS: list[str] = [
         first_name  TEXT NOT NULL DEFAULT '',
         banned      INTEGER NOT NULL DEFAULT 0,
         blocked     INTEGER NOT NULL DEFAULT 0,
-        lang        TEXT,
         created_at  INTEGER NOT NULL,
         last_seen   INTEGER NOT NULL
     );
@@ -24,17 +23,14 @@ MIGRATIONS: list[str] = [
         value  TEXT NOT NULL
     );
     CREATE TABLE texts (
-        key    TEXT NOT NULL,
-        lang   TEXT NOT NULL DEFAULT 'fa',
-        value  TEXT NOT NULL,
-        PRIMARY KEY (key, lang)
+        key    TEXT PRIMARY KEY,
+        value  TEXT NOT NULL
     );
     CREATE TABLE ui_buttons (
         key       TEXT PRIMARY KEY,
         label     TEXT,
         style     TEXT,
-        emoji_id  TEXT,
-        label_en  TEXT
+        emoji_id  TEXT
     );
     CREATE TABLE menu_items (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -47,9 +43,7 @@ MIGRATIONS: list[str] = [
         style       TEXT,
         emoji_id    TEXT,
         enabled     INTEGER NOT NULL DEFAULT 1,
-        system      INTEGER NOT NULL DEFAULT 0,
-        title_en    TEXT,
-        payload_en  TEXT
+        system      INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX idx_menu_parent ON menu_items(parent_id, sort);
     CREATE TABLE audit_log (
@@ -156,11 +150,11 @@ MIGRATIONS: list[str] = [
     );
 
     -- main menu: feature request + bug report, personal message + donate
-    INSERT INTO menu_items(parent_id, kind, title, title_en, sort, join_prev, style, enabled, system) VALUES
-        (NULL, 'feature', '💡 درخواست فیچر', '💡 Feature request', 10, 0, 'primary', 1, 1),
-        (NULL, 'bug',     '🐞 گزارش باگ',     '🐞 Bug report',      20, 1, 'primary', 1, 1),
-        (NULL, 'pm',      '✉️ پیام شخصی',     '✉️ Personal message', 30, 0, 'primary', 1, 1),
-        (NULL, 'donate',  '💝 دونیت',         '💝 Donate',           40, 1, 'success', 1, 1);
+    INSERT INTO menu_items(parent_id, kind, title, sort, join_prev, style, enabled, system) VALUES
+        (NULL, 'feature', '💡 درخواست فیچر', 10, 0, 'primary', 1, 1),
+        (NULL, 'bug',     '🐞 گزارش باگ',     20, 1, 'primary', 1, 1),
+        (NULL, 'pm',      '✉️ پیام شخصی',     30, 0, 'primary', 1, 1),
+        (NULL, 'donate',  '💝 دونیت',         40, 1, 'success', 1, 1);
 
     -- default donation wallets (the owner can change them in the admin panel)
     INSERT INTO wallets(network, address, label, sort) VALUES

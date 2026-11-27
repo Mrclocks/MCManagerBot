@@ -36,7 +36,7 @@ async def main() -> None:
     try:
         await commands.apply_defaults(bot)
         for admin_id in await ctx.admin_ids():
-            await commands.set_for_admin(bot, admin_id, await ctx.lang_of(admin_id))
+            await commands.set_for_admin(bot, admin_id)
     except Exception:
         log.exception("could not set the command menu")
     sched = asyncio.create_task(scheduler.run(bot, ctx), name="scheduler")

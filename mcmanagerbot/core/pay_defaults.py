@@ -1,5 +1,5 @@
 """Texts and buttons of the payment flows. EVERY section has its own set, so each stage of each section can be
-edited separately (and per language) from the admin panel:
+edited separately from the admin panel:
 
     dn_*  💝 دونیت            (donate)
     rq_*  🧾 درخواست پرداخت   (payment request an admin sends under a conversation)
@@ -7,7 +7,6 @@ edited separately (and per language) from the admin panel:
 from __future__ import annotations
 
 from .buttons import BtnDef, register as register_btn
-from .i18n_en import BTN_EN, TEXT_EN
 from .texts import TextDef, register as register_text
 
 PREFIX = {"donate": "dn", "support": "rq"}
@@ -40,93 +39,55 @@ STAGES = {
     "too_many": ("پرداخت باز زیاد", {"count": "تعداد پرداخت باز"}),
 }
 
-_RECEIPT_FA = ("📎 رسید پرداخت را بفرستید.\nمی‌توانید <b>هش تراکنش (TXID)</b> را به‌صورت متن یا "
-               "<b>اسکرین‌شات</b> بفرستید.")
-_RECEIPT_EN = ("📎 Send your payment receipt.\n"
-               "You can send the <b>transaction hash (TXID)</b> as text or a <b>screenshot</b>.")
-_BAD_FA = "⚠️ فقط متن (TXID) یا عکس رسید را بفرستید."
-_BAD_EN = "⚠️ Please send only a text (TXID) or a photo of the receipt."
-_PAY_FA = ("دقیقاً مبلغ بالا را به {where} زیر واریز کنید:\n\n{{wallets_html}}\n\n"
-           "پس از پرداخت، روی «✅ پرداخت کردم» بزنید.")
-_PAY_EN = ("Send exactly the amount above to the {where} below:\n\n{{wallets_html}}\n\n"
-           "After paying, tap “✅ I have paid”.")
+_RECEIPT = ("📎 رسید پرداخت را بفرستید.\nمی‌توانید <b>هش تراکنش (TXID)</b> را به‌صورت متن یا "
+            "<b>اسکرین‌شات</b> بفرستید.")
+_BAD = "⚠️ فقط متن (TXID) یا عکس رسید را بفرستید."
+_PAY = ("دقیقاً مبلغ بالا را به آدرس زیر واریز کنید:\n\n{wallets_html}\n\n"
+        "پس از پرداخت، روی «✅ پرداخت کردم» بزنید.")
 
 
-def _common(p: str, name_fa: str, name_en: str, approved_fa: str, approved_en: str) -> dict[str, tuple[str, str]]:
-    """Stages every section has. Returns stage -> (fa, en)."""
+def _common(name: str, approved: str) -> dict[str, str]:
+    """Stages every section has: stage -> default text."""
     return {
-        "ask_receipt": (_RECEIPT_FA, _RECEIPT_EN),
-        "receipt_bad": (_BAD_FA, _BAD_EN),
-        "receipt_received": (
-            f"✅ رسید {name_fa} شما دریافت شد و برای بررسی ارسال شد. نتیجه همین‌جا اعلام می‌شود.\nشماره: #{{req_id}}",
-            f"✅ The receipt of your {name_en} was received and sent for review. "
-            "The result will be announced here.\nNumber: #{req_id}"),
-        "approved": (approved_fa, approved_en),
-        "rejected": (
-            f"❌ رسید {name_fa} #{{req_id}} تایید نشد.\nدلیل: {{reason}}\n\nمی‌توانید رسید صحیح را دوباره بفرستید.",
-            f"❌ The receipt of your {name_en} #{{req_id}} was not accepted.\nReason: {{reason}}\n\n"
-            "You can send a correct receipt again."),
-        "cancelled": (f"{name_fa} #{{req_id}} لغو شد.", f"Your {name_en} #{{req_id}} was cancelled."),
-        "expired": (f"⌛️ {name_fa} #{{req_id}} به‌دلیل پرداخت‌نشدن در مهلت مقرر لغو شد.",
-                    f"⌛️ Your {name_en} #{{req_id}} was cancelled because it wasn't paid within the allowed time."),
-        "gone": (f"این {name_fa} دیگر قابل انجام نیست.", f"This {name_en} can no longer be processed."),
+        "ask_receipt": _RECEIPT,
+        "receipt_bad": _BAD,
+        "receipt_received": f"✅ رسید {name} شما دریافت شد و برای بررسی ارسال شد. نتیجه همین‌جا اعلام می‌شود.\n"
+                            "شماره: #{req_id}",
+        "approved": approved,
+        "rejected": f"❌ رسید {name} #{{req_id}} تایید نشد.\nدلیل: {{reason}}\n\nمی‌توانید رسید صحیح را دوباره بفرستید.",
+        "cancelled": f"{name} #{{req_id}} لغو شد.",
+        "expired": f"⌛️ {name} #{{req_id}} به‌دلیل پرداخت‌نشدن در مهلت مقرر لغو شد.",
+        "gone": f"این {name} دیگر قابل انجام نیست.",
     }
 
 
-def _build() -> dict[str, dict[str, tuple[str, str]]]:
-    out: dict[str, dict[str, tuple[str, str]]] = {}
-
-    dn = _common("dn", "دونیت", "donation",
-                 "💝 دونیت شما دریافت شد (#{req_id}). از حمایت شما بسیار سپاسگزاریم!",
-                 "💝 Your donation was received (#{req_id}). Thank you so much for your support!")
+def _build() -> dict[str, dict[str, str]]:
+    dn = _common("دونیت", "💝 دونیت شما دریافت شد (#{req_id}). از حمایت شما بسیار سپاسگزاریم!")
     dn.update({
-        "intro": ("💝 <b>دونیت</b>\n\nممنون که از پروژه‌های MrClock حمایت می‌کنید! یکی از مبلغ‌ها را انتخاب کنید یا مبلغ دلخواه خود را "
-                  "(به دلار، حداقل {min}$) بفرستید.",
-                  "💝 <b>Donate</b>\n\nThank you for supporting MrClock's projects! Pick an amount or send your own "
-                  "(in USD, at least {min}$)."),
-        "bad_amount": ("⚠️ یک مبلغ معتبر به دلار بفرستید (عدد، حداقل {min}$ و حداکثر {max}$).",
-                       "⚠️ Send a valid amount in USD (a number, at least {min}$ and at most {max}$)."),
-        "request": ("💝 <b>دونیت</b> — #{req_id}\n\n💰 مبلغ: <b>{amount}</b>\n\n" + _PAY_FA.format(where="آدرس"),
-                    "💝 <b>Donation</b> — #{req_id}\n\n💰 Amount: <b>{amount}</b>\n\n" + _PAY_EN.format(where="address")),
-        "off": ("⏳ دونیت فعلاً غیرفعال است.", "⏳ Donations are currently turned off."),
-        "too_many": ("⚠️ شما {count} دونیت در انتظار دارید؛ لطفاً ابتدا آن‌ها را تکمیل یا لغو کنید.",
-                     "⚠️ You have {count} pending donations; please complete or cancel them first."),
+        "intro": "💝 <b>دونیت</b>\n\nممنون که از پروژه‌های MrClock حمایت می‌کنید! یکی از مبلغ‌ها را انتخاب کنید یا "
+                 "مبلغ دلخواه خود را (به دلار، حداقل {min}$) بفرستید.",
+        "bad_amount": "⚠️ یک مبلغ معتبر به دلار بفرستید (عدد، حداقل {min}$ و حداکثر {max}$).",
+        "request": "💝 <b>دونیت</b> — #{req_id}\n\n💰 مبلغ: <b>{amount}</b>\n\n" + _PAY,
+        "off": "⏳ دونیت فعلاً غیرفعال است.",
+        "too_many": "⚠️ شما {count} دونیت در انتظار دارید؛ لطفاً ابتدا آن‌ها را تکمیل یا لغو کنید.",
     })
-    out["dn"] = dn
-
-    rq = _common("rq", "درخواست پرداخت", "payment request",
-                 "✅ پرداخت شما تایید شد (درخواست پرداخت #{req_id}). ممنون از شما 🙏",
-                 "✅ Your payment was approved (payment request #{req_id}). Thank you 🙏")
-    rq.update({
-        "request": ("💳 <b>درخواست پرداخت</b> — #{req_id}\n\n💰 مبلغ: <b>{amount}</b>{note_line_html}\n\n"
-                    + _PAY_FA.format(where="آدرس"),
-                    "💳 <b>Payment request</b> — #{req_id}\n\n💰 Amount: <b>{amount}</b>{note_line_html}\n\n"
-                    + _PAY_EN.format(where="address")),
-    })
-    out["rq"] = rq
-    return out
+    rq = _common("درخواست پرداخت", "✅ پرداخت شما تایید شد (درخواست پرداخت #{req_id}). ممنون از شما 🙏")
+    rq["request"] = "💳 <b>درخواست پرداخت</b> — #{req_id}\n\n💰 مبلغ: <b>{amount}</b>{note_line_html}\n\n" + _PAY
+    return {"dn": dn, "rq": rq}
 
 
 def _register() -> None:
-    built = _build()
-    for p, stages in built.items():
+    for p, stages in _build().items():
         group, _, _ = SECTIONS[p]
-        defs = []
-        for stage, (fa, en) in stages.items():
-            title, variables = STAGES[stage]
-            key = f"{p}_{stage}"
-            defs.append(TextDef(key, group, title, fa, variables))
-            TEXT_EN[key] = en
-        register_text(*defs)
+        register_text(*[TextDef(f"{p}_{stage}", group, STAGES[stage][0], text, STAGES[stage][1])
+                        for stage, text in stages.items()])
 
     for p, (group, _, name) in SECTIONS.items():
         btns = [BtnDef(f"{p}_paid", group, f"دکمه‌ی «پرداخت کردم» — {name}", "✅ پرداخت کردم", "success"),
                 BtnDef(f"{p}_cancel", group, f"دکمه‌ی «لغو» — {name}", "✖️ لغو", "danger"),
                 BtnDef(f"{p}_resend", group, f"دکمه‌ی «ارسال رسید جدید» — {name}", "📤 ارسال رسید جدید", "primary")]
-        BTN_EN.update({f"{p}_paid": "✅ I have paid", f"{p}_cancel": "✖️ Cancel", f"{p}_resend": "📤 Send a new receipt"})
         if p == "dn":
             btns.append(BtnDef("dn_amount", group, "مبلغ پیشنهادی دونیت (متغیر {amount})", "💲 {amount}"))
-            BTN_EN["dn_amount"] = "💲 {amount}"
         register_btn(*btns)
 
 

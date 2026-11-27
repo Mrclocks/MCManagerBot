@@ -11,7 +11,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 
 from .. import menu
 from ..context import AppContext
-from ..core import i18n, jdate
+from ..core import jdate
 from ..core.ticket_defaults import CATEGORIES
 from ..services import tickets
 from ..services.tickets import category_label, t
@@ -160,8 +160,8 @@ async def got_message(msg: Message, ctx: AppContext, state: FSMContext, role: st
 
 # ---- "my messages" ---------------------------------------------------------------------------------------------
 def ticket_line(ctx: AppContext, row) -> str:
-    return i18n.tr("ticket_line", id=row["id"], kind=i18n.tr(f"kind_{row['kind']}"),
-                   category=category_label(ctx, row["category"]), status=tickets.status_label(row["status"]))
+    return (f"#{row['id']} • {tickets.KIND_ICON[row['kind']]} {tickets.KIND_NAME[row['kind']]} • "
+            f"{category_label(ctx, row['category'])} • {tickets.STATUS_NAMES[row['status']]}")
 
 
 async def my_tickets(event, ctx: AppContext, state: FSMContext) -> None:
@@ -187,9 +187,8 @@ async def cb_view(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
     row = await tickets.get(ctx, int(cb.data.split(":")[2]))
     if not row or row["user_id"] != cb.from_user.id:
         return await show(cb, ctx.texts.get("ticket_gone"), kb([mine_btn(ctx)], [home_btn(ctx)]))
-    lang = i18n.current()
-    lines = [f"<b>{ticket_line(ctx, row)}</b>", jdate.fmt(row["created_at"], ctx.tz, lang=lang), ""]
-    lines += await tickets.history(ctx, row["id"], lang=lang)
+    lines = [f"<b>{ticket_line(ctx, row)}</b>", jdate.fmt(row["created_at"], ctx.tz), ""]
+    lines += await tickets.history(ctx, row["id"])
     rows = []
     if row["status"] != "closed":
         rows.append([ctx.buttons.make("ticket_reply", f"tk:reply:{row['id']}"), close_btn(ctx, row["id"])])

@@ -8,7 +8,7 @@ async def test_default_commands_and_menu_button(h):
     sets = [d for n, d in h.session.calls if n == "SetMyCommands"]
     assert sets and all(c["description"] for d in sets for c in d["commands"])
     names = [c["command"] for c in sets[0]["commands"]]
-    assert names == ["start", "feature", "bug", "pm", "donate", "mytickets", "help", "language", "cancel"]
+    assert names == ["start", "feature", "bug", "pm", "donate", "mytickets", "help", "cancel"]
     assert h.session.last("SetChatMenuButton")["menu_button"]["type"] == "commands"
 
 

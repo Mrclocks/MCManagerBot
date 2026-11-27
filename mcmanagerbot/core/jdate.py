@@ -27,11 +27,9 @@ def g2j(gy: int, gm: int, gd: int) -> tuple[int, int, int]:
     return jy, jm, jd
 
 
-def fmt(ts: int | float, tz: ZoneInfo, with_time: bool = True, lang: str = "fa") -> str:
-    """Persian calendar by default; lang="en" gives an ISO-style Gregorian date."""
+def fmt(ts: int | float, tz: ZoneInfo, with_time: bool = True) -> str:
+    """Date in the Persian (Jalali) calendar."""
     d = datetime.fromtimestamp(ts, tz)
-    if lang == "en":
-        return f"{d:%Y-%m-%d %H:%M}" if with_time else f"{d:%Y-%m-%d}"
     jy, jm, jd = g2j(d.year, d.month, d.day)
     out = f"{jy}/{jm:02d}/{jd:02d}"
     return f"{out} {d:%H:%M}" if with_time else out

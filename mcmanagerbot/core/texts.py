@@ -4,9 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..db import Database
-from . import i18n
 from .htmlutil import fill
-from .i18n_en import TEXT_EN
 
 
 @dataclass(frozen=True)
@@ -68,40 +66,30 @@ def register(*defs: TextDef) -> None:
 
 
 class Texts:
-    """Defaults live in code (Persian in the TextDef, English in i18n_en); admin overrides live in the DB per language."""
+    """Defaults live in code (TextDef); admin overrides live in the DB."""
 
     def __init__(self, db: Database):
         self.db = db
-        self._over: dict[tuple[str, str], str] = {}
+        self._over: dict[str, str] = {}
 
     async def load(self) -> None:
-        rows = await self.db.fetchall("SELECT key, lang, value FROM texts")
-        self._over = {(r["key"], r["lang"]): r["value"] for r in rows}
+        rows = await self.db.fetchall("SELECT key, value FROM texts")
+        self._over = {r["key"]: r["value"] for r in rows}
 
-    def default(self, key: str, lang: str) -> str:
-        if lang == "en":
-            return TEXT_EN.get(key) or TEXT_DEFS[key].default
-        return TEXT_DEFS[key].default
+    def raw(self, key: str) -> str:
+        return self._over.get(key) or TEXT_DEFS[key].default
 
-    def raw(self, key: str, lang: str | None = None) -> str:
-        lang = lang or i18n.current()
-        return self._over.get((key, lang)) or self.default(key, lang)
+    def is_custom(self, key: str) -> bool:
+        return key in self._over
 
-    def is_custom(self, key: str, lang: str | None = None) -> bool:
-        if lang is None:
-            return any((key, lg) in self._over for lg in i18n.LANGS)
-        return (key, lang) in self._over
+    def get(self, key: str, **vars_: object) -> str:
+        return fill(self.raw(key), **vars_)
 
-    def get(self, key: str, lang: str | None = None, **vars_: object) -> str:
-        return fill(self.raw(key, lang), **vars_)
+    async def set(self, key: str, html_value: str) -> None:
+        await self.db.execute("INSERT INTO texts(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                              (key, html_value))
+        self._over[key] = html_value
 
-    async def set(self, key: str, html_value: str, lang: str = "fa") -> None:
-        await self.db.execute(
-            "INSERT INTO texts(key, lang, value) VALUES(?, ?, ?) ON CONFLICT(key, lang) DO UPDATE SET value=excluded.value",
-            (key, lang, html_value),
-        )
-        self._over[(key, lang)] = html_value
-
-    async def reset(self, key: str, lang: str = "fa") -> None:
-        await self.db.execute("DELETE FROM texts WHERE key=? AND lang=?", (key, lang))
-        self._over.pop((key, lang), None)
+    async def reset(self, key: str) -> None:
+        await self.db.execute("DELETE FROM texts WHERE key=?", (key,))
+        self._over.pop(key, None)

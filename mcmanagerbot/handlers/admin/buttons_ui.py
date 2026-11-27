@@ -6,7 +6,6 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
-from ...core import i18n
 from ...core.buttons import BTN_DEFS, GROUPS, STYLE_ICON, STYLE_NAME, next_style
 from ...core.htmlutil import esc, first_custom_emoji
 from ...ui import ab, flash, kb, show
@@ -42,19 +41,14 @@ async def item_screen(event, ctx: AppContext, key: str) -> None:
     d = BTN_DEFS[key]
     b = ctx.buttons
     text = (f"🔘 <b>{esc(d.title)}</b>\n"
-            f"🇮🇷 متن فارسی: {esc(b.label(key, 'fa'))}\n"
-            f"🇬🇧 متن انگلیسی: {esc(b.label(key, 'en'))}\n"
+            f"متن: {esc(b.label(key))}\n"
             f"رنگ: {STYLE_ICON[b.style(key)]} {STYLE_NAME[b.style(key)]}\n"
             f"ایموجی پریمیوم: {'✅' if b.emoji(key) else '—'}\n\n"
             "پیش‌نمایش دکمه 👇")
     base = f"adm:ub:{key}"
-    with i18n.lang_ctx("fa"):
-        preview_fa = b.make(key, "adm:noop")
-    with i18n.lang_ctx("en"):
-        preview_en = b.make(key, "adm:noop")
     rows = [
-        [preview_fa, preview_en],
-        [ab("✏️ متن فارسی", f"{base}:label"), ab("🇬🇧 متن انگلیسی", f"{base}:label_en")],
+        [b.make(key, "adm:noop")],
+        [ab("✏️ متن دکمه", f"{base}:label")],
         [ab(f"🎨 رنگ: {STYLE_ICON[b.style(key)]}", f"{base}:style")],
         [ab("✨ ایموجی پریمیوم", f"{base}:emoji")] + ([ab("🧹 حذف ایموجی", f"{base}:noemoji")] if b.emoji(key) else []),
     ]
@@ -77,11 +71,9 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
         await ctx.buttons.set_emoji(key, None)
     elif action == "reset":
         await ctx.buttons.reset(key)
-    elif action in ("label", "label_en"):
-        lang = "en" if action == "label_en" else "fa"
-        return await ask(cb, state, "ub_label", f"✏️ متن جدید دکمه ({'انگلیسی' if lang == 'en' else 'فارسی'}) را بفرستید.\n"
-                         "<i>اگر ایموجی پریمیوم هم بگذارید به‌عنوان آیکون ثبت می‌شود (آیکون برای هر دو زبان مشترک است).</i>",
-                         back, key=key, lang=lang)
+    elif action == "label":
+        return await ask(cb, state, "ub_label", "✏️ متن جدید دکمه را بفرستید.\n"
+                         "<i>اگر ایموجی پریمیوم هم بگذارید به‌عنوان آیکون دکمه ثبت می‌شود.</i>", back, key=key)
     elif action == "emoji":
         return await ask(cb, state, "ub_emoji", "✨ یک پیام حاوی ایموجی پریمیوم بفرستید.", back, key=key)
     await item_screen(cb, ctx, key)
@@ -95,7 +87,7 @@ async def in_label(msg: Message, ctx: AppContext, d: dict, state: FSMContext) ->
         text = text.replace(emo[1], "", 1).strip()
         await ctx.buttons.set_emoji(d["key"], emo[0])
     if text:
-        await ctx.buttons.set_label(d["key"], text[:60], d.get("lang", "fa"))
+        await ctx.buttons.set_label(d["key"], text[:60])
     else:
         await flash(msg, "⚠️ متن خالی است.")
     await item_screen(msg, ctx, d["key"])

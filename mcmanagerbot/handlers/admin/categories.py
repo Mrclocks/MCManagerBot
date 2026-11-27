@@ -23,7 +23,6 @@ SETTINGS: dict[str, tuple] = {
     "manual_wallet_admins": ("pay", "toggle", "✍️ اجازه‌ی وارد کردن آدرس ولت دستی به ادمین‌ها (درخواست پرداخت)", None),
     "force_join_enabled": ("join", "toggle", "📣 عضویت اجباری", None),
     "maintenance": ("sys", "toggle", "🛠 حالت تعمیر (بستن ربات برای کاربران)", None),
-    "show_lang_button": ("sys", "toggle", "🌐 دکمه‌ی تغییر زبان در منوی اصلی", None),
     "show_admin_button": ("sys", "toggle", "👁 دکمه‌ی پنل در منوی ادمین‌ها", None),
     "notify_new_user": ("sys", "toggle", "🔔 اعلان کاربر جدید به مالک", None),
     "cleanup_enabled": ("sys", "toggle", "🧹 پاکسازی خودکار پیام‌ها", None),

@@ -28,16 +28,10 @@ async def test_non_member_is_stopped_until_they_join(h):
     assert "گزارش باگ" in h.screen()[0]
 
 
-async def test_admins_are_exempt_and_language_choice_still_works(h):
+async def test_admins_are_exempt(h):
     h.session.member_status[OWNER] = "left"
     await h.say("/start", uid=OWNER)
     assert "خوش آمدید" in h.screen()[0]
-    h.auto_lang = False
-    h.session.member_status[3003] = "left"
-    await h.say("/start", uid=3003)
-    assert "Please choose your language" in h.screen()[0]
-    await h.press("lang:set:en", uid=3003)
-    assert "Join the channel" in sent_to(h, 3003)[-1]["text"]
 
 
 async def test_switching_it_off_lets_everyone_in(h):
