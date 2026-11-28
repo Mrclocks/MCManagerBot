@@ -14,6 +14,7 @@ from ...core.htmlutil import esc, first_custom_emoji
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
+from .texts_ui import ask_edit
 
 router = guard(Router(name="admin-menu"), "settings")
 
@@ -34,7 +35,8 @@ async def list_screen(event, ctx: AppContext, parent_id: int | None) -> None:
         p = await ctx.db.fetchone("SELECT title FROM menu_items WHERE id=?", (parent_id,))
         title = f"📂 <b>زیرمنو: {esc(p['title'])}</b>"
     pattern = menu_svc.pattern_of(rows)
-    lines = [title, "", "روی هر دکمه بزنید تا ویرایشش کنید (عنوان، رنگ، ایموجی، لینک، ترتیب، روشن/خاموش).",
+    lines = [title, "", "روی هر دکمه بزنید تا ویرایشش کنید (عنوان، رنگ، لینک، ترتیب، روشن/خاموش).",
+             "ایموجی پریمیوم را همراه عنوان بفرستید؛ به‌عنوان آیکون دکمه ثبت می‌شود.",
              "چیدمان زیر همان چیزی است که کاربر می‌بیند (دکمه‌های 🚫 خاموش، به کاربر نشان داده نمی‌شوند).",
              f"📐 چیدمان فعلی ردیف‌ها: <b>{' · '.join(map(str, pattern)) or '—'}</b>"]
     if not rows:
@@ -46,6 +48,8 @@ async def list_screen(event, ctx: AppContext, parent_id: int | None) -> None:
             update={"icon_custom_emoji_id": r["emoji_id"]})
 
     keyboard = menu_svc.layout(rows, edit_btn)
+    keyboard.append([ab("✍️ متن منوی اصلی" if not parent_id else "✍️ متن بالای این زیرمنو",
+                        f"adm:mtx:{parent_id or 0}")])
     keyboard.append([ab("➕ افزودن دکمه", f"adm:mnew:{parent_id or 0}"),
                      ab("📐 تعیین چیدمان", f"adm:mlay:{parent_id or 0}")])
     # a sub-menu's buttons are opened from that sub-menu's own screen: back returns there
@@ -69,7 +73,6 @@ async def item_screen(event, ctx: AppContext, item_id: int) -> None:
         f"نوع: {KIND_NAMES[r['kind']]}",
         f"وضعیت: {'✅ فعال' if r['enabled'] else '🚫 غیرفعال'}",
         f"رنگ: {STYLE_ICON[r['style']]} {STYLE_NAME[r['style']]}",
-        f"ایموجی پریمیوم: {'✅ تنظیم شده' if r['emoji_id'] else '—'}",
         f"هم‌ردیف با دکمه‌ی قبلی: {'بله' if r['join_prev'] else 'خیر'}",
     ]
     if r["system"]:
@@ -78,13 +81,13 @@ async def item_screen(event, ctx: AppContext, item_id: int) -> None:
         lines.append(f"لینک: <code>{esc(r['payload'])}</code>")
     if r["kind"] == "text":
         lines.append("متن: " + ("تنظیم شده ✅" if r["payload"] else "⚠️ خالی"))
+    if r["kind"] == "submenu":
+        lines.append("متن بالای زیرمنو: " + ("اختصاصی ✅" if r["payload"] else "پیش‌فرض (متن عمومی زیرمنوها)"))
     preview = menu_svc.item_button(r, "adm:noop").model_copy(update={"url": None, "callback_data": "adm:noop"})
     i = r["id"]
     rows: list[Any] = [
         [preview],
         [ab("✏️ عنوان", f"adm:mi:{i}:title"), ab(f"🎨 رنگ: {STYLE_ICON[r['style']]}", f"adm:mi:{i}:style")],
-        [ab("✨ ایموجی پریمیوم", f"adm:mi:{i}:emoji")]
-        + ([ab("🧹 حذف ایموجی", f"adm:mi:{i}:noemoji")] if r["emoji_id"] else []),
         [ab("⬆️", f"adm:mi:{i}:up"), ab("⬇️", f"adm:mi:{i}:down"),
          ab("↔️ هم‌ردیف", f"adm:mi:{i}:join")],
         [ab("🚫 غیرفعال کن" if r["enabled"] else "✅ فعال کن", f"adm:mi:{i}:toggle")],
@@ -92,6 +95,7 @@ async def item_screen(event, ctx: AppContext, item_id: int) -> None:
     if r["kind"] in ("text", "url"):
         rows.append([ab("📝 ویرایش متن" if r["kind"] == "text" else "🔗 ویرایش لینک", f"adm:mi:{i}:content")])
     if r["kind"] == "submenu":
+        rows.append([ab("✍️ متن بالای زیرمنو", f"adm:mi:{i}:content")])
         rows.append([ab("📂 ویرایش دکمه‌های داخل", f"adm:menu:{i}")])
     if not r["system"]:
         rows.append([ab("🗑 حذف", f"adm:mi:{i}:del", "danger")])
@@ -119,18 +123,16 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
         await ctx.db.execute("UPDATE menu_items SET enabled=1-enabled WHERE id=?", (i,))
     elif action == "style":
         await ctx.db.execute("UPDATE menu_items SET style=? WHERE id=?", (next_style(r["style"]), i))
-    elif action == "noemoji":
-        await ctx.db.execute("UPDATE menu_items SET emoji_id=NULL WHERE id=?", (i,))
     elif action == "title":
         return await ask(cb, state, "mi_title", "✏️ عنوان جدید دکمه را بفرستید.\n"
-                         "<i>اگر ایموجی پریمیوم هم بگذارید، به‌عنوان آیکون دکمه ثبت می‌شود.</i>", back, id=i)
-    elif action == "emoji":
-        return await ask(cb, state, "mi_emoji", "✨ یک پیام حاوی <b>ایموجی پریمیوم</b> بفرستید "
-                         "(فقط خود ایموجی کافی است).", back, id=i)
+                         "<i>ایموجی پریمیوم داخل عنوان به‌عنوان آیکون دکمه ثبت می‌شود "
+                         "(بدون ایموجی پریمیوم، آیکون قبلی برداشته می‌شود).</i>", back, id=i)
     elif action == "content":
-        prompt = ("📝 متنی که با زدن این دکمه نمایش داده می‌شود را بفرستید.\n"
-                  "قالب‌بندی (بولد، لینک، ایموجی پریمیوم...) حفظ می‌شود."
-                  if r["kind"] == "text" else "🔗 لینک جدید را بفرستید (http(s):// یا t.me/...).")
+        prompt = {"text": "📝 متنی که با زدن این دکمه نمایش داده می‌شود را بفرستید.\n"
+                          "قالب‌بندی (بولد، لینک، ایموجی پریمیوم...) حفظ می‌شود.",
+                  "submenu": "✍️ متنی که بالای دکمه‌های این زیرمنو نمایش داده می‌شود را بفرستید.\n"
+                             "قالب‌بندی (بولد، لینک، ایموجی پریمیوم...) حفظ می‌شود."}.get(
+            r["kind"], "🔗 لینک جدید را بفرستید (http(s):// یا t.me/...).")
         return await ask(cb, state, "mi_content", prompt, back, id=i)
     elif action == "del":
         if r["system"]:
@@ -165,19 +167,7 @@ async def in_title(msg: Message, ctx: AppContext, d: dict, state: FSMContext) ->
     if not title:
         await flash(msg, "⚠️ عنوان خالی است.")
     else:
-        await ctx.db.execute("UPDATE menu_items SET title=? WHERE id=?", (title, d["id"]))
-        if emoji_id:
-            await ctx.db.execute("UPDATE menu_items SET emoji_id=? WHERE id=?", (emoji_id, d["id"]))
-    await item_screen(msg, ctx, d["id"])
-
-
-@on_input("mi_emoji")
-async def in_emoji(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    emo = first_custom_emoji(msg)
-    if not emo:
-        await flash(msg, "⚠️ ایموجی پریمیوم پیدا نشد (ایموجی معمولی را می‌توانید داخل خود عنوان بنویسید).")
-    else:
-        await ctx.db.execute("UPDATE menu_items SET emoji_id=? WHERE id=?", (emo[0], d["id"]))
+        await ctx.db.execute("UPDATE menu_items SET title=?, emoji_id=? WHERE id=?", (title, emoji_id, d["id"]))
     await item_screen(msg, ctx, d["id"])
 
 
@@ -201,6 +191,17 @@ async def in_content(msg: Message, ctx: AppContext, d: dict, state: FSMContext) 
     elif r:
         await ctx.db.execute("UPDATE menu_items SET payload=? WHERE id=?", (msg.html_text, d["id"]))
     await item_screen(msg, ctx, d["id"])
+
+
+# ---------------- the text above the buttons ----------------
+@router.callback_query(F.data.regexp(r"^adm:mtx:\d+$"))
+async def cb_menu_text(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    """Edit the message shown above a menu's buttons: the welcome text (main menu) or a sub-menu's own text."""
+    pid = int(cb.data.split(":")[2])
+    if not pid:
+        return await ask_edit(cb, ctx, state, "start", "all", back=_back(None), ret="0")
+    await ask(cb, state, "mi_content", "✍️ متنی که بالای دکمه‌های این زیرمنو نمایش داده می‌شود را بفرستید.\n"
+              "قالب‌بندی (بولد، لینک، ایموجی پریمیوم...) حفظ می‌شود.", _back(pid), id=pid)
 
 
 # ---------------- layout ----------------

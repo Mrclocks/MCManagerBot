@@ -47,6 +47,7 @@ async def open_donate(event, ctx: AppContext, state: FSMContext) -> None:
     lo, _ = bounds(ctx)
     buttons = [ctx.buttons.make("dn_amount", f"pay:amt:{a}", amount=fmt_usd(a)) for a in DONATE_PRESETS if a >= lo]
     rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    rows.append([ctx.buttons.make("dn_custom", "pay:custom")])
     rows.append([ctx.buttons.make("back", "menu:home")])
     await state.set_state(Pay.amount)
     await state.set_data({"kind": "donate"})
@@ -56,6 +57,19 @@ async def open_donate(event, ctx: AppContext, state: FSMContext) -> None:
 @router.callback_query(F.data == "pay:open:donate")
 async def cb_open(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     await open_donate(cb, ctx, state)
+
+
+@router.callback_query(F.data == "pay:custom")
+async def cb_custom(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    """"Custom amount": the next message the user types is the donation amount."""
+    if not await donate_ready(ctx):
+        await state.clear()
+        return await show(cb, payreq.t(ctx, "donate", "off"), kb(home_row(ctx)))
+    lo, hi = bounds(ctx)
+    await state.set_state(Pay.amount)
+    await state.set_data({"kind": "donate"})
+    await show(cb, payreq.t(ctx, "donate", "ask_amount", min=lo, max=hi),
+               kb([ctx.buttons.make("back", "pay:open:donate"), ctx.buttons.make("home", "menu:home")]))
 
 
 @router.callback_query(F.data.regexp(r"^pay:amt:\d+$"))

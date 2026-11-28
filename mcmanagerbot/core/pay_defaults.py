@@ -25,12 +25,13 @@ V_REJ = {**V_ID, "reason": "دلیل رد"}
 # stage -> (admin title, variables)
 STAGES = {
     "intro": ("شروع (انتخاب مبلغ)", {"min": "حداقل مبلغ"}),
+    "ask_amount": ("درخواست مبلغ دلخواه", V_MM),
     "bad_amount": ("مبلغ نامعتبر", V_MM),
     "request": ("فاکتور و آدرس پرداخت", V_REQ),
     "ask_receipt": ("درخواست رسید", {}),
     "receipt_bad": ("رسید نامعتبر", {}),
     "receipt_received": ("رسید دریافت شد", V_ID),
-    "approved": ("پرداخت تایید شد", V_ID),
+    "approved": ("پرداخت تایید شد (پیام تشکر)", {**V_ID, "amount": "مبلغ تاییدشده"}),
     "rejected": ("رسید رد شد", V_REJ),
     "cancelled": ("پرداخت لغو شد", V_ID),
     "expired": ("پرداخت منقضی شد", V_ID),
@@ -62,10 +63,12 @@ def _common(name: str, approved: str) -> dict[str, str]:
 
 
 def _build() -> dict[str, dict[str, str]]:
-    dn = _common("دونیت", "💝 دونیت شما دریافت شد (#{req_id}). از حمایت شما بسیار سپاسگزاریم!")
+    dn = _common("دونیت", "💝 <b>ممنون از حمایت شما!</b>\n\nدونیت <b>{amount}</b> شما تایید شد (#{req_id}) "
+                          "و به پروژه‌های MrClock کمک می‌کند. 🙏")
     dn.update({
         "intro": "💝 <b>دونیت</b>\n\nممنون که از پروژه‌های MrClock حمایت می‌کنید! یکی از مبلغ‌ها را انتخاب کنید یا "
-                 "مبلغ دلخواه خود را (به دلار، حداقل {min}$) بفرستید.",
+                 "روی «✍️ مبلغ دلخواه» بزنید و مبلغ خود را (به دلار، حداقل {min}$) بفرستید.",
+        "ask_amount": "✍️ مبلغ دلخواه خود را به <b>دلار</b> بفرستید (عدد، حداقل {min}$ و حداکثر {max}$).",
         "bad_amount": "⚠️ یک مبلغ معتبر به دلار بفرستید (عدد، حداقل {min}$ و حداکثر {max}$).",
         "request": "💝 <b>دونیت</b> — #{req_id}\n\n💰 مبلغ: <b>{amount}</b>\n\n" + _PAY,
         "off": "⏳ دونیت فعلاً غیرفعال است.",
@@ -87,7 +90,9 @@ def _register() -> None:
                 BtnDef(f"{p}_cancel", group, f"دکمه‌ی «لغو» — {name}", "✖️ لغو", "danger"),
                 BtnDef(f"{p}_resend", group, f"دکمه‌ی «ارسال رسید جدید» — {name}", "📤 ارسال رسید جدید", "primary")]
         if p == "dn":
-            btns.append(BtnDef("dn_amount", group, "مبلغ پیشنهادی دونیت (متغیر {amount})", "💲 {amount}"))
+            btns.append(BtnDef("dn_amount", group, "مبلغ پیشنهادی دونیت", "💲 {amount}",
+                               variables={"amount": "مبلغ (مثل $5)"}))
+            btns.append(BtnDef("dn_custom", group, "دکمه‌ی «مبلغ دلخواه»", "✍️ مبلغ دلخواه", "primary"))
         register_btn(*btns)
 
 

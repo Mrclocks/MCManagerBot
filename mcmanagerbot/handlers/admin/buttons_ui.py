@@ -7,7 +7,7 @@ from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
 from ...core.buttons import BTN_DEFS, GROUPS, STYLE_ICON, STYLE_NAME, next_style
-from ...core.htmlutil import esc, first_custom_emoji
+from ...core.htmlutil import esc, first_custom_emoji, var_lines
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
@@ -20,8 +20,10 @@ async def cb_groups(cb: CallbackQuery, ctx: AppContext) -> None:
     present = [g for g in GROUPS if any(d.group == g for d in BTN_DEFS.values())]
     rows = [[ab(GROUPS[g], f"adm:ubg:{g}")] for g in present]
     rows.append([ab("🔙 بازگشت", "adm:c:look")])
-    await show(cb, "🔘 <b>دکمه‌های ربات</b>\nمتن، رنگ و ایموجی پریمیوم هر دکمه‌ای را که ربات روی پیام‌ها می‌گذارد "
-                   "تغییر دهید.\n\n<i>تلگرام فقط ۴ حالت رنگ می‌دهد: پیش‌فرض، آبی، سبز، قرمز.</i>", kb(*rows))
+    await show(cb, "🔘 <b>دکمه‌های ربات</b>\nمتن و رنگ هر دکمه‌ای را که ربات زیر پیام‌ها می‌گذارد تغییر دهید. "
+                   "ایموجی پریمیوم را همراه متن دکمه بفرستید تا آیکون دکمه شود.\n\n"
+                   "<i>تلگرام فقط ۴ حالت رنگ می‌دهد: پیش‌فرض، آبی، سبز، قرمز.</i>\n"
+                   "<i>متن پیام‌ها از بخش «متن‌ها» ویرایش می‌شود.</i>", kb(*rows))
 
 
 @router.callback_query(F.data.startswith("adm:ubg:"))
@@ -43,14 +45,13 @@ async def item_screen(event, ctx: AppContext, key: str) -> None:
     text = (f"🔘 <b>{esc(d.title)}</b>\n"
             f"متن: {esc(b.label(key))}\n"
             f"رنگ: {STYLE_ICON[b.style(key)]} {STYLE_NAME[b.style(key)]}\n"
-            f"ایموجی پریمیوم: {'✅' if b.emoji(key) else '—'}\n\n"
+            "\n"
             "پیش‌نمایش دکمه 👇")
     base = f"adm:ub:{key}"
     rows = [
         [b.make(key, "adm:noop")],
         [ab("✏️ متن دکمه", f"{base}:label")],
         [ab(f"🎨 رنگ: {STYLE_ICON[b.style(key)]}", f"{base}:style")],
-        [ab("✨ ایموجی پریمیوم", f"{base}:emoji")] + ([ab("🧹 حذف ایموجی", f"{base}:noemoji")] if b.emoji(key) else []),
     ]
     if b.is_custom(key):
         rows.append([ab("♻️ بازگشت به پیش‌فرض", f"{base}:reset")])
@@ -67,15 +68,14 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
     back = f"adm:ub:{key}"
     if action == "style":
         await ctx.buttons.set_style(key, next_style(ctx.buttons.style(key)))
-    elif action == "noemoji":
-        await ctx.buttons.set_emoji(key, None)
     elif action == "reset":
         await ctx.buttons.reset(key)
     elif action == "label":
-        return await ask(cb, state, "ub_label", "✏️ متن جدید دکمه را بفرستید.\n"
-                         "<i>اگر ایموجی پریمیوم هم بگذارید به‌عنوان آیکون دکمه ثبت می‌شود.</i>", back, key=key)
-    elif action == "emoji":
-        return await ask(cb, state, "ub_emoji", "✨ یک پیام حاوی ایموجی پریمیوم بفرستید.", back, key=key)
+        d = BTN_DEFS[key]
+        codes = ("\n\nشورت‌کدها (با لمس کپی می‌شوند):\n" + var_lines(d.variables)) if d.variables else ""
+        return await ask(cb, state, "ub_label", f"✏️ متن جدید دکمه را بفرستید.{codes}\n\n"
+                         "<i>ایموجی پریمیوم داخل متن به‌عنوان آیکون دکمه ثبت می‌شود "
+                         "(بدون ایموجی پریمیوم، آیکون قبلی برداشته می‌شود).</i>", back, key=key)
     await item_screen(cb, ctx, key)
 
 
@@ -85,19 +85,9 @@ async def in_label(msg: Message, ctx: AppContext, d: dict, state: FSMContext) ->
     emo = first_custom_emoji(msg)
     if emo:
         text = text.replace(emo[1], "", 1).strip()
-        await ctx.buttons.set_emoji(d["key"], emo[0])
     if text:
         await ctx.buttons.set_label(d["key"], text[:60])
+        await ctx.buttons.set_emoji(d["key"], emo[0] if emo else None)
     else:
         await flash(msg, "⚠️ متن خالی است.")
-    await item_screen(msg, ctx, d["key"])
-
-
-@on_input("ub_emoji")
-async def in_emoji(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    emo = first_custom_emoji(msg)
-    if emo:
-        await ctx.buttons.set_emoji(d["key"], emo[0])
-    else:
-        await flash(msg, "⚠️ ایموجی پریمیوم پیدا نشد.")
     await item_screen(msg, ctx, d["key"])

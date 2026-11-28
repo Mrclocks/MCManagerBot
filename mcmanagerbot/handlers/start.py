@@ -85,10 +85,11 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, role: str | None, state: F
     item_id = int(cb.data.split(":")[2])
     row = await ctx.db.fetchone("SELECT * FROM menu_items WHERE id=? AND enabled=1", (item_id,))
     if not row:
-        await cb.answer("این گزینه دیگر موجود نیست.", show_alert=True)
+        await cb.answer(plain(ctx.texts.get("menu_gone")), show_alert=True)
         return
     if row["kind"] == "submenu":
-        await show(cb, ctx.texts.get("menu_title"), await menu.user_menu(ctx, item_id, role))
+        # a sub-menu may carry its own text above its buttons; otherwise the shared sub-menu text is used
+        await show(cb, row["payload"] or ctx.texts.get("menu_title"), await menu.user_menu(ctx, item_id, role))
     elif row["kind"] == "text":
         back = kb([ctx.buttons.make("back", menu.parent_cb(row["parent_id"])), ctx.buttons.make("home", "menu:home")])
         text = row["payload"] or "—"

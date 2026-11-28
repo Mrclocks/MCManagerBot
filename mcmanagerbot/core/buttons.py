@@ -24,6 +24,7 @@ class BtnDef:
     title: str          # description for admin
     label: str          # default label
     style: str | None = None
+    variables: dict[str, str] | None = None     # {placeholders} the label understands (shown copyable when editing)
 
 
 GROUPS = {
@@ -39,7 +40,8 @@ _DEFS: list[BtnDef] = [
     BtnDef("back", "nav", "بازگشت به مرحله‌ی قبل", "🔙 بازگشت", "danger"),
     BtnDef("home", "nav", "منوی اصلی", "🏠 منوی اصلی", "danger"),
     BtnDef("cancel", "nav", "انصراف", "✖️ انصراف", "danger"),
-    BtnDef("admin_panel", "nav", "ورود به پنل مدیریت (فقط ادمین؛ متغیر {count} = موارد منتظر)", "🛠 پنل مدیریت{count}"),
+    BtnDef("admin_panel", "nav", "ورود به پنل مدیریت (فقط ادمین؛ متغیر {count} = موارد منتظر)", "🛠 پنل مدیریت{count}",
+           variables={"count": "تعداد موارد منتظر (مثل « (3)»)"}),
 ]
 
 BTN_DEFS: dict[str, BtnDef] = {d.key: d for d in _DEFS}

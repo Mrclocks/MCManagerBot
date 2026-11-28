@@ -105,7 +105,7 @@ BUTTONS = [
     BtnDef("ticket_new", "tickets", "ارسال پیام جدید از همان بخش", "➕ پیام جدید"),
     BtnDef("my_tickets", "tickets", "دکمه‌ی «پیام‌های من»", "📨 پیام‌های من"),
     BtnDef("force_join_open", "join", "دکمه‌ی عضویت در کانال (متغیر {title} = نام کانال)", "📣 عضویت در {title}",
-           "primary"),
+           "primary", {"title": "نام کانال"}),
     BtnDef("force_join_check", "join", "دکمه‌ی «عضو شدم»", "✅ عضو شدم", "success"),
 ]
 

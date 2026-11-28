@@ -31,6 +31,31 @@ SETTINGS: dict[str, tuple] = {
     "throttle_ms": ("sys", "num", "⏱ ضداسپم دکمه‌ها (میلی‌ثانیه)", (0, 10000)),
 }
 
+# key -> (sub-group, short button name, one-line explanation shown in the settings screen's text)
+SETTING_META: dict[str, tuple[str, str, str]] = {
+    "ticket_max_open": ("limits", "📦 باز همزمان", "هر کاربر هم‌زمان حداکثر این تعداد درخواست فیچر و این تعداد گزارش باگ باز دارد."),
+    "ticket_max_pending": ("limits", "✉️ پیام بی‌پاسخ", "کاربر تا قبل از پاسخ مدیریت حداکثر این تعداد پیام در یک گفتگو می‌فرستد."),
+    "pay_min_amount": ("amount", "💲 حداقل مبلغ", "کمترین مبلغ مجاز دونیت به دلار."),
+    "pay_ttl_hours": ("amount", "⏳ مهلت پرداخت", "دونیت یا درخواست پرداختِ بی‌پرداخت بعد از این مدت (ساعت) لغو می‌شود."),
+    "manual_wallet_admins": ("wallet", "✍️ ولت دستی", "اجازه به ادمین‌ها برای تایپ آدرس ولت هنگام ساخت درخواست پرداخت (مالک همیشه مجاز است)."),
+    "force_join_enabled": ("main", "📣 عضویت اجباری", "کاربران تا عضو کانال‌های فعال نشوند نمی‌توانند از ربات استفاده کنند."),
+    "maintenance": ("access", "🛠 حالت تعمیر", "ربات برای کاربران عادی بسته می‌شود (ادمین‌ها معاف‌اند)."),
+    "show_admin_button": ("access", "👁 دکمه‌ی پنل", "دکمه‌ی «پنل مدیریت» در منوی اصلیِ ادمین‌ها نمایش داده شود."),
+    "notify_new_user": ("access", "🔔 کاربر جدید", "با هر کاربر جدید به مالک پیام داده شود."),
+    "cleanup_enabled": ("clean", "🧹 پاکسازی", "پیام‌های قدیمی و موقتِ ربات به‌طور خودکار پاک شوند."),
+    "cleanup_inputs": ("clean", "⌨️ پیام‌های تایپ‌شده", "پیام‌هایی که کاربر یا ادمین تایپ کرده بعد از پردازش پاک شوند."),
+    "cleanup_hours": ("clean", "🗑 کارت پرداخت", "کارت پرداخت‌های بررسی‌شده بعد از این مدت (ساعت) از چت ادمین پاک می‌شود؛ ۰ = نگه‌دار."),
+    "throttle_ms": ("anti", "⏱ فاصله‌ی کلیک", "حداقل فاصله‌ی بین دو کلیک یک کاربر (میلی‌ثانیه)."),
+}
+
+# category -> [(sub-group id, title)] (order of the headings in the category's settings screen)
+SUBGROUPS: dict[str, list[tuple[str, str]]] = {
+    "tickets": [("limits", "📦 محدودیت‌ها")],
+    "pay": [("amount", "💲 مبلغ و مهلت"), ("wallet", "👛 ولت")],
+    "join": [("main", "📣 عضویت اجباری")],
+    "sys": [("access", "🔐 دسترسی و اعلان‌ها"), ("clean", "🧹 پاکسازی خودکار"), ("anti", "🚦 ضداسپم")],
+}
+
 # category -> (title, description, [(perm, label, callback)])
 CATEGORIES: dict[str, tuple] = {
     "tickets": ("📨 دایرکت‌ها", "درخواست‌های فیچر، گزارش‌های باگ و پیام‌های شخصی، هر کدام به تفکیک دسته‌بندی "
@@ -42,14 +67,17 @@ CATEGORIES: dict[str, tuple] = {
     "join": ("📣 عضویت اجباری", "کاربران تا عضو کانال‌های زیر نشوند نمی‌توانند از ربات استفاده کنند "
              "(ادمین‌ها معاف‌اند). ربات باید ادمین کانال باشد.",
              [("settings", "📋 کانال‌ها", "adm:fj")]),
-    "look": ("🎨 ظاهر ربات", "منو، متن و رنگ و ایموجی پریمیوم دکمه‌ها، متن و توضیحات هر بخش و پروفایل ربات.",
-             [("settings", "🧩 دکمه‌های منوی اصلی", "adm:menu:0"), ("settings", "🔘 متن، رنگ و ایموجی دکمه‌ها", "adm:ub"),
-              ("settings", "✍️ متن پیام‌ها و توضیحات بخش‌ها", "adm:tx"), ("settings", "🤖 پروفایل ربات", "adm:bp"),
-              ("settings", "✨ ابزار ایموجی پریمیوم", "adm:emo")]),
+    "look": ("🎨 ظاهر ربات", "هر چیزی که کاربر می‌بیند؛ ایموجی پریمیوم در همه‌ی متن‌ها و دکمه‌ها پشتیبانی می‌شود.\n\n"
+             "🧩 <b>منو</b> — دکمه‌های منوی اصلی و زیرمنوها و متن بالای آن‌ها\n"
+             "✍️ <b>متن‌ها</b> — پیام‌های ربات؛ تیتر و توضیحات جدا ویرایش می‌شود\n"
+             "🔘 <b>دکمه‌ها</b> — متن و رنگ دکمه‌های زیر پیام‌ها\n"
+             "🤖 <b>پروفایل</b> — نام و توضیحات ربات در تلگرام",
+             [("settings", "🧩 منوی اصلی و زیرمنوها", "adm:menu:0"), ("settings", "✍️ متن‌ها", "adm:tx"),
+              ("settings", "🔘 دکمه‌ها", "adm:ub"), ("settings", "🤖 پروفایل ربات", "adm:bp")]),
     "people": ("👥 کاربران و ادمین‌ها", "فهرست کاربران، ادمین‌ها و ارسال پیام همگانی.",
                [("users", "👥 کاربران", "adm:usr"), ("admins", "👮 ادمین‌ها", "adm:ad"),
                 ("broadcast", "📢 پیام همگانی", "adm:bc")]),
-    "sys": ("⚙️ سیستم", "حالت تعمیر، منطقه‌ی زمانی، پاکسازی خودکار، بکاپ و لاگ.\n"
+    "sys": ("⚙️ سیستم", "حالت تعمیر، پاکسازی خودکار، ضداسپم، منطقه‌ی زمانی، بکاپ و لاگ.\n"
             "پیام‌های مهم (گفتگوها، پاسخ‌ها، رسیدها، هشدارها) هیچ‌وقت پاک نمی‌شوند.",
             [("settings", "🕒 منطقه‌ی زمانی", "adm:st:tz"), ("backup", "💾 بکاپ", "adm:bk"),
              ("backup", "📜 لاگ فعالیت", "adm:log")]),
@@ -86,20 +114,39 @@ async def summary(ctx: AppContext, cat: str) -> list[str]:
     return []
 
 
+def has_settings(cat: str) -> bool:
+    return any(spec[0] == cat for spec in SETTINGS.values())
+
+
 async def cat_screen(event, ctx: AppContext, role: str | None, cat: str) -> None:
     title, desc, links = CATEGORIES[cat]
     waiting = await counters.open_by_kind(ctx) if cat == "tickets" else {}
     rows = [[ab(label + badge(waiting.get(cb.split(":")[2], 0) if cb.startswith("tka:k:") else 0), cb)]
             for perm, label, cb in links if can(role, perm)]
-    if can(role, "settings"):
-        for key, (c, kind, label, _opt) in SETTINGS.items():
-            if c != cat:
-                continue
-            cb = f"adm:st:n:{key}" if kind == "num" else f"adm:st:t:{key}"
-            rows.append([ab(f"{label}: {value_label(ctx, key)}", cb)])
+    if can(role, "settings") and has_settings(cat):
+        rows.append([ab("⚙️ تنظیمات", f"adm:ss:{cat}")])
     rows.append([ab("🔙 بازگشت", "adm:home")])
     lines = [f"<b>{title}</b>", desc, "", *await summary(ctx, cat)]
     await show(event, "\n".join(lines).strip(), kb(*rows))
+
+
+async def settings_screen(event, ctx: AppContext, cat: str) -> None:
+    """A category's settings: the text explains each one, the buttons only carry a short name and the value."""
+    title = CATEGORIES[cat][0]
+    lines = [f"⚙️ <b>تنظیمات {title}</b>", "برای تغییر، روی هر مورد بزنید."]
+    rows = []
+    for sub, sub_title in SUBGROUPS.get(cat, []):
+        keys = [k for k, spec in SETTINGS.items() if spec[0] == cat and SETTING_META[k][0] == sub]
+        if not keys:
+            continue
+        lines += ["", f"<b>{sub_title}</b>"]
+        for k in keys:
+            _, short, help_ = SETTING_META[k]
+            lines.append(f"• {short.split(' ', 1)[1]}: {value_label(ctx, k)} — {help_}")
+            cb = f"adm:st:n:{k}" if SETTINGS[k][1] == "num" else f"adm:st:t:{k}"
+            rows.append([ab(f"{short}: {value_label(ctx, k)}", cb)])
+    rows.append([ab("🔙 بازگشت", f"adm:c:{cat}")])
+    await show(event, "\n".join(lines), kb(*rows))
 
 
 @router.callback_query(F.data.startswith("adm:c:"))

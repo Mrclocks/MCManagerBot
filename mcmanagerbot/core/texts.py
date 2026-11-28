@@ -50,6 +50,7 @@ _DEFS: list[TextDef] = [
     TextDef("maintenance", "general", "پیام حالت تعمیر",
             "🛠 ربات در حال بروزرسانی است. لطفاً کمی بعد دوباره تلاش کنید."),
     TextDef("banned", "general", "پیام کاربر مسدود", "⛔️ دسترسی شما به این ربات محدود شده است."),
+    TextDef("menu_gone", "general", "هشدار «این گزینه دیگر موجود نیست»", "این گزینه دیگر موجود نیست."),
     TextDef("unknown", "general", "پیام نامفهوم", "متوجه نشدم. لطفاً از دکمه‌های منو استفاده کنید 👇"),
     TextDef("my_tickets_title", "general", "عنوان «پیام‌های من» (/mytickets)",
             "📨 <b>پیام‌ها و درخواست‌های شما</b> (۱۰ مورد آخر):"),
@@ -84,6 +85,26 @@ class Texts:
 
     def get(self, key: str, **vars_: object) -> str:
         return fill(self.raw(key), **vars_)
+
+    def _split(self, key: str) -> tuple[str, str, str]:
+        """(title line, newlines between, description): the heading and the description are edited separately."""
+        head, nl, rest = self.raw(key).partition("\n")
+        body = rest.lstrip("\n")
+        return head, (nl + rest[:len(rest) - len(body)]) if nl else "", body
+
+    def parts(self, key: str) -> tuple[str, str]:
+        head, _, body = self._split(key)
+        return head, body
+
+    async def set_part(self, key: str, part: str, html_value: str) -> None:
+        """Replace only the title line (`head`) or only the description (`body`)."""
+        head, sep, body = self._split(key)
+        html_value = html_value.strip()
+        sep = sep or "\n\n"
+        if part == "head":
+            await self.set(key, html_value + (sep + body if body else ""))
+        else:
+            await self.set(key, head + sep + html_value)
 
     async def set(self, key: str, html_value: str) -> None:
         await self.db.execute("INSERT INTO texts(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",

@@ -39,14 +39,9 @@ def first_custom_emoji(message: Message) -> tuple[str, str] | None:
     return None
 
 
-def all_custom_emoji(message: Message) -> list[tuple[str, str]]:
-    text = message.text or message.caption or ""
-    raw = text.encode("utf-16-le")
-    out = []
-    for ent in (message.entities or message.caption_entities or []):
-        if ent.type == "custom_emoji" and ent.custom_emoji_id:
-            out.append((ent.custom_emoji_id, raw[ent.offset * 2:(ent.offset + ent.length) * 2].decode("utf-16-le")))
-    return out
+def var_lines(variables: dict[str, str]) -> str:
+    """Placeholders as tap-to-copy <code> lines, one per variable (shown above the "send the new text" prompts)."""
+    return "\n".join(f"<code>{{{k}}}</code> ← {esc(v)}" for k, v in variables.items())
 
 
 def markup_has_icons(markup: InlineKeyboardMarkup | None) -> bool:

@@ -37,7 +37,7 @@ async def test_donate_end_to_end(h):
     assert styles == ["success", "danger"]                        # approve green, reject red
     await h.press("prq:ok:1", uid=OWNER)
     assert (await req(h))["status"] == "paid"
-    thanks = [d for d in sent_to(h, USER) if "سپاسگزاریم" in d.get("text", "")]
+    thanks = [d for d in sent_to(h, USER) if "ممنون از حمایت" in d.get("text", "")]
     assert thanks and thanks[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "menu:home"
     await h.press("prq:ok:1", uid=OWNER)                          # a second press never pays twice
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM audit_log WHERE action='payreq_approve'") == 1

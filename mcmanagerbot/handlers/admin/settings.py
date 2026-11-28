@@ -1,4 +1,4 @@
-"""General settings, bot profile, premium-emoji id tool."""
+"""General settings (a settings screen per category) and the bot profile."""
 from __future__ import annotations
 
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -9,9 +9,9 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
-from ...core.htmlutil import all_custom_emoji, esc
+from ...core.htmlutil import esc
 from ...core.utils import ascii_digits
-from .categories import SETTINGS, cat_screen
+from .categories import SETTING_META, SETTINGS, CATEGORIES, cat_screen, settings_screen
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
@@ -20,7 +20,14 @@ router = guard(Router(name="admin-settings"), "settings")
 
 
 def back_cat(key: str) -> str:
-    return f"adm:c:{SETTINGS[key][0]}"
+    return f"adm:ss:{SETTINGS[key][0]}"
+
+
+@router.callback_query(F.data.regexp(r"^adm:ss:\w+$"))
+async def cb_ss(cb: CallbackQuery, ctx: AppContext) -> None:
+    cat = cb.data.split(":")[2]
+    if cat in CATEGORIES:
+        await settings_screen(cb, ctx, cat)
 
 
 @router.callback_query(F.data == "adm:st")
@@ -41,7 +48,7 @@ async def cb_toggle(cb: CallbackQuery, ctx: AppContext, role: str | None) -> Non
     else:
         return
     await ctx.audit(cb.from_user.id, "setting", f"{key}={ctx.settings.get(key)}")
-    await cat_screen(cb, ctx, role, spec[0])
+    await settings_screen(cb, ctx, spec[0])
 
 
 @router.callback_query(F.data.startswith("adm:st:n:"))
@@ -50,7 +57,7 @@ async def cb_num(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     if key not in SETTINGS:
         return
     _, _, label, (lo, hi) = SETTINGS[key]
-    await ask(cb, state, "st_num", f"{label}\nمقدار فعلی: <b>{ctx.settings.get(key)}</b>\n\n"
+    await ask(cb, state, "st_num", f"{label}\n<i>{SETTING_META[key][2]}</i>\n\nمقدار فعلی: <b>{ctx.settings.get(key)}</b>\n"
               f"عدد جدید را بفرستید ({lo} تا {hi}).", back_cat(key), key=key)
 
 
@@ -64,7 +71,7 @@ async def in_num(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> N
         await ctx.audit(msg.from_user.id, "setting", f"{d['key']}={t}")
     else:
         await flash(msg, f"⚠️ یک عدد بین {lo} تا {hi} بفرستید.")
-    await cat_screen(msg, ctx, role, SETTINGS[d["key"]][0])
+    await settings_screen(msg, ctx, SETTINGS[d["key"]][0])
 
 
 @router.callback_query(F.data == "adm:st:tz")
@@ -130,18 +137,3 @@ async def in_bp(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> No
         except TelegramBadRequest as e:
             await flash(msg, f"⚠️ تلگرام نپذیرفت: {esc(e.message)}")
     await profile_screen(msg, ctx)
-
-
-# ---------------- premium emoji tool ----------------
-@router.callback_query(F.data == "adm:emo")
-async def cb_emo(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
-    await ask(cb, state, "emo_tool", "✨ هر پیامی که ایموجی پریمیوم دارد بفرستید تا شناسه‌ی آن‌ها را بدهم.",
-              "adm:c:look")
-
-
-@on_input("emo_tool")
-async def in_emo(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    found = all_custom_emoji(msg)
-    result = ("\n".join(f"{ch} → <code>{eid}</code>" for eid, ch in found) if found
-              else "ایموجی پریمیوم پیدا نشد.")
-    await ask(msg, state, "emo_tool", f"{result}\n\nپیام دیگری بفرستید یا انصراف بزنید.", "adm:c:look")

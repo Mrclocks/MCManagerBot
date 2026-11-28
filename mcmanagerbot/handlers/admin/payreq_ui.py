@@ -141,10 +141,14 @@ async def cb_ok(cb: CallbackQuery, ctx: AppContext) -> None:
         return await detail(cb, ctx, rid, origin)
     r = await payreq.get(ctx, rid)
     await ctx.audit(cb.from_user.id, "payreq_approve", f"#{rid} {r['kind']} {r['amount']}")
-    text = payreq.t(ctx, r["kind"], "approved", req_id=rid)
+    text = payreq.t(ctx, r["kind"], "approved", req_id=rid, amount=fmt_usd(r["amount"]))
     markup = kb([ctx.buttons.make("home", "menu:home")])
-    await send(cb.bot, r["user_id"], text, markup, kind="keep")
-    await payreq.refresh_cards(cb.bot, ctx, rid, f"✅ تایید شد — {by(cb)}", final=True)
+    await send(cb.bot, r["user_id"], text, markup, kind="keep")        # thank-you message to the user
+    # the approved amount is now part of the bot's report (📊 آمار)
+    total = await ctx.db.scalar("SELECT COALESCE(SUM(amount),0) FROM pay_requests WHERE status='paid' AND kind=?",
+                                (r["kind"],), 0)
+    status = f"✅ تایید شد — {by(cb)}\n📊 به گزارش اضافه شد؛ مجموع {payreq.KIND_FA[r['kind']]} تاییدشده: {fmt_usd(total)}"
+    await payreq.refresh_cards(cb.bot, ctx, rid, status, final=True)
     await detail(cb, ctx, rid, origin)
 
 
