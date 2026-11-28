@@ -103,6 +103,23 @@ class Cleaner:
         if stale:
             await self._strip(bot, chat_id, stale)
 
+    async def wipe(self, bot: Bot, chat_id: int, current_id: int) -> None:
+        """Back at the main menu: remove EVERYTHING the bot tracked in this chat before `current_id` (old screens, notices,
+        conversation cards, replies, the user's own conversation messages...). The history stays in the database.
+        Only messages still waiting for a button press (`action`, e.g. an unpaid invoice) and drafts (`hold`) survive."""
+        if not self.enabled:
+            return
+        now = int(time.time())
+        rows = await self.db.fetchall(
+            "SELECT message_id, created_at FROM tracked WHERE chat_id=? AND message_id<>? AND kind IN "
+            "('screen','notice','card','keep')", (chat_id, current_id))
+        fresh = [r["message_id"] for r in rows if not self._too_old(chat_id, r["created_at"], now)]
+        stale = [r["message_id"] for r in rows if self._too_old(chat_id, r["created_at"], now)]
+        if fresh:
+            await self._delete(bot, chat_id, fresh)
+        if stale:
+            await self._strip(bot, chat_id, stale)
+
     async def hold(self, chat_id: int, message_id: int, ttl: int = 6 * 3600) -> None:
         """Protect a user/admin message from input clean-up; it is deleted after `ttl` seconds."""
         await self.track(chat_id, message_id, "hold", ttl)

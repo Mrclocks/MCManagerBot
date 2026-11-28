@@ -22,7 +22,9 @@ fallback = Router(name="fallback")
 async def send_home(event: Message | CallbackQuery, ctx: AppContext, role: str | None) -> None:
     user = event.from_user
     text = ctx.texts.get("start", name=user.full_name)
-    await show(event, text, await menu.user_menu(ctx, None, role))
+    sent = await show(event, text, await menu.user_menu(ctx, None, role))
+    if sent is not None:                 # the main menu is a clean slate: everything before it is removed
+        await ctx.cleaner.wipe(event.bot, sent.chat.id, sent.message_id)
 
 
 @router.message(Command("start"))

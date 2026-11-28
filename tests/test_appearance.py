@@ -152,3 +152,22 @@ async def test_my_messages_is_in_the_user_menu_and_categorised(h):
     assert "tk:ml:pm:template:0" in callbacks(h)
     await h.press("tk:ml:pm:template:0")
     assert "tk:v:1" in callbacks(h)
+
+
+async def test_main_menu_wipes_everything_before_it_in_both_chats(h):
+    await h.press("tk:new:feature")
+    await h.press("tk:cat:feature:bot")
+    await h.say("چطوری")
+    await h.say("خوبی")
+    kept = await h.ctx.db.fetchall("SELECT chat_id, message_id FROM tracked WHERE kind='keep' AND chat_id=?", (USER,))
+    assert kept                                                                # the typed messages were kept so far
+    await h.press("menu:home")
+    left = await h.ctx.db.fetchall("SELECT kind FROM tracked WHERE chat_id=?", (USER,))
+    assert [r["kind"] for r in left] == ["screen"]                              # only the new main menu remains
+    deleted = [i for n, d in h.session.calls if n == "DeleteMessages" and d.get("chat_id") == USER
+               for i in d["message_ids"]]
+    assert all(k["message_id"] in deleted for k in kept)
+    # admin: the conversation card goes when the admin returns to the main menu
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM tracked WHERE chat_id=? AND kind='card'", (OWNER,), 0)
+    await h.say("/start", uid=OWNER)
+    assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM tracked WHERE chat_id=? AND kind='card'", (OWNER,), 0)
