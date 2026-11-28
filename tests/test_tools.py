@@ -11,7 +11,7 @@ async def test_backup_and_restore(h, tmp_path):
     await h.ctx.db.close()          # the service is stopped during a real restore
     tools.restore(out, db)
     n = sqlite3.connect(db).execute("SELECT COUNT(*) FROM menu_items").fetchone()[0]
-    assert n == 4                    # feature request, bug report, personal message, donate
+    assert n == 5                    # feature request, bug report, personal message, donate, my messages
     bad = tmp_path / "bad.db"
     bad.write_bytes(b"not a db")
     import pytest

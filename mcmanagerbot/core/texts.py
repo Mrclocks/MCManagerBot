@@ -52,10 +52,16 @@ _DEFS: list[TextDef] = [
     TextDef("banned", "general", "پیام کاربر مسدود", "⛔️ دسترسی شما به این ربات محدود شده است."),
     TextDef("menu_gone", "general", "هشدار «این گزینه دیگر موجود نیست»", "این گزینه دیگر موجود نیست."),
     TextDef("unknown", "general", "پیام نامفهوم", "متوجه نشدم. لطفاً از دکمه‌های منو استفاده کنید 👇"),
-    TextDef("my_tickets_title", "general", "عنوان «پیام‌های من» (/mytickets)",
-            "📨 <b>پیام‌ها و درخواست‌های شما</b> (۱۰ مورد آخر):"),
+    TextDef("my_tickets_title", "general", "صفحه‌ی «پیام‌های من» (انتخاب بخش)",
+            "📨 <b>پیام‌های من</b>\nهمه‌ی گفتگوهای شما اینجاست؛ بخش را انتخاب کنید:"),
     TextDef("my_tickets_empty", "general", "«پیام‌های من» خالی",
             "هنوز پیامی نفرستاده‌اید. از منوی اصلی یکی از بخش‌ها را انتخاب کنید."),
+    TextDef("mine_kind", "general", "«پیام‌های من» — انتخاب دسته‌بندی",
+            "<b>{kind}</b>\nدسته‌بندی را انتخاب کنید:", {"kind": "نام بخش"}),
+    TextDef("mine_list", "general", "«پیام‌های من» — فهرست گفتگوها",
+            "<b>{kind} — {category}</b>\n{count} گفتگو:", {"kind": "نام بخش", "category": "دسته‌بندی", "count": "تعداد"}),
+    TextDef("mine_list_empty", "general", "«پیام‌های من» — دسته‌ی خالی",
+            "هنوز گفتگویی در این دسته ندارید."),
 ]
 
 TEXT_DEFS: dict[str, TextDef] = {d.key: d for d in _DEFS}

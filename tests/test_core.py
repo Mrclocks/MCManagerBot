@@ -9,8 +9,9 @@ async def test_start_shows_exactly_the_four_main_sections(h):
     assert "خوش آمدید" in text and "MrClock" in text
     main = flat(rows)
     assert [(b[0], b[1]) for b in main] == [("💡 درخواست فیچر", "tk:new:feature"), ("🐞 گزارش باگ", "tk:new:bug"),
-                                            ("✉️ پیام شخصی", "tk:new:pm"), ("💝 دونیت", "pay:open:donate")]
-    assert [len(r) for r in rows][:2] == [2, 2]                # feature + bug, personal message + donate
+                                            ("✉️ پیام شخصی", "tk:new:pm"), ("💝 دونیت", "pay:open:donate"),
+                                            ("📨 پیام‌های من", "tk:mine")]
+    assert [len(r) for r in rows][:3] == [2, 2, 1]             # feature + bug, personal message + donate, my messages
     assert not any(b[1] == "adm:home" for b in flat(rows))     # normal users see no admin button
 
 

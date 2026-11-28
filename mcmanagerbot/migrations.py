@@ -161,4 +161,26 @@ MIGRATIONS: list[str] = [
         ('USDT (BEP20)', '0x3c900ac7f94398aBA69B5B7f32D69F423A93E1CC', '', 10),
         ('TRON (TRC20)', 'TERWpbu5oN6td694YcQZCEJvxoz5Ecm6n3', '', 20);
     """,
+    # ---- 2: "my messages" menu button (menu kind 'mine'); full text of ticket messages for the merged admin card --
+    """
+    CREATE TABLE menu_items_new (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        parent_id   INTEGER REFERENCES menu_items(id) ON DELETE CASCADE,
+        kind        TEXT NOT NULL CHECK (kind IN ('text','url','submenu','feature','bug','pm','donate','mine')),
+        title       TEXT NOT NULL,
+        payload     TEXT NOT NULL DEFAULT '',
+        sort        INTEGER NOT NULL DEFAULT 0,
+        join_prev   INTEGER NOT NULL DEFAULT 0,
+        style       TEXT,
+        emoji_id    TEXT,
+        enabled     INTEGER NOT NULL DEFAULT 1,
+        system      INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO menu_items_new SELECT id, parent_id, kind, title, payload, sort, join_prev, style, emoji_id, enabled, system
+        FROM menu_items;
+    DROP TABLE menu_items;
+    ALTER TABLE menu_items_new RENAME TO menu_items;
+    CREATE INDEX idx_menu_parent ON menu_items(parent_id, sort);
+    ALTER TABLE ticket_msgs ADD COLUMN body TEXT NOT NULL DEFAULT '';
+    """,
 ]

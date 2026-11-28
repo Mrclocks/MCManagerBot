@@ -10,7 +10,8 @@ from .core.utils import ascii_digits
 from .services.counters import pending_total
 
 MAX_PER_ROW = 4
-SYSTEM_CALLBACKS = {"feature": "tk:new:feature", "bug": "tk:new:bug", "pm": "tk:new:pm", "donate": "pay:open:donate"}
+SYSTEM_CALLBACKS = {"feature": "tk:new:feature", "bug": "tk:new:bug", "pm": "tk:new:pm", "donate": "pay:open:donate",
+                    "mine": "tk:mine"}
 
 
 # The main buttons of the bot: they can be switched on/off and restyled but never deleted.
@@ -20,6 +21,7 @@ DEFAULT_ITEMS = [
     ("bug", "🐞 گزارش باگ", 20, 1, "primary", 1),
     ("pm", "✉️ پیام شخصی", 30, 0, "primary", 1),
     ("donate", "💝 دونیت", 40, 1, "success", 1),
+    ("mine", "📨 پیام‌های من", 50, 0, None, 1),
 ]
 
 

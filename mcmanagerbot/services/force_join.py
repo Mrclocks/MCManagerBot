@@ -62,16 +62,23 @@ def forget(user_id: int | None = None) -> None:
         _members.pop(key, None)
 
 
+_alert_msgs: dict[int, int] = {}     # owner id -> message id of the last membership-check warning
+
+
 async def _alert_owners(bot: Bot, ctx: AppContext, chat: str, error: str) -> None:
     now = time.monotonic()
     if now - _alerts.get(chat, -ALERT_GAP) < ALERT_GAP:
         return
     _alerts[chat] = now
     for owner in await ctx.admin_ids("settings"):
-        await send(bot, owner, f"⚠️ <b>عضویت اجباری:</b> ربات نمی‌تواند عضویت کانال <code>{esc(chat)}</code> را بررسی کند "
+        if owner in _alert_msgs:                       # one warning per owner: the previous one is replaced
+            await ctx.cleaner.delete_now(bot, owner, [_alert_msgs.pop(owner)])
+        sent = await send(bot, owner, f"⚠️ <b>عضویت اجباری:</b> ربات نمی‌تواند عضویت کانال <code>{esc(chat)}</code> را بررسی کند "
                                f"(<code>{esc(error[:150])}</code>).\nتا رفع مشکل، کاربران بدون بررسی وارد می‌شوند. "
                                "ربات را ادمین کانال کنید.", kb([ab("📣 تنظیمات عضویت اجباری", "adm:fj")]),
                    kind="notice", ttl=6 * 3600)
+        if sent is not None:
+            _alert_msgs[owner] = sent.message_id
 
 
 async def is_member(bot: Bot, ctx: AppContext, user_id: int, chat: str) -> bool:

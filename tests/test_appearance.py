@@ -91,3 +91,64 @@ async def test_custom_donation_amount_thanks_and_report(h):
     txt = await stats_text(h.ctx)
     assert "💝 <b>دونیت</b>" in txt and "کل: 37.5$ (1 مورد)" in txt and "تعداد حامیان: 1" in txt
     assert any("به گزارش اضافه شد" in d.get("text", "") for d in sent_to(h, OWNER))
+
+
+# ---------------------------------------------------------------- merged admin card / clean chats / my messages
+async def _cards(h):
+    return [(n, d) for n, d in h.session.calls
+            if n in ("SendMessage", "EditMessageText") and d.get("chat_id") == OWNER and "درخواست فیچر #1" in d.get("text", "")]
+
+
+async def test_several_messages_of_one_conversation_share_one_admin_card(h):
+    await h.press("tk:new:feature")
+    await h.press("tk:cat:feature:bot")
+    for text in ("اولی", "دومی", "سومی"):
+        await h.say(text)
+    cards = await _cards(h)
+    assert [n for n, _ in cards] == ["SendMessage", "EditMessageText", "EditMessageText"]       # one card, edited twice
+    last = cards[-1][1]["text"]
+    assert "اولی" in last and "دومی" in last and "سومی" in last and "پیام 3 کاربر" in last
+    assert cards[-1][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "tka:r:1"
+
+
+async def test_answering_removes_the_card_and_the_next_message_starts_a_fresh_one(h):
+    await h.press("tk:new:feature")
+    await h.press("tk:cat:feature:bot")
+    await h.say("پیام قبلی")
+    await h.press("tka:r:1", uid=OWNER)
+    await h.say("پاسخ", uid=OWNER)
+    deleted = [d for n, d in h.session.calls if n == "DeleteMessages" and d.get("chat_id") == OWNER]
+    assert deleted                                                                 # the card left the admin's chat
+    assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM ticket_notifs", default=0)
+    await h.say("پیام جدید")
+    n, d = (await _cards(h))[-1]
+    assert n == "SendMessage" and "پیام جدید" in d["text"] and "پیام قبلی" not in d["text"]
+
+
+async def test_media_goes_above_a_moved_card(h):
+    from datetime import datetime
+    from aiogram.types import Chat, Message, PhotoSize, Update
+    await h.press("tk:new:bug")
+    await h.press("tk:cat:bug:bot")
+    await h.say("توضیح")
+    msg = Message(message_id=60, date=datetime.now(), chat=Chat(id=USER, type="private"), from_user=h.user(),
+                  photo=[PhotoSize(file_id="p", file_unique_id="u", width=1, height=1)], caption="عکس باگ")
+    await h.dp.feed_update(h.bot, Update(update_id=900, message=msg))
+    assert [d for n, d in h.session.calls if n == "CopyMessage" and d.get("chat_id") == OWNER]
+    card = [d for n, d in h.session.calls if n == "SendMessage" and d.get("chat_id") == OWNER and "گزارش باگ #1" in d.get("text", "")]
+    assert len(card) == 2 and "توضیح" in card[-1]["text"] and "عکس باگ" in card[-1]["text"]
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM ticket_notifs", default=0) == 1
+
+
+async def test_my_messages_is_in_the_user_menu_and_categorised(h):
+    await h.say("/start")
+    assert "tk:mine" in callbacks(h)
+    await h.press("tk:new:pm")
+    await h.press("tk:cat:pm:template")
+    await h.say("سلام")
+    await h.press("tk:mine")
+    assert "tk:mk:pm" in callbacks(h)
+    await h.press("tk:mk:pm")
+    assert "tk:ml:pm:template:0" in callbacks(h)
+    await h.press("tk:ml:pm:template:0")
+    assert "tk:v:1" in callbacks(h)

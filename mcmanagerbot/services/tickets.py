@@ -9,7 +9,10 @@ and the admins always see what it is about.
 * An admin's answer (any type) is copied to the user with the buttons  ✍️ پاسخ / 🔒 بستن گفتگو.
 * Everything is stored (ticket_msgs), so the whole history can be shown again from the admin panel.
 * Both sides' messages are "keep" messages: the clean-up never deletes a conversation.
-* Only the newest admin card of a ticket keeps its buttons; older ones are stripped (no pile of live buttons).
+* ONE card per conversation in each admin's chat: the user's messages since the last answer are merged into it and
+  the card is edited in place (media is copied above it and the card moves below). When the conversation is
+  answered, closed or rejected, its cards are removed from the admins' chats (the history stays in the database
+  and in the "details" screen) - no pile of cards, no live stale buttons.
 """
 from __future__ import annotations
 
@@ -59,12 +62,22 @@ def content_type(msg: Message) -> str | None:
     return None
 
 
+LABELS = {"photo": "🖼 عکس", "video": "🎬 ویدیو", "document": "📎 فایل", "animation": "🎞 گیف", "audio": "🎵 صوت",
+          "voice": "🎤 ویس", "sticker": "🙂 استیکر", "video_note": "⏺ ویدیو مسیج"}
+CARD_LIMIT = 3800
+
+
 def preview_of(msg: Message) -> str:
-    ctype = content_type(msg)
-    label = {"photo": "🖼 عکس", "video": "🎬 ویدیو", "document": "📎 فایل", "animation": "🎞 گیف", "audio": "🎵 صوت",
-             "voice": "🎤 ویس", "sticker": "🙂 استیکر", "video_note": "⏺ ویدیو مسیج"}.get(ctype or "", "")
+    label = LABELS.get(content_type(msg) or "", "")
     body = (msg.text or msg.caption or "").strip().replace("\n", " ")
     return ((label + " " if label else "") + body)[:200] or "—"
+
+
+def body_of(msg: Message) -> str:
+    """The message as one HTML line/paragraph of the merged admin card (label + formatted text)."""
+    label = LABELS.get(content_type(msg) or "", "")
+    text = msg.html_text if (msg.text or msg.caption) else ""
+    return ((label + " " if label and text else label) + text)[:3000] or "—"
 
 
 # ---- persistence ----------------------------------------------------------------------
@@ -89,12 +102,12 @@ async def create(ctx: AppContext, user_id: int, kind: str, category: str, subjec
 
 
 async def add_msg(ctx: AppContext, tid: int, sender: str, chat_id: int, message_id: int, preview: str,
-                  admin_id: int | None = None) -> None:
+                  admin_id: int | None = None, body: str = "") -> None:
     now = int(time.time())
     status = "open" if sender == "user" else "answered"
     await ctx.db.batch([
-        ("INSERT INTO ticket_msgs(ticket_id, sender, admin_id, chat_id, message_id, preview, created_at) "
-         "VALUES(?,?,?,?,?,?,?)", (tid, sender, admin_id, chat_id, message_id, preview, now)),
+        ("INSERT INTO ticket_msgs(ticket_id, sender, admin_id, chat_id, message_id, preview, body, created_at) "
+         "VALUES(?,?,?,?,?,?,?,?)", (tid, sender, admin_id, chat_id, message_id, preview, body, now)),
         ("UPDATE tickets SET status=?, updated_at=? WHERE id=? AND status<>'closed'", (status, now, tid)),
     ])
 
@@ -180,36 +193,99 @@ async def copy_with_header(bot: Bot, chat_id: int, msg: Message, header: str,
         return [], None, False
 
 
-async def strip_cards(bot: Bot, ctx: AppContext, tid: int) -> None:
-    """Remove the buttons of every admin card of a ticket (a newer card or the ticket's end replaces them)."""
+async def retire_cards(bot: Bot, ctx: AppContext, tid: int) -> None:
+    """The conversation was answered / closed: take its cards (and the media copied above them) out of every admin's
+    chat. Buttons go first so that a message too old to delete can never leave a live stale button behind."""
     for n in await ctx.db.fetchall("SELECT * FROM ticket_notifs WHERE ticket_id=?", (tid,)):
         try:
             await bot.edit_message_reply_markup(chat_id=n["admin_id"], message_id=n["message_id"], reply_markup=None)
         except TelegramAPIError:
             pass
     await ctx.db.execute("DELETE FROM ticket_notifs WHERE ticket_id=?", (tid,))
+    rows = await ctx.db.fetchall("SELECT chat_id, message_id FROM tracked WHERE kind='card' AND ticket_id=?", (tid,))
+    by_chat: dict[int, list[int]] = {}
+    for r in rows:
+        by_chat.setdefault(r["chat_id"], []).append(r["message_id"])
+    for chat_id, ids in by_chat.items():
+        await ctx.cleaner.delete_now(bot, chat_id, ids)
+
+
+async def card_text(ctx: AppContext, row) -> str:
+    """Header + every user message since the last answer, merged into one message (the newest ones if too long)."""
+    last_admin = await ctx.db.scalar("SELECT MAX(id) FROM ticket_msgs WHERE ticket_id=? AND sender='admin'",
+                                     (row["id"],), 0)
+    msgs = await ctx.db.fetchall("SELECT body, preview FROM ticket_msgs WHERE ticket_id=? AND sender='user' AND id>? "
+                                 "ORDER BY id", (row["id"], last_admin))
+    header = await admin_header(ctx, row)
+    lines = [(m["body"] or esc(m["preview"])) for m in msgs]
+    skipped = 0
+    while lines and len(header) + sum(len(x) + 2 for x in lines) > CARD_LIMIT:
+        lines.pop(0)
+        skipped += 1
+    out = header
+    if skipped:
+        out += f"\n\n<i>… {skipped} پیام قبلی (در جزئیات)</i>"
+    if lines:
+        out += "\n\n" + "\n\n".join(f"▫️ {x}" if len(lines) > 1 else x for x in lines)
+    return out
+
+
+async def _send_or_edit(bot: Bot, chat_id: int, text: str, markup: InlineKeyboardMarkup,
+                        edit_id: int | None) -> int | None:
+    """Edit the card in place, or send a new one; one plain retry if premium emoji / colours are rejected."""
+    for plain_mode in (False, True):
+        t = strip_premium(text) if plain_mode else text
+        m = strip_icons(markup) if plain_mode else markup
+        try:
+            if edit_id:
+                await bot.edit_message_text(t, chat_id=chat_id, message_id=edit_id, reply_markup=m)
+                return edit_id
+            return (await bot.send_message(chat_id, t, reply_markup=m)).message_id
+        except TelegramBadRequest as e:
+            if "not modified" in str(e):
+                return edit_id
+            if plain_mode or edit_id:
+                return None                      # (edit failed: the caller sends a fresh card)
+        except TelegramAPIError as e:
+            log.warning("ticket card to %s failed: %s", chat_id, e)
+            return None
+    return None
 
 
 async def deliver_to_admins(bot: Bot, ctx: AppContext, tid: int, msg: Message) -> int:
     row = await get(ctx, tid)
-    await strip_cards(bot, ctx, tid)
-    header = await admin_header(ctx, row)
+    text = await card_text(ctx, row)
+    markup = admin_markup(row)
+    media = content_type(msg) != "text" or len(msg.html_text or "") > 3000
     sent = 0
     for admin_id in await ctx.admin_ids("support"):
-        ids, carrier, media = await copy_with_header(bot, admin_id, msg, header, admin_markup(row))
-        if not carrier:
+        old = await ctx.db.fetchone("SELECT message_id FROM ticket_notifs WHERE ticket_id=? AND admin_id=?", (tid, admin_id))
+        if media:                                # the original goes above the card; the card then moves below it
+            try:
+                m = await bot.copy_message(admin_id, msg.chat.id, msg.message_id)
+                await ctx.cleaner.track(admin_id, m.message_id, "card", ticket_id=tid)
+            except TelegramAPIError as e:
+                log.warning("ticket #%s: cannot copy media to %s: %s", tid, admin_id, e)
+                continue
+            if old:
+                await ctx.cleaner.delete_now(bot, admin_id, [old["message_id"]])
+                old = None
+        mid = await _send_or_edit(bot, admin_id, text, markup, old["message_id"] if old else None)
+        if mid is None and old:                  # the old card is gone (deleted by hand): start a new one
+            mid = await _send_or_edit(bot, admin_id, text, markup, None)
+        if mid is None:
             continue
-        for mid in ids:
-            await ctx.cleaner.track(admin_id, mid, "card", ticket_id=tid)
-        await ctx.db.execute("INSERT OR REPLACE INTO ticket_notifs(ticket_id, admin_id, message_id, is_media) "
-                             "VALUES(?,?,?,?)", (tid, admin_id, carrier, int(media)))
+        await ctx.db.batch([("DELETE FROM ticket_notifs WHERE ticket_id=? AND admin_id=?", (tid, admin_id)),
+                            ("INSERT INTO ticket_notifs(ticket_id, admin_id, message_id, is_media) VALUES(?,?,?,0)",
+                             (tid, admin_id, mid))])
+        await ctx.cleaner.track(admin_id, mid, "card", ticket_id=tid)
         sent += 1
     return sent
 
 
 async def user_message(bot: Bot, ctx: AppContext, tid: int, msg: Message) -> int:
     """Store a user's message in a ticket and bring it to the admins. Returns how many admins got it."""
-    await add_msg(ctx, tid, "user", msg.chat.id, msg.message_id, preview_of(msg))
+    await add_msg(ctx, tid, "user", msg.chat.id, msg.message_id, preview_of(msg), body=body_of(msg))
     await ctx.cleaner.keep(msg.chat.id, msg.message_id, tid)          # the user's own copy stays in their chat
     n = await deliver_to_admins(bot, ctx, tid, msg)
     if not n:
@@ -230,8 +306,10 @@ async def admin_reply(bot: Bot, ctx: AppContext, tid: int, msg: Message, header:
         return False
     for mid in ids:
         await ctx.cleaner.keep(row["user_id"], mid, tid)
-    await add_msg(ctx, tid, "admin", msg.chat.id, msg.message_id, preview_of(msg), admin_id=msg.from_user.id)
-    await ctx.cleaner.keep(msg.chat.id, msg.message_id, tid)          # the admin's answer stays on record
+    # the record of the answer is the copy the user got (the admin's typed message is tidied away)
+    await add_msg(ctx, tid, "admin", row["user_id"], ids[0], preview_of(msg), admin_id=msg.from_user.id,
+                  body=body_of(msg))
+    await retire_cards(bot, ctx, tid)                                 # answered: the cards leave the admins' chats
     await ctx.audit(msg.from_user.id, "ticket_reply", f"#{tid}")
     return True
 
@@ -253,7 +331,7 @@ async def close(bot: Bot, ctx: AppContext, tid: int, by: int | None, *, reason: 
     if not n:
         return False
     row = await get(ctx, tid)
-    await strip_cards(bot, ctx, tid)
+    await retire_cards(bot, ctx, tid)
     await ctx.audit(by, "ticket_reject" if reject else "ticket_close", f"#{tid}" + (" (user)" if by_user else ""))
     if by_user:
         for admin_id in await ctx.admin_ids("support"):

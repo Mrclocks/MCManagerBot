@@ -127,7 +127,9 @@ async def test_photo_is_copied_to_the_admin_with_its_header(h):
                   photo=[PhotoSize(file_id="p", file_unique_id="u", width=1, height=1)], caption="اسکرین")
     await h.dp.feed_update(h.bot, Update(update_id=500, message=msg))
     copy = calls(h, "CopyMessage")[-1]
-    assert copy["chat_id"] == OWNER and "گزارش باگ #1" in copy["caption"] and "اسکرین" in copy["caption"]
+    assert copy["chat_id"] == OWNER                                  # the photo itself goes to the admin ...
+    card = [d for d in sent_to(h, OWNER) if "گزارش باگ #1" in d.get("text", "")][-1]
+    assert "🖼 عکس" in card["text"] and "اسکرین" in card["text"]    # ... and the card under it lists it with its caption
 
 
 async def test_admin_counters_show_only_when_something_is_waiting(h):
@@ -186,10 +188,16 @@ async def test_my_tickets_lists_and_opens_own_conversations_only(h):
     await send_in(h, "bug", "bot", "مال من")
     await send_in(h, "pm", "bot", "مال دیگری", uid=3003)
     await h.say("/mytickets")
-    rows = [b for b in buttons(h) if b[1].startswith("tk:v:")]
-    assert [b[1] for b in rows] == ["tk:v:1"] and "گزارش باگ" in rows[0][0] and "بات" in rows[0][0]
+    assert [b[1] for b in buttons(h)] == ["tk:mk:feature", "tk:mk:bug", "tk:mk:pm", "menu:home"]   # level 1: sections
+    assert "(1)" in button(h, "tk:mk:bug")[0]
+    await h.press("tk:mk:bug")
+    assert back_of(h) == "tk:mine" and "tk:ml:bug:bot:0" in callbacks(h)                         # level 2: categories
+    assert "(1)" in button(h, "tk:ml:bug:bot:0")[0]
+    await h.press("tk:ml:bug:bot:0")
+    rows = [b for b in buttons(h) if b[1].startswith("tk:v:")]                                    # level 3: conversations
+    assert [b[1] for b in rows] == ["tk:v:1"] and "#1" in rows[0][0] and back_of(h) == "tk:mk:bug"
     await h.press("tk:v:1")
-    assert "مال من" in h.screen()[0] and back_of(h) == "tk:mine"
+    assert "مال من" in h.screen()[0] and back_of(h) == "tk:ml:bug:bot:0"
     await h.press("tk:v:2")                                       # someone else's: refused
     assert "بسته شده" in h.screen()[0]
     await h.press("tk:close:2")

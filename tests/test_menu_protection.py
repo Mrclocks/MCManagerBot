@@ -2,7 +2,7 @@ from conftest import OWNER
 from helpers import callbacks
 from mcmanagerbot import menu
 
-MAIN = {"feature", "bug", "pm", "donate"}
+MAIN = {"feature", "bug", "pm", "donate", "mine"}
 
 
 async def main_items(h):
