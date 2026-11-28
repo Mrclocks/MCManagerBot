@@ -38,6 +38,16 @@ curl -fsSL https://raw.githubusercontent.com/Mrclocks/MCManagerBot/<BRANCH>/depl
 | `mcmanagerbot branch main` | تغییر شاخه‌ای که سرور دنبال می‌کند و بروزرسانی |
 | `mcmanagerbot config` | ویرایش تنظیمات و ری‌استارت |
 | `mcmanagerbot backup` / `restore FILE` | بکاپ و بازگردانی |
+| `mcmanagerbot uninstall` | حذف ربات (می‌پرسد تنظیمات و دیتابیس هم پاک شود یا بماند) |
+| `mcmanagerbot uninstall --purge --yes` | حذف کامل بدون سؤال: کد، سرویس، تنظیمات، دیتابیس و بکاپ‌ها |
+
+اجرای `mcmanagerbot` بدون هیچ گزینه‌ای یک **منوی شماره‌دار** باز می‌کند (وضعیت، لاگ، ری‌استارت، بروزرسانی، تغییر شاخه،
+تنظیمات، بکاپ، بازگردانی و **حذف نصب**). اگر دستور تک‌خطی نصب را روی سروری که ربات دارد دوباره اجرا کنید، می‌پرسد
+بروزرسانی شود یا حذف. حذف مستقیم با همان اسکریپت:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Mrclocks/MCManagerBot/main/deploy/install.sh | sudo bash -s -- uninstall
+```
 
 بکاپ خودکار روزانه ساعت ۰۴:۰۰ در `/var/lib/mcmanagerbot/backups` (۱۴ نسخه) نگه‌داری می‌شود.
 

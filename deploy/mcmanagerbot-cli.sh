@@ -8,6 +8,7 @@ SVC="${MCMANAGERBOT_SERVICE:-mcmanagerbot}"
 RUN_AS="${MCMANAGERBOT_USER:-mcmanagerbot}"
 BIN="${MCMANAGERBOT_BIN:-/usr/local/bin/mcmanagerbot}"
 UNIT_DIR="${MCMANAGERBOT_UNIT_DIR:-/etc/systemd/system}"
+DATA="${MCMANAGERBOT_DATA:-/var/lib/mcmanagerbot}"
 
 [[ -f "$ETC/install.conf" ]] && source "$ETC/install.conf"
 BRANCH="${BRANCH:-main}"
@@ -86,6 +87,74 @@ rollback() {
   wait_active 20 && echo "↩ Rolled back to $(short)" || echo "✗ Rollback also failed - check: mcmanagerbot logs"
 }
 
+do_uninstall() {
+  need_root
+  local purge=0 yes=0 a
+  for a in "$@"; do
+    case "$a" in --purge) purge=1;; --yes|-y) yes=1;; *) die "unknown option: $a";; esac
+  done
+  if [[ $yes -eq 0 ]]; then
+    read -rp "Remove MCManagerBot and its service? [y/N] " a
+    [[ "$a" =~ ^[yY]$ ]] || { echo "Cancelled."; return 0; }
+    if [[ $purge -eq 0 ]]; then
+      read -rp "Also delete the settings, database and backups ($ETC, $DATA)? [y/N] " a
+      [[ "$a" =~ ^[yY]$ ]] && purge=1
+    fi
+    if [[ $purge -eq 1 && -d "$APP" ]]; then
+      read -rp "Keep a copy of the database in /root before deleting it? [Y/n] " a
+      if [[ ! "$a" =~ ^[nN]$ ]] && [[ -f "$DATA/mcmanagerbot.db" ]]; then
+        cp "$DATA/mcmanagerbot.db" "/root/mcmanagerbot-final-$(date +%Y%m%d-%H%M%S).db" && echo "  (saved in /root)"
+      fi
+    fi
+  fi
+  systemctl disable --now "$SVC" mcmanagerbot-backup.timer >/dev/null 2>&1
+  rm -f "$UNIT_DIR"/mcmanagerbot*.service "$UNIT_DIR"/mcmanagerbot*.timer
+  systemctl daemon-reload >/dev/null 2>&1
+  rm -rf "$APP"
+  if [[ $purge -eq 1 ]]; then
+    rm -rf "$ETC" "$DATA"
+    id -u "$RUN_AS" >/dev/null 2>&1 && userdel "$RUN_AS" >/dev/null 2>&1
+    echo "✓ MCManagerBot was removed completely (code, service, settings, database, backups)."
+  else
+    echo "✓ MCManagerBot was removed. Settings ($ETC) and data ($DATA) were kept;"
+    echo "  installing again will reuse them. To delete them too:  sudo rm -rf $ETC $DATA"
+  fi
+  rm -f "$BIN"
+}
+
+menu() {
+  local choice
+  while true; do
+    cat <<M
+
+  MCManagerBot  —  $(short)   [branch: $BRANCH]
+  ─────────────────────────────────────────
+   1) Status            6) Change branch
+   2) Live log          7) Edit settings
+   3) Restart           8) Backup now
+   4) Stop / Start      9) Restore a backup
+   5) Update           10) Uninstall
+   0) Exit
+M
+    read -rp "  Choose: " choice || return 0
+    case "$choice" in
+      1) "$0" status;;
+      2) "$0" logs;;
+      3) "$0" restart;;
+      4) if systemctl is-active --quiet "$SVC"; then "$0" stop; else "$0" start; fi;;
+      5) "$0" update;;
+      6) read -rp "  Branch name: " b; [[ -n "$b" ]] && "$0" branch "$b";;
+      7) "$0" config;;
+      8) "$0" backup;;
+      9) read -rp "  Backup file path: " f; [[ -n "$f" ]] && "$0" restore "$f";;
+      10) do_uninstall; return 0;;
+      0|q|"") return 0;;
+      *) echo "  Unknown option.";;
+    esac
+  done
+}
+
+if [[ $# -eq 0 && -t 0 && -t 1 ]]; then set -- menu; fi     # in a terminal, no arguments = the menu
 cmd="${1:-help}"; shift || true
 case "$cmd" in
   status)
@@ -109,14 +178,8 @@ case "$cmd" in
     [[ "$1" =~ ^[A-Za-z0-9._/-]+$ ]] || die "invalid branch name"
     printf 'REPO=%s\nBRANCH=%s\n' "$REPO" "$1" >"$ETC/install.conf"
     BRANCH="$1"; echo "Now following branch: $BRANCH"; do_update;;
-  uninstall)
-    need_root
-    read -rp "Remove the bot and its service? (data in /var/lib/mcmanagerbot is kept) [y/N] " a
-    [[ "$a" =~ ^[yY]$ ]] || exit 0
-    systemctl disable --now "$SVC" mcmanagerbot-backup.timer 2>/dev/null
-    rm -f "$UNIT_DIR"/mcmanagerbot*.service "$UNIT_DIR"/mcmanagerbot*.timer "$BIN"
-    systemctl daemon-reload; rm -rf "$APP"
-    echo "Removed. (config: $ETC, data: /var/lib/mcmanagerbot)";;
+  uninstall) do_uninstall "$@";;
+  menu)     menu;;
   *) cat <<H
 MCManagerBot commands:
   mcmanagerbot status          service status, version and branch
@@ -128,7 +191,9 @@ MCManagerBot commands:
   mcmanagerbot config          edit the settings file (.env) and restart
   mcmanagerbot backup          backup the database now
   mcmanagerbot restore FILE    restore a backup
-  mcmanagerbot uninstall
+  mcmanagerbot uninstall [--purge] [--yes]
+                               remove the bot; --purge also deletes settings, database and backups
+  mcmanagerbot menu            interactive menu (also shown when run without arguments in a terminal)
 H
   ;;
 esac

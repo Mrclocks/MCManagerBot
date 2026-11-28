@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # MCManagerBot interactive installer (Ubuntu / Debian).
 #   curl -fsSL https://raw.githubusercontent.com/Mrclocks/MCManagerBot/main/deploy/install.sh | sudo bash
+# Uninstall:  ... | sudo bash -s -- uninstall      (add --purge to also delete settings, database and backups)
 # (private repo: pass GH_TOKEN=<read-only token> to both curl -H "Authorization: token ..." and sudo)
 # Re-running is safe: it updates the code and keeps your existing configuration.
 set -euo pipefail
@@ -33,6 +34,29 @@ echo "${c_b}
 ╔══════════════════════════════════╗
 ║      MCManagerBot installer      ║
 ╚══════════════════════════════════╝${c_0}"
+
+# ---- 0. already installed? offer update / uninstall -------------------------
+run_uninstall() {
+  local cli=""
+  for c in /usr/local/bin/mcmanagerbot "$APP/deploy/mcmanagerbot-cli.sh"; do [[ -f $c ]] && { cli=$c; break; }; done
+  [[ -n $cli ]] || die "MCManagerBot is not installed on this server."
+  exec bash "$cli" uninstall "$@" <"$TTY"
+}
+if [[ "${1:-}" == uninstall ]]; then
+  shift; run_uninstall "$@"
+fi
+if [[ -f $ETC/env || -d $APP/.git ]]; then
+  echo "MCManagerBot is already installed on this server."
+  echo "  1) Update / reinstall (keeps your settings and data)"
+  echo "  2) Uninstall"
+  echo "  0) Exit"
+  ask CHOICE "Choose" "1"
+  case "$CHOICE" in
+    1) ;;
+    2) run_uninstall;;
+    *) echo "Nothing changed."; exit 0;;
+  esac
+fi
 
 # ---- 1. packages ---------------------------------------------------------
 say "Installing prerequisites (python3, git, curl)..."
@@ -177,4 +201,5 @@ Management commands:
   mcmanagerbot update     update to the latest version
   mcmanagerbot config     edit settings
   mcmanagerbot backup     backup the database now
+  mcmanagerbot uninstall  remove the bot (or just run: mcmanagerbot  for the menu)
 EOF

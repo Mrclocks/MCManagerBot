@@ -70,6 +70,12 @@ class Server:
         self.stub("systemctl", 'echo "systemctl $@" >> %s\n'
                   'if [ "$1" = "is-active" ] && [ -e %s ]; then exit 3; fi\nexit 0' % (self.calls, self.t / "FAIL"))
         self.stub("journalctl", "echo 'fake journal'")
+        self.stub("userdel", 'echo "userdel $@" >> %s' % self.calls)
+        self.data = self.t / "data"
+        (self.data / "backups").mkdir(parents=True)
+        (self.data / "mcmanagerbot.db").write_text("db")
+        (self.units / "mcmanagerbot.service").write_text("[Unit]\n")
+        (self.units / "mcmanagerbot-backup.timer").write_text("[Timer]\n")
         subprocess.run(["chown", "-R", f"{SERVICE_UID}:{SERVICE_UID}", str(self.app)], check=True)
         # (GitHub is stood in for by a local repo; make it readable for the service user like GitHub would be)
         subprocess.run(["chown", "-R", f"{SERVICE_UID}:{SERVICE_UID}", str(self.remote)], check=True)
@@ -94,10 +100,18 @@ class Server:
     def branch(self, name):
         git("push", "-q", "origin", f"HEAD:{name}", cwd=self.work)
 
+    def cli_input(self, text, *args):
+        env = {**os.environ, "PATH": f"{self.stubs}:{os.environ['PATH']}", "MCMANAGERBOT_APP": str(self.app),
+               "MCMANAGERBOT_ETC": str(self.etc), "MCMANAGERBOT_BIN": str(self.bin / "mcmanagerbot"),
+               "MCMANAGERBOT_UNIT_DIR": str(self.units), "MCMANAGERBOT_USER": "svc", "MCMANAGERBOT_WAIT": "1",
+               "MCMANAGERBOT_DATA": str(self.data)}
+        return subprocess.run(["bash", str(CLI), *args], env=env, input=text, capture_output=True, text=True)
+
     def cli(self, *args):
         env = {**os.environ, "PATH": f"{self.stubs}:{os.environ['PATH']}", "MCMANAGERBOT_APP": str(self.app),
                "MCMANAGERBOT_ETC": str(self.etc), "MCMANAGERBOT_BIN": str(self.bin / "mcmanagerbot"),
-               "MCMANAGERBOT_UNIT_DIR": str(self.units), "MCMANAGERBOT_USER": "svc", "MCMANAGERBOT_WAIT": "1"}
+               "MCMANAGERBOT_UNIT_DIR": str(self.units), "MCMANAGERBOT_USER": "svc", "MCMANAGERBOT_WAIT": "1",
+               "MCMANAGERBOT_DATA": str(self.data)}
         env.pop("GIT_CONFIG_GLOBAL", None)
         return run(["bash", str(CLI), *args], env=env, check=False)
 
@@ -181,7 +195,7 @@ def test_status_and_version_show_the_version(srv):
 def test_branch_rejects_weird_names_and_help_lists_everything(srv):
     assert srv.cli("branch", "bad name; rm -rf").returncode != 0
     h = srv.cli("help").stdout
-    for word in ("status", "update", "branch", "config", "backup", "restore", "uninstall", "logs"):
+    for word in ("status", "update", "branch", "config", "backup", "restore", "uninstall", "--purge", "menu", "logs"):
         assert word in h
 
 
@@ -193,3 +207,37 @@ def test_git_is_only_ever_run_as_the_service_user():
         if "git " in line and "-C" in line and not line.strip().startswith("#"):
             assert "as_app" in line, line
     assert "git -C" not in text.replace("as_app git -C", "")
+
+
+def test_uninstall_keeps_settings_and_data_by_default(srv):
+    r = srv.cli_input("y\nn\n", "uninstall")
+    assert r.returncode == 0, r.stderr
+    assert not srv.app.exists() and not (srv.bin / "mcmanagerbot").exists()
+    assert not list(srv.units.glob("mcmanagerbot*"))
+    assert (srv.etc / "env").exists() and (srv.data / "mcmanagerbot.db").exists()
+    assert "disable --now mcmanagerbot mcmanagerbot-backup.timer" in srv.calls.read_text()
+    assert "kept" in r.stdout
+
+
+def test_uninstall_can_be_cancelled(srv):
+    r = srv.cli_input("n\n", "uninstall")
+    assert "Cancelled" in r.stdout and srv.app.exists() and (srv.bin / "mcmanagerbot").exists()
+
+
+def test_uninstall_purge_removes_everything(srv):
+    r = srv.cli("uninstall", "--purge", "--yes")
+    assert r.returncode == 0, r.stderr
+    assert not srv.app.exists() and not srv.etc.exists() and not srv.data.exists()
+    assert not (srv.bin / "mcmanagerbot").exists() and "removed completely" in r.stdout
+
+
+def test_uninstall_rejects_unknown_options(srv):
+    r = srv.cli("uninstall", "--everything")
+    assert r.returncode != 0 and srv.app.exists()
+
+
+def test_the_menu_offers_uninstall(srv):
+    r = srv.cli_input("0\n", "menu")
+    assert "10) Uninstall" in r.stdout and srv.app.exists()
+    r = srv.cli_input("10\ny\nn\n", "menu")
+    assert r.returncode == 0 and not srv.app.exists() and (srv.etc / "env").exists()
