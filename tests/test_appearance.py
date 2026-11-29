@@ -3,7 +3,7 @@ grouped settings, custom donation amount and the thank-you / report flow."""
 import re
 
 from conftest import OWNER, USER
-from helpers import buttons, callbacks, crawl, sent_to
+from helpers import buttons, callbacks, crawl, deleted, prompt_text, sent_to
 from mcmanagerbot.handlers.admin.stats_ui import stats_text
 
 EMOJI = [{"type": "custom_emoji", "offset": 0, "length": 2, "custom_emoji_id": "5368324170671202286"}]
@@ -13,7 +13,8 @@ async def test_main_menu_text_is_editable_with_premium_emoji(h):
     await h.press("adm:menu:0", uid=OWNER)
     assert "adm:mtx:0" in callbacks(h)
     await h.press("adm:mtx:0", uid=OWNER)
-    assert "<code>{name}</code>" in h.screen()[0]                       # the variable is a copyable code
+    assert "<code>{name}</code>" in prompt_text(h)                      # the variable is a copyable code
+    assert h.screen()[0] == h.ctx.texts.raw("start")                    # the current text, as it is, to copy
     await h.say("⭐️ خوش آمدی {name}\nتوضیح تازه", uid=OWNER, entities=EMOJI)
     assert "tg-emoji" in h.ctx.texts.raw("start") and "توضیح تازه" in h.ctx.texts.raw("start")
     assert "adm:mtx:0" in callbacks(h)                                  # back on the menu editor
@@ -31,33 +32,44 @@ async def test_title_and_description_are_edited_apart(h):
     assert new_head == h.ctx.texts.parts("help")[0] and "کمک" in new_head and new_body == "فقط /start"
 
 
-async def test_edit_prompt_shows_the_current_text_to_copy_and_pasted_source_keeps_its_formatting(h):
-    await h.ctx.texts.set("help", '❓ <b>راهنما</b>\n\n<tg-emoji emoji-id="5368324170671202286">🔥</tg-emoji> متن {x}')
+async def test_edit_prompt_sends_the_current_text_formatted_and_removes_it_afterwards(h):
+    current = '❓ <b>راهنما</b>\n\n<tg-emoji emoji-id="5368324170671202286">🔥</tg-emoji> متن {x}'
+    await h.ctx.texts.set("help", current)
     await h.press("adm:tx:help:edit", uid=OWNER)
-    shown = h.screen()[0]
-    assert "<pre>❓ &lt;b&gt;راهنما&lt;/b&gt;" in shown and "&lt;tg-emoji" in shown     # copyable source
-    await h.say('❓ <b>راهنمای جدید</b>\n<tg-emoji emoji-id="5368324170671202286">🔥</tg-emoji> متن', uid=OWNER)
-    assert h.ctx.texts.raw("help") == '❓ <b>راهنمای جدید</b>\n<tg-emoji emoji-id="5368324170671202286">🔥</tg-emoji> متن'
-    await h.press("adm:tx:help:body", uid=OWNER)                     # the description part: only that part is shown
-    assert "<pre>&lt;tg-emoji" in h.screen()[0] and "<pre>❓" not in h.screen()[0]
+    preview = [d for n, d in h.session.calls if n == "SendMessage"][-1]
+    assert preview["text"] == current and not preview.get("reply_markup")     # formatted, as the user sees it
+    assert "پیام زیر" in prompt_text(h) and "&lt;" not in prompt_text(h)
+    pid = await preview_id(h)
+    await h.say("❓ تازه", uid=OWNER, entities=[{"type": "bold", "offset": 2, "length": 4}])
+    assert h.ctx.texts.raw("help") == "❓ <b>تازه</b>"
+    assert pid in deleted(h)                                              # the preview is gone
+    await h.ctx.texts.set("help", "تیتر\n\n<b>توضیح</b>")
+    await h.press("adm:tx:help:body", uid=OWNER)                          # only the part being edited
+    assert h.screen()[0] == "<b>توضیح</b>"
+    pid = await preview_id(h)
+    await h.press("adm:tx:help", uid=OWNER)                               # cancelling removes it too
+    assert pid in deleted(h)
+
+
+async def preview_id(h):
+    return await h.ctx.db.scalar("SELECT MAX(message_id) FROM tracked WHERE chat_id=? AND kind='notice'", (OWNER,))
+
+
+async def test_pasted_html_source_still_works(h):
     await h.press("adm:tx:help:edit", uid=OWNER)
     await h.say("a < b و <b>باز", uid=OWNER)                           # not valid HTML: taken as plain text
     assert h.ctx.texts.raw("help") == "a &lt; b و &lt;b&gt;باز"
-    await h.press("adm:tx:help:edit", uid=OWNER)                     # bare & and > are escaped, entities stay
+    await h.press("adm:tx:help:edit", uid=OWNER)
     await h.say("<b>A & B</b> -> &lt;ok&gt;", uid=OWNER)
     assert h.ctx.texts.raw("help") == "<b>A &amp; B</b> -&gt; &lt;ok&gt;"
-    await h.press("adm:tx:help:edit", uid=OWNER)                     # pasted as one code block: still source
-    src = "<b>کد</b> {x}"
-    await h.say(src, uid=OWNER, entities=[{"type": "pre", "offset": 0, "length": len(src)}])
-    assert h.ctx.texts.raw("help") == src
 
 
 async def test_menu_text_edit_shows_the_current_text(h):
     sub = await h.ctx.db.execute("INSERT INTO menu_items(parent_id, kind, title, payload, sort) "
                                  "VALUES(NULL,'submenu','📂 بیشتر','<i>قبلی</i>',60)")
     await h.press(f"adm:mi:{sub}:content", uid=OWNER)
-    assert "<pre>&lt;i&gt;قبلی&lt;/i&gt;</pre>" in h.screen()[0]
-    await h.say("<i>جدید</i>", uid=OWNER)
+    assert h.screen()[0] == "<i>قبلی</i>" and "پیام زیر" in prompt_text(h)
+    await h.say("جدید", uid=OWNER, entities=[{"type": "italic", "offset": 0, "length": 4}])
     assert await h.ctx.db.scalar("SELECT payload FROM menu_items WHERE id=?", (sub,)) == "<i>جدید</i>"
 
 
@@ -89,7 +101,7 @@ async def test_label_without_premium_emoji_clears_the_icon(h):
 
 async def test_button_label_prompt_shows_copyable_variables(h):
     await h.press("adm:ub:dn_amount:label", uid=OWNER)
-    assert "<code>{amount}</code>" in h.screen()[0]
+    assert "<code>{amount}</code>" in prompt_text(h) and h.screen()[0] == "💲 {amount}"   # + the current label to copy
 
 
 async def test_settings_are_grouped_into_a_screen_per_category(h):
@@ -227,3 +239,13 @@ async def test_appearance_is_organised_by_section(h):
     assert "adm:lk:feature" in callbacks(h)
     await h.press("adm:txg:pay_dn", uid=OWNER)
     assert "adm:tx:dn_intro" in callbacks(h)
+
+
+async def test_premium_icon_is_cut_at_its_own_position(h):
+    await h.press("adm:ub:home:label", uid=OWNER)
+    # "⭐ خانه ⭐": only the second star is a premium emoji - the first one stays in the label
+    await h.say("⭐ خانه ⭐", uid=OWNER,
+                entities=[{"type": "custom_emoji", "offset": 7, "length": 1, "custom_emoji_id": "777"}])
+    assert h.ctx.buttons.label("home") == "⭐ خانه" and h.ctx.buttons.emoji("home") == "777"
+    await h.press("adm:ub:home:label", uid=OWNER)                     # the current label, icon included, to copy
+    assert h.screen()[0] == '<tg-emoji emoji-id="777">⭐️</tg-emoji> ⭐ خانه'

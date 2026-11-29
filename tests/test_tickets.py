@@ -283,3 +283,16 @@ async def test_approver_inbox_has_only_payments(h):
     await h.say("hash-333333")
     await h.press("adm:in", uid=APPROVER)
     assert [b[1] for b in buttons(h) if not b[0].startswith("🔙")] == ["prq:v:1:i0"]
+
+
+async def test_history_keeps_formatting_and_never_cuts_html(h):
+    await h.press("tk:new:pm")
+    await h.say("سلام دنیا", entities=[{"type": "bold", "offset": 0, "length": 4}])
+    await h.press("tk:v:1")
+    assert "<b>سلام</b> دنیا" in h.screen()[0]
+    for i in range(12):                                            # far more history than one screen holds
+        await h.ctx.db.execute("INSERT INTO ticket_msgs(ticket_id, sender, chat_id, message_id, preview, body, "
+                               "created_at) VALUES(1,'user',1,?,?,?,0)", (500 + i, "x", "<b>" + "ب" * 600 + "</b>"))
+    await h.press("tka:v:1", uid=OWNER)
+    text = h.screen()[0]
+    assert len(text) <= 4000 and text.count("<b>") == text.count("</b>")

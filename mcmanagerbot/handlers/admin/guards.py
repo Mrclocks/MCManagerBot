@@ -24,7 +24,11 @@ class ClearState(BaseMiddleware):
     async def __call__(self, handler, event, data):
         state = data.get("state")
         if state is not None:
+            pending = await state.get_data()
             await state.clear()
+            ctx = data.get("ctx")
+            if pending.get("preview") and ctx is not None:          # the "current value" message of the input
+                await ctx.cleaner.delete_now(event.bot, event.from_user.id, [pending["preview"]])
         return await handler(event, data)
 
 

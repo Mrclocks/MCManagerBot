@@ -358,11 +358,17 @@ async def reopen(ctx: AppContext, tid: int) -> bool:
                                       "WHERE id=? AND status='closed'", (int(time.time()), tid)))
 
 
+HISTORY_BUDGET = 3000             # characters of history on one screen (the rest of the screen fits in 4096)
+
+
 async def history(ctx: AppContext, tid: int, limit: int = 10) -> list[str]:
     rows = await ctx.db.fetchall("SELECT * FROM (SELECT * FROM ticket_msgs WHERE ticket_id=? ORDER BY id DESC LIMIT ?) "
                                  "ORDER BY id", (tid, limit))
     out = []
     for r in rows:
         icon = "👤" if r["sender"] == "user" else "🛡"
-        out.append(f"{icon} <i>{jdate.fmt(r['created_at'], ctx.tz)}</i> — {esc(r['preview'])}")
+        body = r["body"] if r["body"] and len(r["body"]) <= 700 else esc(r["preview"])   # never cut HTML in half
+        out.append(f"{icon} <i>{jdate.fmt(r['created_at'], ctx.tz)}</i> — {body}")
+    while len(out) > 1 and sum(len(x) + 1 for x in out) > HISTORY_BUDGET:   # whole lines only: HTML stays valid
+        out.pop(0)
     return out

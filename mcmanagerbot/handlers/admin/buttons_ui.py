@@ -7,7 +7,7 @@ from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
 from ...core.buttons import BTN_DEFS, STYLE_ICON, STYLE_NAME, next_style
-from ...core.htmlutil import esc, first_custom_emoji, var_lines
+from ...core.htmlutil import esc, icon_html, split_icon, var_lines
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
@@ -63,19 +63,18 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
         codes = ("\n\nشورت‌کدها (با لمس کپی می‌شوند):\n" + var_lines(d.variables)) if d.variables else ""
         return await ask(cb, state, "ub_label", f"✏️ متن جدید دکمه را بفرستید.{codes}\n\n"
                          "<i>ایموجی پریمیوم داخل متن به‌عنوان آیکون دکمه ثبت می‌شود "
-                         "(بدون ایموجی پریمیوم، آیکون قبلی برداشته می‌شود).</i>", back, key=key)
+                         "(بدون ایموجی پریمیوم، آیکون قبلی برداشته می‌شود).</i>\n\n"
+                         "👇 متن فعلی دکمه در پیام زیر است.", back,
+                         current=icon_html(ctx.buttons.label(key), ctx.buttons.emoji(key)), key=key)
     await item_screen(cb, ctx, key)
 
 
 @on_input("ub_label")
 async def in_label(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    text = (msg.text or "").strip()
-    emo = first_custom_emoji(msg)
-    if emo:
-        text = text.replace(emo[1], "", 1).strip()
+    text, emoji_id = split_icon(msg)
     if text:
         await ctx.buttons.set_label(d["key"], text[:60])
-        await ctx.buttons.set_emoji(d["key"], emo[0] if emo else None)
+        await ctx.buttons.set_emoji(d["key"], emoji_id)
     else:
         await flash(msg, "⚠️ متن خالی است.")
     await item_screen(msg, ctx, d["key"])

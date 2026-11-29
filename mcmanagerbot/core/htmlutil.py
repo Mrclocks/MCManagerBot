@@ -28,21 +28,11 @@ def plain(text: str) -> str:
     return html.unescape(_TAGS.sub("", text))
 
 
-def first_custom_emoji(message: Message) -> tuple[str, str] | None:
-    """(custom_emoji_id, fallback char) of the first premium emoji in a message."""
-    text = message.text or message.caption or ""
-    for ent in (message.entities or message.caption_entities or []):
-        if ent.type == "custom_emoji" and ent.custom_emoji_id:
-            # entity offsets are in UTF-16 code units
-            raw = text.encode("utf-16-le")
-            char = raw[ent.offset * 2:(ent.offset + ent.length) * 2].decode("utf-16-le")
-            return ent.custom_emoji_id, char
-    return None
 
 
 # ---- editing a text as its HTML source ------------------------------------------------------------------------
-# The admin gets the current text as copyable source (bold = <b>..</b>, premium emoji = <tg-emoji ...>); a message that
-# is such source (and nothing else formatted) is saved as it is, so a text can be copied, changed and sent back.
+# A message that is HTML source (and nothing else formatted) is saved as that HTML: pasting <b>..</b> or
+# <tg-emoji ...> keeps working. An ordinary formatted message is saved with its own formatting.
 _TG_TAGS = {"b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "a", "code", "pre", "tg-spoiler", "span",
             "tg-emoji", "blockquote"}
 _LOOKS_HTML = re.compile(r"</?(?:%s)\b[^>]*>" % "|".join(re.escape(t) for t in _TG_TAGS))
@@ -81,9 +71,6 @@ def is_tg_html(text: str) -> bool:
     return p.ok and not p.stack
 
 
-def source_block(html_text: str) -> str:
-    """The text's HTML source as a tap-to-copy block."""
-    return f"<pre>{esc(html_text)}</pre>"
 
 
 def typed_html(msg: Message) -> str:
@@ -119,6 +106,33 @@ def _escape_text(part: str) -> str:
         pos = m.end()
     pieces.append(part[pos:].replace("&", "&amp;").replace(">", "&gt;"))
     return "".join(pieces)
+
+
+def split_icon(message: Message) -> tuple[str, str | None]:
+    """(text without its first premium emoji, that emoji's id): a button's label and icon from a typed message.
+    The emoji is cut out at its own position (not the first character that looks like it)."""
+    text = message.text or ""
+    for ent in (message.entities or []):
+        if ent.type == "custom_emoji" and ent.custom_emoji_id:
+            raw = text.encode("utf-16-le")
+            cut = (raw[:ent.offset * 2] + raw[(ent.offset + ent.length) * 2:]).decode("utf-16-le")
+            return " ".join(cut.split()), ent.custom_emoji_id
+    return text.strip(), None
+
+
+def icon_html(label: str, emoji_id: str | None) -> str:
+    """A button label as message HTML (its premium icon in front), e.g. to copy it."""
+    icon = f'<tg-emoji emoji-id="{esc(emoji_id)}">⭐️</tg-emoji> ' if emoji_id else ""
+    return icon + esc(label)
+
+
+def join_fit(lines: list[str], limit: int = 4000) -> str:
+    """Lines joined into one message, dropping whole lines (never cutting a tag in half) until it fits."""
+    lines = list(lines)
+    while len(lines) > 1 and sum(len(x) + 1 for x in lines) > limit:
+        lines.pop()
+    text = "\n".join(lines)
+    return text if len(text) <= limit else esc(plain(text))[:limit]
 
 
 def var_lines(variables: dict[str, str]) -> str:

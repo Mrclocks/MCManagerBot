@@ -71,3 +71,22 @@ async def crawl(h, uid, seeds, skip, limit=700):
             if b.get("callback_data") and b["callback_data"] not in seen:
                 queue.append(b["callback_data"])
     return seen
+
+
+def prompt_text(h):
+    """Text of the last message that has buttons (an input prompt), skipping the plain preview sent under it."""
+    for n, d in reversed(h.session.calls):
+        if n in ("SendMessage", "EditMessageText") and d.get("reply_markup"):
+            return d.get("text", "")
+    return ""
+
+
+def deleted(h):
+    """Message ids the bot deleted."""
+    out = []
+    for n, d in h.session.calls:
+        if n == "DeleteMessage":
+            out.append(d.get("message_id"))
+        elif n == "DeleteMessages":
+            out += d.get("message_ids", [])
+    return out

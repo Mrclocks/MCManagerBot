@@ -13,7 +13,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
-from ...core.htmlutil import esc
+from ...core.htmlutil import esc, join_fit
 from ...core.perms import can
 from ...core.ticket_defaults import CATEGORIES, PM_CATEGORY, has_categories
 from ...services import payreq, tickets
@@ -156,7 +156,7 @@ async def detail(event, ctx: AppContext, tid: int, role: str | None = None, orig
     if role is None or can(role, "users"):
         rows.append([ab("👤 پروفایل کاربر", origins.fit(f"usr:{row['user_id']}", origins.chain(f"t{tid}", origin)))])
     rows.append([ab("🔙 بازگشت", back_of(origin, row))])
-    await show(event, "\n".join(lines)[:4000], kb(*rows))
+    await show(event, join_fit(lines), kb(*rows))
 
 
 _ACTION = r"\d+(:\w+)?$"

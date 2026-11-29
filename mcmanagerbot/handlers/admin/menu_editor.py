@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery, Message
 from ... import menu as menu_svc
 from ...context import AppContext
 from ...core.buttons import STYLE_ICON, STYLE_NAME, next_style
-from ...core.htmlutil import esc, first_custom_emoji, source_block, typed_html
+from ...core.htmlutil import esc, icon_html, split_icon, typed_html
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
@@ -127,14 +127,15 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
     elif action == "title":
         return await ask(cb, state, "mi_title", "✏️ عنوان جدید دکمه را بفرستید.\n"
                          "<i>ایموجی پریمیوم داخل عنوان به‌عنوان آیکون دکمه ثبت می‌شود "
-                         "(بدون ایموجی پریمیوم، آیکون قبلی برداشته می‌شود).</i>", back, id=i)
+                         "(بدون ایموجی پریمیوم، آیکون قبلی برداشته می‌شود).</i>\n\n"
+                         "👇 عنوان فعلی در پیام زیر است.", back, current=icon_html(r["title"], r["emoji_id"]), id=i)
     elif action == "content":
         prompt = {"text": "📝 متنی که با زدن این دکمه نمایش داده می‌شود را بفرستید.\n"
                           "قالب‌بندی (بولد، لینک، ایموجی پریمیوم...) حفظ می‌شود.",
                   "submenu": "✍️ متنی که بالای دکمه‌های این زیرمنو نمایش داده می‌شود را بفرستید.\n"
                              "قالب‌بندی (بولد، لینک، ایموجی پریمیوم...) حفظ می‌شود."}.get(
             r["kind"], "🔗 لینک جدید را بفرستید (http(s):// یا t.me/...).")
-        return await ask(cb, state, "mi_content", with_current(prompt, r["payload"]), back, id=i)
+        return await ask(cb, state, "mi_content", with_hint(prompt, r["payload"]), back, current=r["payload"], id=i)
     elif action == "del":
         if r["system"]:
             await cb.answer("این دکمه سیستمی است؛ فقط می‌توانید غیرفعالش کنید.", show_alert=True)
@@ -155,11 +156,8 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
 
 def split_title(msg: Message) -> tuple[str, str | None]:
     """Button title from a message; a premium emoji inside becomes the icon."""
-    text = (msg.text or "").strip()
-    emo = first_custom_emoji(msg)
-    if emo:
-        text = text.replace(emo[1], "", 1).strip()
-    return text[:60], emo[0] if emo else None
+    text, emoji_id = split_icon(msg)
+    return text[:60], emoji_id
 
 
 @on_input("mi_title")
@@ -202,16 +200,13 @@ async def cb_menu_text(cb: CallbackQuery, ctx: AppContext, state: FSMContext) ->
     if not pid:
         return await ask_edit(cb, ctx, state, "start", "all", back=_back(None), ret="0")
     current = await ctx.db.scalar("SELECT payload FROM menu_items WHERE id=?", (pid,), "")
-    await ask(cb, state, "mi_content", with_current("✍️ متنی که بالای دکمه‌های این زیرمنو نمایش داده می‌شود را بفرستید.\n"
-              "قالب‌بندی (بولد، لینک، ایموجی پریمیوم...) حفظ می‌شود.", current), _back(pid), id=pid)
+    await ask(cb, state, "mi_content", with_hint("✍️ متنی که بالای دکمه‌های این زیرمنو نمایش داده می‌شود را بفرستید.\n"
+              "قالب‌بندی (بولد، لینک، ایموجی پریمیوم...) حفظ می‌شود.", current), _back(pid), current=current, id=pid)
 
 
-def with_current(prompt: str, current: str | None) -> str:
-    """The prompt + the current text/link as a tap-to-copy block, so it can be copied, changed and sent back."""
-    block = source_block(current or "")
-    if not current or len(prompt) + len(block) > 3800:
-        return prompt
-    return f"{prompt}\n\n📋 مقدار فعلی (با لمس کپی می‌شود):\n{block}"
+def with_hint(prompt: str, current: str | None) -> str:
+    """The prompt + where to find the current value (sent as its own message under the prompt)."""
+    return f"{prompt}\n\n👇 متن فعلی در پیام زیر است: آن را نگه دارید ← «کپی»، ویرایش کنید و بفرستید." if current else prompt
 
 
 # ---------------- layout ----------------

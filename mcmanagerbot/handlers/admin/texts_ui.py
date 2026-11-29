@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
 from ...core.texts import TEXT_DEFS
-from ...core.htmlutil import esc, source_block, typed_html, var_lines
+from ...core.htmlutil import esc, typed_html, var_lines
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
@@ -53,16 +53,11 @@ async def item_screen(event, ctx: AppContext, key: str) -> None:
 def edit_prompt(ctx: AppContext, key: str, part: str) -> str:
     """The "send the new text" message: the {variables} come first, as copyable codes."""
     d = TEXT_DEFS[key]
-    head, desc = ctx.texts.parts(key)
     lines = [f"✏️ <b>{PART_NAME[part]}</b> — {esc(d.title)}"]
     if d.variables:
         lines += ["", "شورت‌کدها (با لمس کپی می‌شوند و داخل متن کار می‌کنند):", var_lines(d.variables)]
-    current = {"head": head, "body": desc}.get(part, ctx.texts.raw(key))
-    block = source_block(current)
-    if current and len(block) + sum(map(len, lines)) < 3300:
-        lines += ["", "📋 متن فعلی (با لمس کپی می‌شود؛ ویرایش کنید و همان را بفرستید):", block]
-    lines += ["", "متن جدید را بفرستید.", "<i>بولد، ایتالیک، لینک و ایموجی پریمیوم حفظ می‌شود؛ "
-              "کد کپی‌شده‌ی بالا (مثل &lt;b&gt;...&lt;/b&gt;) هم همان قالب‌بندی را می‌سازد.</i>"]
+    lines += ["", "متن جدید را بفرستید.", "<i>بولد، ایتالیک، لینک و ایموجی پریمیوم حفظ می‌شود.</i>",
+              "", "👇 متن فعلی در پیام زیر است: آن را نگه دارید ← «کپی»، ویرایش کنید و بفرستید."]
     if part == "head":
         lines.append("<i>فقط خط اول پیام (تیتر) عوض می‌شود.</i>")
     elif part == "body":
@@ -73,7 +68,10 @@ def edit_prompt(ctx: AppContext, key: str, part: str) -> str:
 async def ask_edit(cb: CallbackQuery, ctx: AppContext, state: FSMContext, key: str, part: str,
                    back: str | None = None, ret: str = "") -> None:
     """Ask for a new text (or only its title / description). `ret` = a menu list to return to afterwards."""
-    await ask(cb, state, "tx_edit", edit_prompt(ctx, key, part), back or f"adm:tx:{key}", key=key, part=part, ret=ret)
+    head, desc = ctx.texts.parts(key)
+    current = {"head": head, "body": desc}.get(part, ctx.texts.raw(key))
+    await ask(cb, state, "tx_edit", edit_prompt(ctx, key, part), back or f"adm:tx:{key}", current=current,
+              key=key, part=part, ret=ret)
 
 
 @router.callback_query(F.data.regexp(r"^adm:tx:\w+(:\w+)?$"))

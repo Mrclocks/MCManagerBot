@@ -13,6 +13,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from .. import menu
 from ..context import AppContext
 from ..core import jdate
+from ..core.htmlutil import join_fit
 from ..core.ticket_defaults import CATEGORIES, KINDS, PM_CATEGORY, has_categories
 from ..services import tickets
 from ..services.tickets import category_label, t
@@ -287,4 +288,4 @@ async def cb_view(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
     else:
         rows.append([ctx.buttons.make("ticket_new", f"tk:new:{row['kind']}")])
     rows.append([ctx.buttons.make("back", mine_list_cb(row["kind"], row["category"])), home_btn(ctx)])
-    await show(cb, "\n".join(lines)[:4000], kb(*rows))
+    await show(cb, join_fit(lines), kb(*rows))
