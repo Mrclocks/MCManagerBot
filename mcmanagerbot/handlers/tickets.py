@@ -1,6 +1,7 @@
 """User side of conversations: feature requests, bug reports and personal messages.
 
 Flow: main menu -> section (its description + the category picker) -> category -> write the message.
+A personal message has no categories: main menu -> write the message (or continue the open conversation).
 Every step's back button returns to the step before it."""
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from .. import menu
 from ..context import AppContext
 from ..core import jdate
-from ..core.ticket_defaults import CATEGORIES, KINDS
+from ..core.ticket_defaults import CATEGORIES, KINDS, PM_CATEGORY, has_categories
 from ..services import tickets
 from ..services.tickets import category_label, t
 from ..ui import flash, kb, show
@@ -60,8 +61,29 @@ async def section(event, ctx: AppContext, state: FSMContext, kind: str) -> None:
     await state.clear()
     if not await guard_section(event, ctx, state, kind):
         return
+    if not has_categories(kind):                  # personal message: straight to writing
+        return await write_step(event, ctx, state, kind, PM_CATEGORY)
     cats = [ctx.buttons.make(f"cat_{c}", f"tk:cat:{kind}:{c}") for c in CATEGORIES]
     await show(event, t(ctx, kind, "intro"), kb(cats, [ctx.buttons.make("back", "menu:home")]))
+
+
+async def write_step(event, ctx: AppContext, state: FSMContext, kind: str, cat: str) -> None:
+    """Ask for the message; a personal message continues its open conversation instead of opening a new one."""
+    if has_categories(kind):
+        back = ctx.buttons.make("back", f"tk:new:{kind}")
+        nav = [back, home_btn(ctx)]
+    else:
+        nav = [home_btn(ctx)]
+    label = category_label(ctx, cat)
+    await state.set_state(Conversation.wait)
+    if kind in CONTINUES:
+        row = await tickets.open_ticket(ctx, event.from_user.id, kind, cat if has_categories(kind) else None)
+        if row:
+            await state.set_data({"kind": kind, "cat": row["category"], "tid": row["id"]})
+            return await show(event, t(ctx, kind, "open", ticket_id=row["id"], category=label),
+                              kb([close_btn(ctx, row["id"])], nav))
+    await state.set_data({"kind": kind, "cat": cat})
+    await show(event, t(ctx, kind, "prompt", category=label), kb(nav))
 
 
 @router.callback_query(F.data.regexp(r"^tk:new:(feature|bug|pm)$"))
@@ -72,19 +94,11 @@ async def cb_new(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
 @router.callback_query(F.data.regexp(r"^tk:cat:(feature|bug|pm):(bot|migration|template)$"))
 async def cb_category(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     _, _, kind, cat = cb.data.split(":")
+    if not has_categories(kind):                  # an old category button of a personal message
+        return await section(cb, ctx, state, kind)
     if not await guard_section(cb, ctx, state, kind):
         return
-    back = ctx.buttons.make("back", f"tk:new:{kind}")
-    label = category_label(ctx, cat)
-    await state.set_state(Conversation.wait)
-    if kind in CONTINUES:
-        row = await tickets.open_ticket(ctx, cb.from_user.id, kind, cat)
-        if row:
-            await state.set_data({"kind": kind, "cat": cat, "tid": row["id"]})
-            return await show(cb, t(ctx, kind, "open", ticket_id=row["id"], category=label),
-                              kb([close_btn(ctx, row["id"])], [back, home_btn(ctx)]))
-    await state.set_data({"kind": kind, "cat": cat})
-    await show(cb, t(ctx, kind, "prompt", category=label), kb([back, home_btn(ctx)]))
+    await write_step(cb, ctx, state, kind, cat)
 
 
 async def own_ticket(cb: CallbackQuery, ctx: AppContext):
@@ -123,7 +137,7 @@ async def target_ticket(msg: Message, ctx: AppContext, d: dict) -> tuple[int | N
     if row and (row["user_id"] != uid or row["status"] == "closed"):
         row = None
     if row is None and kind in CONTINUES:
-        row = await tickets.open_ticket(ctx, uid, kind, cat)
+        row = await tickets.open_ticket(ctx, uid, kind, cat if has_categories(kind) else None)
     if row is not None:
         if await tickets.unanswered(ctx, row["id"]) >= ctx.settings.get("ticket_max_pending"):
             return None, "ticket_wait"
@@ -163,8 +177,9 @@ PAGE = 8
 
 
 def ticket_line(ctx: AppContext, row) -> str:
+    cat = f"{category_label(ctx, row['category'])} • " if has_categories(row["kind"]) else ""
     return (f"#{row['id']} • {tickets.KIND_ICON[row['kind']]} {tickets.KIND_NAME[row['kind']]} • "
-            f"{category_label(ctx, row['category'])} • {tickets.STATUS_NAMES[row['status']]}")
+            f"{cat}{tickets.STATUS_NAMES[row['status']]}")
 
 
 def short_line(row) -> str:
@@ -198,10 +213,12 @@ async def cb_mine(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
 
 @router.callback_query(F.data.regexp(r"^tk:mk:(feature|bug|pm)$"))
 async def cb_mine_kind(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
-    """Level 2: the categories of one section, with counts."""
+    """Level 2: the categories of one section, with counts (a personal message has none: straight to its list)."""
     await state.clear()
     kind = cb.data.split(":")[2]
     uid = cb.from_user.id
+    if not has_categories(kind):
+        return await mine_list(cb, ctx, kind, "all", 0)
     rows = []
     for cat in CATEGORIES:
         n = await ctx.db.scalar("SELECT COUNT(*) FROM tickets WHERE user_id=? AND kind=? AND category=?", (uid, kind, cat), 0)
@@ -213,15 +230,32 @@ async def cb_mine_kind(cb: CallbackQuery, ctx: AppContext, state: FSMContext) ->
                kb(rows, [ctx.buttons.make("back", "tk:mine"), home_btn(ctx)]))
 
 
-@router.callback_query(F.data.regexp(r"^tk:ml:(feature|bug|pm):(bot|migration|template):\d+$"))
+@router.callback_query(F.data.regexp(r"^tk:ml:(feature|bug|pm):(bot|migration|template|all):\d+$"))
 async def cb_mine_list(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
-    """Level 3: the conversations of one section + category, newest first, paged."""
     await state.clear()
     _, _, kind, cat, page_s = cb.data.split(":")
-    page, uid = int(page_s), cb.from_user.id
-    total = await ctx.db.scalar("SELECT COUNT(*) FROM tickets WHERE user_id=? AND kind=? AND category=?", (uid, kind, cat), 0)
-    rows = await ctx.db.fetchall("SELECT * FROM tickets WHERE user_id=? AND kind=? AND category=? "
-                                 "ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?", (uid, kind, cat, PAGE, page * PAGE))
+    await mine_list(cb, ctx, kind, cat, int(page_s))
+
+
+def mine_back(kind: str) -> str:
+    """Where "back" from a section's list of conversations leads."""
+    return f"tk:mk:{kind}" if has_categories(kind) else "tk:mine"
+
+
+def mine_list_cb(kind: str, cat: str) -> str:
+    """The list a conversation belongs to (a personal message: the section itself, which is its list)."""
+    return f"tk:ml:{kind}:{cat}:0" if has_categories(kind) else f"tk:mk:{kind}"
+
+
+async def mine_list(cb: CallbackQuery, ctx: AppContext, kind: str, cat: str, page: int) -> None:
+    """Level 3: the conversations of one section + category ("all" = every category), newest first, paged."""
+    uid = cb.from_user.id
+    where, params = "user_id=? AND kind=?", (uid, kind)
+    if cat != "all":
+        where, params = where + " AND category=?", (*params, cat)
+    total = await ctx.db.scalar(f"SELECT COUNT(*) FROM tickets WHERE {where}", params, 0)
+    rows = await ctx.db.fetchall(f"SELECT * FROM tickets WHERE {where} "
+                                 "ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?", (*params, PAGE, page * PAGE))
     buttons = [[InlineKeyboardButton(text=short_line(r), callback_data=f"tk:v:{r['id']}")] for r in rows]
     nav = []
     if page > 0:
@@ -230,9 +264,9 @@ async def cb_mine_list(cb: CallbackQuery, ctx: AppContext, state: FSMContext) ->
         nav.append(InlineKeyboardButton(text="▶️", callback_data=f"tk:ml:{kind}:{cat}:{page + 1}"))
     if nav:
         buttons.append(nav)
-    buttons.append([ctx.buttons.make("back", f"tk:mk:{kind}"), home_btn(ctx)])
+    buttons.append([ctx.buttons.make("back", mine_back(kind)), home_btn(ctx)])
     text = ctx.texts.get("mine_list", kind=f"{tickets.KIND_ICON[kind]} {tickets.KIND_NAME[kind]}",
-                         category=category_label(ctx, cat), count=total)
+                         category="📋 همه" if cat == "all" else category_label(ctx, cat), count=total)
     if not rows:
         text += "\n\n" + ctx.texts.get("mine_list_empty")
     await show(cb, text, kb(*buttons))
@@ -252,5 +286,5 @@ async def cb_view(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
         rows.append([ctx.buttons.make("ticket_reply", f"tk:reply:{row['id']}"), close_btn(ctx, row["id"])])
     else:
         rows.append([ctx.buttons.make("ticket_new", f"tk:new:{row['kind']}")])
-    rows.append([ctx.buttons.make("back", f"tk:ml:{row['kind']}:{row['category']}:0"), home_btn(ctx)])
+    rows.append([ctx.buttons.make("back", mine_list_cb(row["kind"], row["category"])), home_btn(ctx)])
     await show(cb, "\n".join(lines)[:4000], kb(*rows))

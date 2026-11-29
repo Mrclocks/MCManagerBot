@@ -62,18 +62,18 @@ def strip_icons(markup: InlineKeyboardMarkup | None) -> InlineKeyboardMarkup | N
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-class SafeDict(dict):
-    def __missing__(self, key: str) -> str:
-        return "{" + key + "}"
+_VAR = re.compile(r"\{(\w+)\}")
+# a shortcode copied by tapping it is pasted as code: <code>{wallets_html}</code>. An HTML value (it carries its own
+# tags) can't live inside <code>/<pre>, so that wrapper is dropped around *_html shortcodes.
+_WRAPPED_HTML_VAR = re.compile(r"<(code|pre)>\s*(\{\w+_html\})\s*</\1>")
 
 
 def fill(template: str, **values: object) -> str:
-    """Safe str.format: unknown {vars} stay; str values are HTML-escaped unless key ends with _html."""
+    """Put the values into their {vars}; unknown {vars} and any other braces stay as they are.
+    str values are HTML-escaped unless the key ends with _html."""
     prepared = {
         k: (v if (k.endswith("_html") or not isinstance(v, str)) else esc(v))
         for k, v in values.items()
     }
-    try:
-        return template.format_map(SafeDict(prepared))
-    except (ValueError, IndexError, KeyError, AttributeError):
-        return template
+    template = _WRAPPED_HTML_VAR.sub(r"\2", template)
+    return _VAR.sub(lambda m: str(prepared[m[1]]) if m[1] in prepared else m[0], template)

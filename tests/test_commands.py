@@ -31,7 +31,7 @@ async def test_section_commands_open_their_sections(h):
     await h.say("/bug")
     assert "tk:cat:bug:migration" in callbacks(h)
     await h.say("/pm")
-    assert "tk:cat:pm:template" in callbacks(h)
+    assert "پیام خود را بنویسید" in h.screen()[0] and not any(c.startswith("tk:cat:") for c in callbacks(h))
     await h.say("/donate")
     assert "pay:amt:10" in callbacks(h)
     await h.say("/mytickets")

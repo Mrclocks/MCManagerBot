@@ -43,6 +43,16 @@ async def test_donate_end_to_end(h):
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM audit_log WHERE action='payreq_approve'") == 1
 
 
+async def test_wallet_shortcode_works_in_an_edited_text(h):
+    """An admin copies the shortcode by tapping it (it is pasted as code) and the text has other braces too."""
+    await h.ctx.texts.set("dn_request", "💝 #{req_id} — {amount} {گزینه}\n<code>{wallets_html}</code>\n{ ok }")
+    await h.press("pay:open:donate")
+    await h.say("12.5")
+    text = h.screen()[0]
+    assert BEP20 in text and TRON in text and "{wallets_html}" not in text and "12.5$" in text
+    assert "<code><b>" not in text                               # the wallet block is not put inside <code>
+
+
 async def test_amount_rules_and_open_limit(h):
     await h.ctx.settings.set("pay_min_amount", 5)
     await h.press("pay:open:donate")
@@ -115,7 +125,6 @@ async def test_unpaid_payments_expire_and_the_user_is_told(h):
 
 async def test_admin_sends_a_payment_request_under_a_conversation(h):
     await h.press("tk:new:pm")
-    await h.press("tk:cat:pm:bot")
     await h.say("هزینه‌ی نصب چقدر است؟")
     await h.press("tka:p:1:c", uid=OWNER)
     await h.say("25", uid=OWNER)
@@ -136,7 +145,6 @@ async def test_admin_sends_a_payment_request_under_a_conversation(h):
 async def test_manual_wallet_address_is_owner_only_unless_allowed(h):
     await h.ctx.db.execute("INSERT INTO admins(user_id, role, added_at) VALUES(5005, 'admin', 0)")
     await h.press("tk:new:pm")
-    await h.press("tk:cat:pm:bot")
     await h.say("سلام")
     await h.press("tka:p:1", uid=5005)
     await h.say("10", uid=5005)

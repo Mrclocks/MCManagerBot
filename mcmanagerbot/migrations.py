@@ -183,4 +183,25 @@ MIGRATIONS: list[str] = [
     CREATE INDEX idx_menu_parent ON menu_items(parent_id, sort);
     ALTER TABLE ticket_msgs ADD COLUMN body TEXT NOT NULL DEFAULT '';
     """,
+    # ---- personal messages have no category picker: they are filed under 'general' ----------------------------------
+    """
+    CREATE TABLE tickets_new (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id     INTEGER NOT NULL,
+        kind        TEXT NOT NULL CHECK (kind IN ('feature','bug','pm')),
+        category    TEXT NOT NULL DEFAULT 'bot' CHECK (category IN ('bot','migration','template','general')),
+        status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','answered','closed')),
+        subject     TEXT NOT NULL DEFAULT '',
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL,
+        closed_by   INTEGER,
+        close_note  TEXT
+    );
+    INSERT INTO tickets_new SELECT id, user_id, kind, category, status, subject, created_at, updated_at, closed_by,
+        close_note FROM tickets;
+    DROP TABLE tickets;
+    ALTER TABLE tickets_new RENAME TO tickets;
+    CREATE INDEX idx_tickets_user ON tickets(user_id, kind, status);
+    CREATE INDEX idx_tickets_queue ON tickets(kind, status, category, updated_at);
+    """,
 ]

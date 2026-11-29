@@ -15,7 +15,7 @@ from aiogram.types import CallbackQuery, Message
 from ...context import AppContext
 from ...core.htmlutil import esc
 from ...core.perms import can
-from ...core.ticket_defaults import CATEGORIES
+from ...core.ticket_defaults import CATEGORIES, PM_CATEGORY, has_categories
 from ...services import counters, payreq, tickets
 from ...services.counters import badge
 from ...services.tickets import CAT_NAME, KIND_ICON, KIND_NAME, STATUS_NAMES
@@ -28,11 +28,11 @@ router = guard(Router(name="admin-tickets"), "support")
 
 PAGE = 8
 KIND_CODE = {"feature": "f", "bug": "b", "pm": "p"}
-CAT_CODE = {"bot": "b", "migration": "m", "template": "t", "all": "a"}
+CAT_CODE = {"bot": "b", "migration": "m", "template": "t", PM_CATEGORY: "g", "all": "a"}
 GROUPS = {"o": ("🔴 منتظر پاسخ", "open"), "a": ("🟢 پاسخ داده شده", "answered"), "c": ("⚪️ بسته‌شده", "closed")}
 _KIND_OF = {v: k for k, v in KIND_CODE.items()}
 _CAT_OF = {v: k for k, v in CAT_CODE.items()}
-_LIST_ORIGIN = re.compile(r"^L([fbp])([bmta])([oac])([hc])(\d+)$")
+_LIST_ORIGIN = re.compile(r"^L([fbp])([bmtga])([oac])([hc])(\d+)$")
 
 
 # ---- origins ------------------------------------------------------------------------------------------------
@@ -63,7 +63,10 @@ def back_of(origin: str, row) -> str:
 
 # ---- queues ---------------------------------------------------------------------------------------------------
 async def kind_screen(event, ctx: AppContext, kind: str, came_from: str = "h") -> None:
-    """One queue (e.g. bug reports): pick a category; counters show what is waiting."""
+    """One queue (e.g. bug reports): pick a category; counters show what is waiting. Personal messages have no
+    categories: their queue opens straight on the list of every conversation."""
+    if not has_categories(kind):
+        return await list_screen(event, ctx, kind, "all", "o", 0, came_from)
     by_cat = await counters.open_by_category(ctx, kind)
     total = sum(by_cat.values())
     rows = [[ab(f"{CAT_NAME[c]}{badge(by_cat.get(c, 0))}", list_cb(kind, c, "o", 0, came_from)) for c in CATEGORIES],
@@ -109,9 +112,15 @@ async def list_screen(event, ctx: AppContext, kind: str, cat: str, group: str, p
         nav.append(ab("▶️", list_cb(kind, cat, group, page + 1, came_from)))
     if nav:
         buttons.append(nav)
-    buttons.append([ab("🔙 بازگشت", kind_cb(kind, came_from))])
-    cat_label = "همه‌ی دسته‌ها" if cat == "all" else CAT_NAME[cat]
-    await show(event, f"{KIND_ICON[kind]} <b>{KIND_NAME[kind]}</b> — {cat_label}\n{GROUPS[group][0]}: {total} مورد"
+    if has_categories(kind):
+        back = kind_cb(kind, came_from)
+    else:
+        back = "adm:c:tickets" if came_from == "c" else "adm:home"
+    buttons.append([ab("🔙 بازگشت", back)])
+    title = f"{KIND_ICON[kind]} <b>{KIND_NAME[kind]}</b>"
+    if has_categories(kind):
+        title += " — " + ("همه‌ی دسته‌ها" if cat == "all" else CAT_NAME[cat])
+    await show(event, f"{title}\n{GROUPS[group][0]}: {total} مورد"
                + ("" if rows else "\n\n<i>موردی نیست.</i>"), kb(*buttons))
 
 

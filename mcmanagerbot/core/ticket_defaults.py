@@ -8,6 +8,12 @@ from .texts import TextDef, register as register_text
 
 KINDS = ("feature", "bug", "pm")
 CATEGORIES = ("bot", "migration", "template")
+# personal messages have no category picker: they are all stored under this one
+PM_CATEGORY = "general"
+
+
+def has_categories(kind: str) -> bool:
+    return kind != "pm"
 
 V_TID = {"ticket_id": "شماره‌ی پیام"}
 V_CAT = {"category": "دسته‌بندی انتخاب‌شده"}
@@ -62,16 +68,15 @@ DEFAULTS: dict[str, dict[str, str]] = {
         "off": "⏳ ثبت گزارش باگ فعلاً غیرفعال است.",
     },
     "pm": {
-        "intro": ("✉️ <b>پیام شخصی</b>\n"
-                  "\n"
-                  "پیام شما مستقیم به MrClock می‌رسد و پاسخ همین‌جا ارسال می‌شود.\n"
-                  "ابتدا موضوع پیام را انتخاب کنید:"),
-        "prompt": "✉️ <b>پیام شخصی</b> — دسته: <b>{category}</b>\n\nپیام خود را بنویسید (متن، عکس، فایل یا ویس).",
-        "sent": ("✅ پیام شما رسید (#{ticket_id} — {category}).\n"
+        "prompt": ("✉️ <b>پیام شخصی</b>\n"
+                   "\n"
+                   "پیام شما مستقیم به MrClock می‌رسد و پاسخ همین‌جا ارسال می‌شود.\n"
+                   "پیام خود را بنویسید (متن، عکس، فایل یا ویس)."),
+        "sent": ("✅ پیام شما رسید (#{ticket_id}).\n"
                  "پاسخ همین‌جا ارسال می‌شود. اگر توضیح دیگری دارید، همین حالا بفرستید."),
-        "open": ("✉️ گفتگوی #{ticket_id} شما در دسته‌ی <b>{category}</b> باز است.\n"
+        "open": ("✉️ گفتگوی #{ticket_id} شما باز است.\n"
                  "هر پیامی بفرستید به همین گفتگو اضافه می‌شود."),
-        "reply": "📩 <b>پاسخ MrClock</b> — #{ticket_id} ({category})",
+        "reply": "📩 <b>پاسخ MrClock</b> — #{ticket_id}",
         "closed": "🔒 گفتگوی #{ticket_id} بسته شد.",
         "rejected": "❌ پیام #{ticket_id} رد شد.\nدلیل: {reason}",
         "too_many": "⚠️ شما {count} گفتگوی باز دارید؛ لطفاً تا پاسخ آن‌ها صبر کنید.",
@@ -113,8 +118,15 @@ def text_key(kind: str, stage: str) -> str:
     return f"{kind}_{stage}"
 
 
+def _stage_vars(kind: str, stage: str) -> dict[str, str]:
+    title, variables = STAGES[stage]
+    return variables if has_categories(kind) else {k: v for k, v in variables.items() if k != "category"}
+
+
 def _register() -> None:
-    register_text(*[TextDef(text_key(kind, stage), kind, STAGES[stage][0], text, STAGES[stage][1])
+    register_text(*[TextDef(text_key(kind, stage), kind,
+                            "درخواست نوشتن پیام" if (kind, stage) == ("pm", "prompt") else STAGES[stage][0],
+                            text, _stage_vars(kind, stage))
                     for kind, stages in DEFAULTS.items() for stage, text in stages.items()], *COMMON_TEXTS)
     register_btn(*BUTTONS)
 

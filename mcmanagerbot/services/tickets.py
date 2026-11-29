@@ -26,14 +26,14 @@ from aiogram.types import InlineKeyboardMarkup, Message, ReplyParameters
 from ..context import AppContext
 from ..core import jdate
 from ..core.htmlutil import esc, plain, strip_icons, strip_premium
-from ..core.ticket_defaults import CATEGORIES, KINDS, text_key
+from ..core.ticket_defaults import CATEGORIES, KINDS, PM_CATEGORY, text_key
 from ..ui import ab, kb, send
 
 log = logging.getLogger("mcmanagerbot.tickets")
 
 KIND_ICON = {"feature": "💡", "bug": "🐞", "pm": "✉️"}
 KIND_NAME = {"feature": "درخواست فیچر", "bug": "گزارش باگ", "pm": "پیام شخصی"}
-CAT_NAME = {"bot": "🤖 بات", "migration": "🔄 مهاجرت", "template": "🎨 تمپلیت"}
+CAT_NAME = {"bot": "🤖 بات", "migration": "🔄 مهاجرت", "template": "🎨 تمپلیت", PM_CATEGORY: "💬 عمومی"}
 STATUS_NAMES = {"open": "🔴 منتظر پاسخ", "answered": "🟢 پاسخ داده شده", "closed": "⚪️ بسته"}
 
 
@@ -44,11 +44,13 @@ def t(ctx: AppContext, kind: str, stage: str, **values) -> str:
 
 def category_label(ctx: AppContext, category: str) -> str:
     """The category as the user sees it: its (editable) button label."""
+    if category not in CATEGORIES:
+        return plain(CAT_NAME.get(category, category))
     return plain(ctx.buttons.label(f"cat_{category}"))
 
 
 def valid(kind: str, category: str | None = None) -> bool:
-    return kind in KINDS and (category is None or category in CATEGORIES)
+    return kind in KINDS and (category is None or category in CATEGORIES or category == PM_CATEGORY)
 CAPTIONED = ("photo", "video", "document", "animation", "audio", "voice")
 ACCEPTED = CAPTIONED + ("text", "sticker", "video_note")
 
@@ -85,7 +87,11 @@ async def get(ctx: AppContext, tid: int):
     return await ctx.db.fetchone("SELECT * FROM tickets WHERE id=?", (tid,))
 
 
-async def open_ticket(ctx: AppContext, user_id: int, kind: str, category: str):
+async def open_ticket(ctx: AppContext, user_id: int, kind: str, category: str | None = None):
+    """The user's open conversation of a kind (and category; None = any category)."""
+    if category is None:
+        return await ctx.db.fetchone("SELECT * FROM tickets WHERE user_id=? AND kind=? AND status<>'closed' "
+                                     "ORDER BY id DESC LIMIT 1", (user_id, kind))
     return await ctx.db.fetchone("SELECT * FROM tickets WHERE user_id=? AND kind=? AND category=? AND status<>'closed' "
                                  "ORDER BY id DESC LIMIT 1", (user_id, kind, category))
 

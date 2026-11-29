@@ -11,7 +11,8 @@ APPROVER = 4004
 
 async def send_in(h, kind, cat, text="سلام، مشکل دارم", uid=USER):
     await h.press(f"tk:new:{kind}", uid=uid)
-    await h.press(f"tk:cat:{kind}:{cat}", uid=uid)
+    if kind != "pm":                                         # a personal message has no category picker
+        await h.press(f"tk:cat:{kind}:{cat}", uid=uid)
     await h.say(text, uid=uid)
 
 
@@ -19,8 +20,8 @@ async def ticket(h, tid=1):
     return await h.ctx.db.fetchone("SELECT * FROM tickets WHERE id=?", (tid,))
 
 
-async def test_every_section_asks_for_one_of_the_three_categories(h):
-    for kind in ("feature", "bug", "pm"):
+async def test_feature_and_bug_ask_for_one_of_the_three_categories(h):
+    for kind in ("feature", "bug"):
         await h.press(f"tk:new:{kind}")
         cats = [b for b in buttons(h) if b[1].startswith("tk:cat:")]
         assert [b[0] for b in cats] == ["🤖 بات", "🔄 مهاجرت", "🎨 تمپلیت"]
@@ -55,17 +56,33 @@ async def test_follow_up_messages_join_the_same_item_and_a_new_request_opens_a_n
     assert (await ticket(h, 2))["category"] == "template"
 
 
-async def test_personal_messages_continue_the_open_conversation_of_the_category(h):
-    await send_in(h, "pm", "bot", "سلام")
+async def test_personal_message_has_no_category_and_continues_the_open_conversation(h):
+    await h.press("tk:new:pm")
+    assert "پیام خود را بنویسید" in h.screen()[0]
+    assert not any(c.startswith("tk:cat:") for c in callbacks(h))                       # straight to writing
+    await h.say("سلام")
+    assert "#1" in h.screen()[0]
     await h.press("menu:home")
     await h.press("tk:new:pm")
-    await h.press("tk:cat:pm:bot")
     assert "باز است" in h.screen()[0] and "tk:close:1" in callbacks(h)
     await h.say("ادامه‌ی گفتگو")
-    await send_in(h, "pm", "migration", "موضوع دیگر")
     rows = await h.ctx.db.fetchall("SELECT id, category FROM tickets ORDER BY id")
-    assert [(r["id"], r["category"]) for r in rows] == [(1, "bot"), (2, "migration")]
+    assert [(r["id"], r["category"]) for r in rows] == [(1, "general")]
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM ticket_msgs WHERE ticket_id=1") == 2
+    await h.press("tk:cat:pm:bot")                           # an old category button joins the same conversation
+    assert "باز است" in h.screen()[0] and "tk:close:1" in callbacks(h)
+
+
+async def test_personal_messages_without_categories_in_my_messages_and_admin_queue(h):
+    await send_in(h, "pm", None, "سلام")
+    await h.press("tk:mk:pm")
+    assert "tk:v:1" in callbacks(h) and back_of(h) == "tk:mine"      # no category level
+    await h.press("tk:v:1")
+    assert back_of(h) == "tk:mk:pm"
+    await h.press("tka:k:pm", uid=OWNER)
+    assert "tka:v:1:Lpaoh0" in callbacks(h) and back_of(h) == "adm:home"
+    await h.press("tka:v:1:Lpaoh0", uid=OWNER)
+    assert back_of(h) == "tka:l:pm:all:o:0:h"
 
 
 async def test_open_limit_and_flood_limit(h):
@@ -173,14 +190,13 @@ async def test_admin_lists_are_filtered_by_kind_and_category(h):
     assert back_of(h) == "tka:l:feature:all:o:0:h"
 
 
-async def test_admin_direct_message_becomes_a_personal_conversation_in_a_category(h):
+async def test_admin_direct_message_becomes_a_personal_conversation(h):
     await h.say("/start")
     await h.press(f"usr:{USER}:msg", uid=OWNER)
-    assert [b[1] for b in buttons(h)][:3] == [f"usrm:{USER}:bot", f"usrm:{USER}:migration", f"usrm:{USER}:template"]
-    await h.press(f"usrm:{USER}:template", uid=OWNER)
+    assert "پیام خود را بفرستید" in h.screen()[0]                  # no category to pick
     await h.say("سلام از MrClock", uid=OWNER)
     t = await ticket(h)
-    assert (t["kind"], t["category"], t["status"]) == ("pm", "template", "answered")
+    assert (t["kind"], t["category"], t["status"]) == ("pm", "general", "answered")
     assert any("سلام از MrClock" in d.get("text", "") for d in sent_to(h, USER))
 
 

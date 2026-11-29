@@ -14,7 +14,7 @@ from aiogram.types import CallbackQuery, Message
 from ...context import AppContext
 from ...core import jdate
 from ...core.htmlutil import esc
-from ...core.ticket_defaults import CATEGORIES
+from ...core.ticket_defaults import PM_CATEGORY
 from ...core.utils import ascii_digits, fmt_usd
 from ...services import tickets
 from ...services.tickets import CAT_NAME, KIND_ICON, STATUS_NAMES
@@ -122,8 +122,7 @@ async def cb_user(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
         await ctx.db.execute("UPDATE users SET banned=1-banned WHERE id=?", (uid,))
         await ctx.audit(cb.from_user.id, "ban_toggle", str(uid))
     elif action == "msg":
-        cats = [ab(CAT_NAME[c], origins.fit(f"usrm:{uid}:{c}", origin)) for c in CATEGORIES]
-        return await show(cb, "📨 پیام شما در کدام دسته‌بندی ثبت شود؟", kb(cats, [ab("🔙 بازگشت", profile_cb(uid, origin))]))
+        return await ask_message(cb, state, uid, PM_CATEGORY, origin, back=profile_cb(uid, origin))
     elif action == "tk":
         return await user_tickets(cb, ctx, uid, origin)
     await detail(cb, ctx, uid, origin)
@@ -134,10 +133,15 @@ async def cb_msg_category(cb: CallbackQuery, ctx: AppContext, state: FSMContext)
     parts = cb.data.split(":")
     uid, cat = int(parts[1]), parts[2]
     origin = parts[3] if len(parts) > 3 and _ORIGIN.match(parts[3]) else ""
-    await ask(cb, state, "usr_msg", f"📨 پیام خود را بفرستید (دسته: {CAT_NAME[cat]}).\n"
+    await ask_message(cb, state, uid, cat, origin, back=profile_cb(uid, origin))
+
+
+async def ask_message(cb: CallbackQuery, state: FSMContext, uid: int, cat: str, origin: str, back: str) -> None:
+    """An admin writes to a user first; it is filed as a personal message (no category to pick)."""
+    await ask(cb, state, "usr_msg", "📨 پیام خود را بفرستید.\n"
               "متن، عکس، فایل، ویس... قالب‌بندی حفظ می‌شود.\n"
               "<i>کاربر می‌تواند با دکمه‌ی «پاسخ» جواب بدهد؛ گفتگو در «پیام‌های شخصی» ثبت می‌شود.</i>",
-              profile_cb(uid, origin, "msg"), uid=uid, cat=cat, origin=origin)
+              back, uid=uid, cat=cat, origin=origin)
 
 
 @on_input("usr_msg")
@@ -145,7 +149,7 @@ async def in_msg(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> N
     if not tickets.content_type(msg):
         await flash(msg, "⚠️ این نوع پیام قابل ارسال نیست.")
     else:
-        tid = await tickets.admin_message(msg.bot, ctx, d["uid"], d.get("cat", "bot"), msg)
+        tid = await tickets.admin_message(msg.bot, ctx, d["uid"], d.get("cat", PM_CATEGORY), msg)
         await flash(msg, f"✅ ارسال شد (گفتگوی #{tid})." if tid else "❌ ارسال نشد (کاربر ربات را بلاک کرده).")
         await ctx.audit(msg.from_user.id, "dm_user", str(d["uid"]))
     await detail(msg, ctx, d["uid"], d.get("origin", ""))

@@ -143,14 +143,14 @@ async def test_media_goes_above_a_moved_card(h):
 async def test_my_messages_is_in_the_user_menu_and_categorised(h):
     await h.say("/start")
     assert "tk:mine" in callbacks(h)
-    await h.press("tk:new:pm")
-    await h.press("tk:cat:pm:template")
+    await h.press("tk:new:feature")
+    await h.press("tk:cat:feature:template")
     await h.say("سلام")
     await h.press("tk:mine")
-    assert "tk:mk:pm" in callbacks(h)
-    await h.press("tk:mk:pm")
-    assert "tk:ml:pm:template:0" in callbacks(h)
-    await h.press("tk:ml:pm:template:0")
+    assert "tk:mk:feature" in callbacks(h)
+    await h.press("tk:mk:feature")
+    assert "tk:ml:feature:template:0" in callbacks(h)
+    await h.press("tk:ml:feature:template:0")
     assert "tk:v:1" in callbacks(h)
 
 
