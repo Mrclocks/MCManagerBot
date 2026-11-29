@@ -204,3 +204,26 @@ async def test_main_menu_wipes_everything_before_it_in_both_chats(h):
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM tracked WHERE chat_id=? AND kind='card'", (OWNER,), 0)
     await h.say("/start", uid=OWNER)
     assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM tracked WHERE chat_id=? AND kind='card'", (OWNER,), 0)
+
+
+async def test_appearance_is_organised_by_section(h):
+    await h.press("adm:c:look", uid=OWNER)
+    cbs = callbacks(h)
+    assert cbs[0] == "adm:menu:0" and {"adm:lk:home", "adm:lk:feature", "adm:lk:donate", "adm:bp"} <= set(cbs)
+    await h.press("adm:lk:donate", uid=OWNER)
+    cbs = callbacks(h)
+    menu_item = await h.ctx.db.scalar("SELECT id FROM menu_items WHERE kind='donate'")
+    assert cbs[0] == f"adm:mi:{menu_item}"                               # the section's main-menu button
+    texts = [c for c in cbs if c.startswith("adm:tx:")]
+    assert texts[:3] == ["adm:tx:dn_intro", "adm:tx:dn_ask_amount", "adm:tx:dn_request"]   # in the user's order
+    assert "adm:tx:dn_off" not in cbs and "adm:ub:dn_paid" in cbs and "adm:lk:donate:s" in cbs
+    await h.press("adm:lk:donate:s", uid=OWNER)                         # rarely edited: system messages
+    assert "adm:tx:dn_off" in callbacks(h) and "adm:tx:dn_intro" not in callbacks(h)
+    await h.press("adm:tx:dn_off", uid=OWNER)
+    assert [b for b in buttons(h) if b[0].startswith("🔙")][0][1] == "adm:lk:donate:s"
+    await h.press("adm:ub:dn_paid", uid=OWNER)
+    assert [b for b in buttons(h) if b[0].startswith("🔙")][0][1] == "adm:lk:donate"
+    await h.press("adm:tx", uid=OWNER)                                 # old entry points land on the new screens
+    assert "adm:lk:feature" in callbacks(h)
+    await h.press("adm:txg:pay_dn", uid=OWNER)
+    assert "adm:tx:dn_intro" in callbacks(h)

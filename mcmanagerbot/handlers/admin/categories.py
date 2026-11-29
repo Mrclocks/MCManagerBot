@@ -149,5 +149,8 @@ async def cb_cat(cb: CallbackQuery, ctx: AppContext, role: str | None) -> None:
     if cat == "home":
         from .panel import panel_screen
         return await panel_screen(cb, ctx, role)
+    if cat == "look" and visible(role, cat):
+        from .look_ui import look_screen
+        return await look_screen(cb, ctx)
     if cat in CATEGORIES and visible(role, cat):
         await cat_screen(cb, ctx, role, cat)

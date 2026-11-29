@@ -7,11 +7,12 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
-from ...core.texts import GROUPS, TEXT_DEFS
+from ...core.texts import TEXT_DEFS
 from ...core.htmlutil import esc, source_block, typed_html, var_lines
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
+from .look_ui import look_screen, section_of_group, section_screen, text_back
 
 router = guard(Router(name="admin-texts"), "settings")
 
@@ -20,20 +21,13 @@ PART_NAME = {"head": "تیتر", "body": "توضیحات", "all": "کل متن"}
 
 @router.callback_query(F.data == "adm:tx")
 async def cb_groups(cb: CallbackQuery, ctx: AppContext) -> None:
-    present = [g for g in GROUPS if any(d.group == g for d in TEXT_DEFS.values())]
-    rows = [[ab(GROUPS[g], f"adm:txg:{g}")] for g in present] + [[ab("🔙 بازگشت", "adm:c:look")]]
-    await show(cb, "✍️ <b>متن‌های ربات</b>\nمتن همه‌ی پیام‌های ربات را می‌توانید تغییر دهید؛ تیتر و توضیحات هر پیام "
-                   "جداگانه ویرایش می‌شود.\nبولد، لینک و ایموجی پریمیوم حفظ می‌شود.\n\n"
-                   "<i>متن دکمه‌ها از بخش «دکمه‌ها» ویرایش می‌شود.</i>", kb(*rows))
+    """Texts are organised by section in 🎨 appearance."""
+    await look_screen(cb, ctx)
 
 
 @router.callback_query(F.data.startswith("adm:txg:"))
 async def cb_group(cb: CallbackQuery, ctx: AppContext) -> None:
-    g = cb.data.split(":")[2]
-    rows = [[ab(("✏️ " if ctx.texts.is_custom(d.key) else "") + d.title, f"adm:tx:{d.key}")]
-            for d in TEXT_DEFS.values() if d.group == g]
-    rows.append([ab("🔙 بازگشت", "adm:tx")])
-    await show(cb, f"{GROUPS.get(g, g)}\nیک متن را انتخاب کنید (✏️ = ویرایش‌شده):", kb(*rows))
+    await section_screen(cb, ctx, section_of_group(cb.data.split(":")[2]))
 
 
 async def item_screen(event, ctx: AppContext, key: str) -> None:
@@ -52,7 +46,7 @@ async def item_screen(event, ctx: AppContext, key: str) -> None:
     rows.append([ab("📝 ویرایش کل متن", f"{base}:edit")])
     if ctx.texts.is_custom(key):
         rows.append([ab("♻️ بازگشت به پیش‌فرض", f"{base}:reset")])
-    rows.append([ab("🔙 بازگشت", f"adm:txg:{d.group}")])
+    rows.append([ab("🔙 بازگشت", text_back(key))])
     await show(event, body, kb(*rows))
 
 

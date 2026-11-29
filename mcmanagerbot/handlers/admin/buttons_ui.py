@@ -6,37 +6,25 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
-from ...core.buttons import BTN_DEFS, GROUPS, STYLE_ICON, STYLE_NAME, next_style
+from ...core.buttons import BTN_DEFS, STYLE_ICON, STYLE_NAME, next_style
 from ...core.htmlutil import esc, first_custom_emoji, var_lines
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
+from .look_ui import button_back, look_screen, section_of_group, section_screen
 
 router = guard(Router(name="admin-buttons"), "settings")
 
 
 @router.callback_query(F.data == "adm:ub")
 async def cb_groups(cb: CallbackQuery, ctx: AppContext) -> None:
-    present = [g for g in GROUPS if any(d.group == g for d in BTN_DEFS.values())]
-    rows = [[ab(GROUPS[g], f"adm:ubg:{g}")] for g in present]
-    rows.append([ab("🔙 بازگشت", "adm:c:look")])
-    await show(cb, "🔘 <b>دکمه‌های ربات</b>\nمتن و رنگ هر دکمه‌ای را که ربات زیر پیام‌ها می‌گذارد تغییر دهید. "
-                   "ایموجی پریمیوم را همراه متن دکمه بفرستید تا آیکون دکمه شود.\n\n"
-                   "<i>تلگرام فقط ۴ حالت رنگ می‌دهد: پیش‌فرض، آبی، سبز، قرمز.</i>\n"
-                   "<i>متن پیام‌ها از بخش «متن‌ها» ویرایش می‌شود.</i>", kb(*rows))
+    """Buttons are organised by section in 🎨 appearance."""
+    await look_screen(cb, ctx)
 
 
 @router.callback_query(F.data.startswith("adm:ubg:"))
 async def cb_group(cb: CallbackQuery, ctx: AppContext) -> None:
-    g = cb.data.split(":")[2]
-    rows = []
-    for d in BTN_DEFS.values():
-        if d.group != g:
-            continue
-        mark = "✏️ " if ctx.buttons.is_custom(d.key) else ""
-        rows.append([ab(f"{mark}{d.title}", f"adm:ub:{d.key}")])
-    rows.append([ab("🔙 بازگشت", "adm:ub")])
-    await show(cb, f"{GROUPS.get(g, g)}\nیک دکمه را انتخاب کنید (✏️ = شخصی‌سازی شده):", kb(*rows))
+    await section_screen(cb, ctx, section_of_group(cb.data.split(":")[2]))
 
 
 async def item_screen(event, ctx: AppContext, key: str) -> None:
@@ -55,7 +43,7 @@ async def item_screen(event, ctx: AppContext, key: str) -> None:
     ]
     if b.is_custom(key):
         rows.append([ab("♻️ بازگشت به پیش‌فرض", f"{base}:reset")])
-    rows.append([ab("🔙 بازگشت", f"adm:ubg:{d.group}")])
+    rows.append([ab("🔙 بازگشت", button_back(key))])
     await show(event, text, kb(*rows))
 
 

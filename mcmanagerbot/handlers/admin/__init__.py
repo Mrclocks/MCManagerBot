@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from aiogram import Router
 
-from . import (admins, backup_ui, broadcast_ui, buttons_ui, categories, force_join_ui, inbox_ui, inputs, menu_editor,
+from . import (admins, backup_ui, broadcast_ui, buttons_ui, categories, force_join_ui, inbox_ui, inputs, look_ui, menu_editor,
                panel, payreq_ui, settings, stats_ui, texts_ui, tickets_ui, users_ui, wallets_ui)
 
 
 def build_admin_router() -> Router:
     root = Router(name="admin")
     for mod in (panel, inbox_ui, categories, payreq_ui, tickets_ui, stats_ui, users_ui, broadcast_ui, backup_ui, wallets_ui,
-                force_join_ui, menu_editor, buttons_ui, texts_ui, admins, settings, inputs):
+                force_join_ui, look_ui, menu_editor, buttons_ui, texts_ui, admins, settings, inputs):
         root.include_router(mod.router)
     root.include_router(payreq_ui.create_router)
     root.include_router(stats_ui.log_router)
