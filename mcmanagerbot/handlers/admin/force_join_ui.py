@@ -30,12 +30,22 @@ async def list_screen(event, ctx: AppContext) -> None:
     lines = ["📣 <b>عضویت اجباری کانال</b>", "",
              f"وضعیت: {'🟢 روشن' if on else '⚪️ خاموش'}",
              "کاربران تا عضو همه‌ی کانال‌های فعال نشوند نمی‌توانند از ربات استفاده کنند (ادمین‌ها معاف‌اند).",
-             "<i>ربات باید در هر کانال ادمین باشد تا بتواند عضویت را بررسی کند.</i>"]
+             "<i>ربات باید در هر کانال ادمین باشد تا بتواند عضویت را بررسی کند.</i>",
+             "<i>👮 ادمین‌های ربات (از جمله شما) معاف‌اند و این صفحه را نمی‌بینند؛ برای امتحان از یک حساب عادی "
+             "یا دکمه‌ی «🧪 تست با آیدی کاربر» استفاده کنید.</i>"]
     if not chans:
         lines.append("\n⚠️ هیچ کانالی ثبت نشده.")
-    rows = [[ab(f"{'' if c.get('enabled', True) else '🚫 '}{c.get('title') or c['chat']}", f"adm:fj:{i}")]
+    for c in chans:
+        err = force_join.errors.get(c["chat"])
+        if err and c.get("enabled", True):
+            lines.append(f"\n❌ <b>{esc(c.get('title') or c['chat'])}</b>: عضویت قابل بررسی نیست و کاربران بدون "
+                         f"بررسی وارد می‌شوند.\n<code>{esc(err[:150])}</code>")
+    rows = [[ab(f"{'' if c.get('enabled', True) else '🚫 '}{'❌ ' if c['chat'] in force_join.errors else ''}"
+                f"{c.get('title') or c['chat']}", f"adm:fj:{i}")]
             for i, c in enumerate(chans)]
     rows.append([ab("⚪️ خاموش کردن عضویت اجباری" if on else "🟢 روشن کردن عضویت اجباری", "adm:fj:onoff")])
+    if chans:
+        rows.append([ab("🧪 تست با آیدی کاربر", "adm:fj:try")])
     if len(chans) < MAX_CHANNELS:
         rows.append([ab("➕ افزودن کانال", "adm:fj:add")])
     rows.append([ab("🔙 بازگشت", "adm:c:sys")])
@@ -45,6 +55,49 @@ async def list_screen(event, ctx: AppContext) -> None:
 @router.callback_query(F.data == "adm:fj")
 async def cb_list(cb: CallbackQuery, ctx: AppContext) -> None:
     await list_screen(cb, ctx)
+
+
+@router.callback_query(F.data == "adm:fj:try")
+async def cb_try(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    await ask(cb, state, "fj_try", "🧪 آیدی عددی یک کاربر را بفرستید (یا یک پیام از او فوروارد کنید) تا ببینید "
+              "تلگرام عضویت او را در هر کانال چه گزارش می‌دهد و آیا صفحه‌ی عضویت اجباری را می‌بیند.", "adm:fj")
+
+
+STATUS_FA = {"creator": "👑 سازنده", "administrator": "🛡 ادمین", "member": "✅ عضو", "left": "🚪 عضو نیست",
+             "kicked": "⛔️ اخراج‌شده"}
+
+
+@on_input("fj_try")
+async def in_try(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    origin = getattr(msg, "forward_origin", None)
+    uid = getattr(getattr(origin, "sender_user", None), "id", None)
+    text = (msg.text or "").strip()
+    if uid is None and text.lstrip("-").isdigit():
+        uid = int(text)
+    if uid is None:
+        await flash(msg, "⚠️ یک آیدی عددی بفرستید.")
+        return await list_screen(msg, ctx)
+    lines = [f"🧪 <b>تست عضویت اجباری</b> — <code>{uid}</code>", ""]
+    stopped = False
+    for c in force_join.channels(ctx):
+        name = esc(c.get("title") or c["chat"])
+        try:
+            st = await force_join.status(msg.bot, c["chat"], uid)
+        except TelegramAPIError as e:
+            lines.append(f"❌ {name}: قابل بررسی نیست — <code>{esc(str(e)[:150])}</code> (کاربر بدون بررسی وارد می‌شود)")
+            continue
+        joined = st in force_join.JOINED
+        stopped |= not joined
+        lines.append(f"{'✅' if joined else '⛔️'} {name}: {STATUS_FA.get(st, st)}")
+    role = await ctx.role_of(uid)
+    lines.append("")
+    if role:
+        lines.append("👮 این کاربر ادمین ربات است و از عضویت اجباری معاف است.")
+    elif not force_join.active(ctx):
+        lines.append("⚪️ عضویت اجباری خاموش است؛ کاربر صفحه‌ی عضویت را نمی‌بیند.")
+    else:
+        lines.append("➡️ این کاربر صفحه‌ی عضویت اجباری را " + ("<b>می‌بیند</b>." if stopped else "<b>نمی‌بیند</b> (عضو است)."))
+    await show(msg, "\n".join(lines), kb([ab("🧪 تست کاربر دیگر", "adm:fj:try")], [ab("🔙 بازگشت", "adm:fj")]))
 
 
 @router.callback_query(F.data == "adm:fj:onoff")
@@ -76,8 +129,11 @@ async def access_report(event, ctx: AppContext, chat: str) -> str:
         me = await event.bot.get_me()
         member = await event.bot.get_chat_member(chat, me.id)
     except TelegramAPIError as e:
-        return f"❌ ربات به این کانال دسترسی ندارد: <code>{esc(str(e)[:150])}</code>"
+        force_join.errors[chat] = str(e)
+        return (f"❌ ربات به این کانال دسترسی ندارد: <code>{esc(str(e)[:150])}</code>\n\n"
+                "شناسه‌ی کانال را بررسی کنید (یوزرنیم مثل @MyChannel یا آیدی عددی ‎-100...‎ برای کانال خصوصی).")
     if member.status in ("administrator", "creator"):
+        force_join.errors.pop(chat, None)
         return "✅ ربات ادمین کانال است و می‌تواند عضویت را بررسی کند."
     return "⚠️ ربات ادمین این کانال نیست؛ عضویت قابل بررسی نیست. ربات را ادمین کانال کنید."
 

@@ -20,12 +20,15 @@ from ..ui import ab, kb, send
 log = logging.getLogger("mcmanagerbot.force_join")
 
 JOINED = {"member", "administrator", "creator"}
-MEMBER_TTL = 600                 # seconds a positive membership answer is trusted
+MEMBER_TTL = 60                  # seconds a positive membership answer is trusted (/start always re-checks)
 ALERT_GAP = 3600                 # at most one "cannot check the channel" warning per channel and hour
 CACHE_LIMIT = 50000
 
 _members: dict[tuple[int, str], float] = {}
 _alerts: dict[str, float] = {}
+# channel -> the last error of a membership check (cleared by the next successful check). While a channel has one,
+# its members are NOT checked (users are let in), so the admin panel shows it until it is fixed.
+errors: dict[str, str] = {}
 _USERNAME = re.compile(r"^@?([A-Za-z][A-Za-z0-9_]{3,31})$")
 _LINK = re.compile(r"^(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z][A-Za-z0-9_]{3,31})/?$")
 
@@ -57,6 +60,7 @@ def forget(user_id: int | None = None) -> None:
     if user_id is None:
         _members.clear()
         _alerts.clear()
+        errors.clear()
         return
     for key in [k for k in _members if k[0] == user_id]:
         _members.pop(key, None)
@@ -81,18 +85,28 @@ async def _alert_owners(bot: Bot, ctx: AppContext, chat: str, error: str) -> Non
             _alert_msgs[owner] = sent.message_id
 
 
+async def status(bot: Bot, chat: str, user_id: int) -> str:
+    """The user's membership status in a channel as Telegram reports it (raises TelegramAPIError)."""
+    member = await bot.get_chat_member(chat, user_id)
+    if member.status == "restricted":
+        return "member" if getattr(member, "is_member", False) else "left"
+    return member.status
+
+
 async def is_member(bot: Bot, ctx: AppContext, user_id: int, chat: str) -> bool:
     key = (user_id, chat)
     now = time.monotonic()
     if _members.get(key, 0) > now:
         return True
     try:
-        member = await bot.get_chat_member(chat, user_id)
+        st = await status(bot, chat, user_id)
     except TelegramAPIError as e:
         log.warning("cannot check membership of %s in %s: %s", user_id, chat, e)
+        errors[chat] = str(e)
         await _alert_owners(bot, ctx, chat, str(e))
         return True                                   # fail open: a broken setup must not lock every user out
-    joined = member.status in JOINED or (member.status == "restricted" and bool(getattr(member, "is_member", False)))
+    errors.pop(chat, None)
+    joined = st in JOINED
     if joined:
         if len(_members) > CACHE_LIMIT:
             _members.clear()

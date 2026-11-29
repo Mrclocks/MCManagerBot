@@ -46,6 +46,10 @@ async def panel_screen(event: Message | CallbackQuery, ctx: AppContext, role: st
         lines += ["", "🔔 <b>منتظر شما:</b>"] + waiting
     if can(role, "settings") and ctx.settings.get("force_join_enabled") and not force_join.channels(ctx):
         lines += ["", "⚠️ عضویت اجباری روشن است ولی هیچ کانال فعالی ثبت نشده."]
+    broken = [c["chat"] for c in force_join.channels(ctx) if c["chat"] in force_join.errors]
+    if can(role, "settings") and force_join.active(ctx) and broken:
+        lines += ["", f"⚠️ <b>عضویت اجباری کار نمی‌کند:</b> ربات نمی‌تواند عضویت {', '.join(broken)} را بررسی کند؛ "
+                      "کاربران بدون بررسی وارد می‌شوند. «⚙️ سیستم ← 📣 عضویت اجباری» را ببینید."]
     await show(event, "\n".join(lines), kb(*rows))
 
 

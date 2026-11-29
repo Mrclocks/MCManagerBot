@@ -93,3 +93,34 @@ def test_channel_references_are_parsed_strictly():
     assert force_join.parse_chat("-1001234567890") == "-1001234567890"
     assert force_join.parse_chat("hello world") is None
     assert force_join.parse_chat("https://evil.example/MrClockHub") is None
+
+
+async def test_start_always_rechecks_a_user_who_left(h):
+    await h.say("/start")
+    assert "خوش آمدید" in h.screen()[0]                            # a member (cached as one)
+    h.session.member_status[USER] = "left"
+    await h.say("/start")
+    assert "عضویت در کانال" in h.screen()[0]                        # left the channel: stopped at once
+
+
+async def test_a_failing_check_is_shown_on_the_panel_and_the_channel_screen(h):
+    h.session.fail_member = "Bad Request: chat not found"
+    await h.say("/start")
+    await h.say("/admin", uid=OWNER)
+    assert "عضویت اجباری کار نمی‌کند" in h.screen()[0] and "@MrClockHub" in h.screen()[0]
+    await h.press("adm:fj", uid=OWNER)
+    assert "chat not found" in h.screen()[0] and "معاف" in h.screen()[0]
+    h.session.fail_member = None
+    await h.say("/start", uid=3003)                                   # the next good check clears it
+    await h.say("/admin", uid=OWNER)
+    assert "عضویت اجباری کار نمی‌کند" not in h.screen()[0]
+
+
+async def test_owner_tests_a_user_id(h):
+    h.session.member_status[USER] = "left"
+    await h.press("adm:fj:try", uid=OWNER)
+    await h.say(str(USER), uid=OWNER)
+    assert "عضو نیست" in h.screen()[0] and "<b>می‌بیند</b>" in h.screen()[0]
+    await h.press("adm:fj:try", uid=OWNER)
+    await h.say(str(OWNER), uid=OWNER)
+    assert "معاف" in h.screen()[0]

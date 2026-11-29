@@ -101,6 +101,7 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, role: str | None, state: F
 @router.callback_query(F.data == "fj:check")
 async def cb_joined(cb: CallbackQuery, ctx: AppContext, role: str | None, state: FSMContext) -> None:
     """"I've joined": check again (no cached "not a member" answers exist) and open the menu when it is true."""
+    force_join.forget(cb.from_user.id)
     chans = await force_join.missing(cb.bot, ctx, cb.from_user.id) if role is None else []
     if chans:
         await cb.answer(plain(ctx.texts.get("force_join_missing")), show_alert=True)

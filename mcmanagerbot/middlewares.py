@@ -45,6 +45,11 @@ class CoreMiddleware(BaseMiddleware):
         text = (getattr(event, "text", None) or "").strip()
         return text.split("@")[0].split(" ")[0] == "/claim"
 
+    @staticmethod
+    def _is_start(event: TelegramObject) -> bool:
+        text = (getattr(event, "text", None) or "").strip()
+        return isinstance(event, Message) and text.split("@")[0].split(" ")[0] == "/start"
+
     async def _handle(self, handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
                       event: TelegramObject, data: dict[str, Any], user) -> Any:
         chat = data.get("event_chat")
@@ -89,6 +94,8 @@ class CoreMiddleware(BaseMiddleware):
 
         # forced channel membership (admins exempt): nothing else works until the user has joined
         if role is None and not is_edit and not self._join_exempt(event) and force_join.active(ctx):
+            if self._is_start(event):
+                force_join.forget(user.id)                # entering the bot: always ask Telegram again
             chans = await force_join.missing(event.bot, ctx, user.id)
             if chans:
                 if isinstance(event, CallbackQuery):
