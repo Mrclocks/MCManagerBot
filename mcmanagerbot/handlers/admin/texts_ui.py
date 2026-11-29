@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
 from ...core.texts import GROUPS, TEXT_DEFS
-from ...core.htmlutil import esc, var_lines
+from ...core.htmlutil import esc, source_block, typed_html, var_lines
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
@@ -63,7 +63,12 @@ def edit_prompt(ctx: AppContext, key: str, part: str) -> str:
     lines = [f"✏️ <b>{PART_NAME[part]}</b> — {esc(d.title)}"]
     if d.variables:
         lines += ["", "شورت‌کدها (با لمس کپی می‌شوند و داخل متن کار می‌کنند):", var_lines(d.variables)]
-    lines += ["", "متن جدید را بفرستید.", "<i>بولد، ایتالیک، لینک و ایموجی پریمیوم حفظ می‌شود.</i>"]
+    current = {"head": head, "body": desc}.get(part, ctx.texts.raw(key))
+    block = source_block(current)
+    if current and len(block) + sum(map(len, lines)) < 3300:
+        lines += ["", "📋 متن فعلی (با لمس کپی می‌شود؛ ویرایش کنید و همان را بفرستید):", block]
+    lines += ["", "متن جدید را بفرستید.", "<i>بولد، ایتالیک، لینک و ایموجی پریمیوم حفظ می‌شود؛ "
+              "کد کپی‌شده‌ی بالا (مثل &lt;b&gt;...&lt;/b&gt;) هم همان قالب‌بندی را می‌سازد.</i>"]
     if part == "head":
         lines.append("<i>فقط خط اول پیام (تیتر) عوض می‌شود.</i>")
     elif part == "body":
@@ -97,9 +102,9 @@ async def in_edit(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> 
     else:
         part = d.get("part", "all")
         if part == "all":
-            await ctx.texts.set(d["key"], msg.html_text)
+            await ctx.texts.set(d["key"], typed_html(msg))
         else:
-            await ctx.texts.set_part(d["key"], part, msg.html_text)
+            await ctx.texts.set_part(d["key"], part, typed_html(msg))
         await ctx.audit(msg.from_user.id, "text_edit", d["key"])
     if d.get("ret"):                              # opened from the menu editor: go back there
         from .menu_editor import list_screen

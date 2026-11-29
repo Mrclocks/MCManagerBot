@@ -31,6 +31,36 @@ async def test_title_and_description_are_edited_apart(h):
     assert new_head == h.ctx.texts.parts("help")[0] and "کمک" in new_head and new_body == "فقط /start"
 
 
+async def test_edit_prompt_shows_the_current_text_to_copy_and_pasted_source_keeps_its_formatting(h):
+    await h.ctx.texts.set("help", '❓ <b>راهنما</b>\n\n<tg-emoji emoji-id="5368324170671202286">🔥</tg-emoji> متن {x}')
+    await h.press("adm:tx:help:edit", uid=OWNER)
+    shown = h.screen()[0]
+    assert "<pre>❓ &lt;b&gt;راهنما&lt;/b&gt;" in shown and "&lt;tg-emoji" in shown     # copyable source
+    await h.say('❓ <b>راهنمای جدید</b>\n<tg-emoji emoji-id="5368324170671202286">🔥</tg-emoji> متن', uid=OWNER)
+    assert h.ctx.texts.raw("help") == '❓ <b>راهنمای جدید</b>\n<tg-emoji emoji-id="5368324170671202286">🔥</tg-emoji> متن'
+    await h.press("adm:tx:help:body", uid=OWNER)                     # the description part: only that part is shown
+    assert "<pre>&lt;tg-emoji" in h.screen()[0] and "<pre>❓" not in h.screen()[0]
+    await h.press("adm:tx:help:edit", uid=OWNER)
+    await h.say("a < b و <b>باز", uid=OWNER)                           # not valid HTML: taken as plain text
+    assert h.ctx.texts.raw("help") == "a &lt; b و &lt;b&gt;باز"
+    await h.press("adm:tx:help:edit", uid=OWNER)                     # bare & and > are escaped, entities stay
+    await h.say("<b>A & B</b> -> &lt;ok&gt;", uid=OWNER)
+    assert h.ctx.texts.raw("help") == "<b>A &amp; B</b> -&gt; &lt;ok&gt;"
+    await h.press("adm:tx:help:edit", uid=OWNER)                     # pasted as one code block: still source
+    src = "<b>کد</b> {x}"
+    await h.say(src, uid=OWNER, entities=[{"type": "pre", "offset": 0, "length": len(src)}])
+    assert h.ctx.texts.raw("help") == src
+
+
+async def test_menu_text_edit_shows_the_current_text(h):
+    sub = await h.ctx.db.execute("INSERT INTO menu_items(parent_id, kind, title, payload, sort) "
+                                 "VALUES(NULL,'submenu','📂 بیشتر','<i>قبلی</i>',60)")
+    await h.press(f"adm:mi:{sub}:content", uid=OWNER)
+    assert "<pre>&lt;i&gt;قبلی&lt;/i&gt;</pre>" in h.screen()[0]
+    await h.say("<i>جدید</i>", uid=OWNER)
+    assert await h.ctx.db.scalar("SELECT payload FROM menu_items WHERE id=?", (sub,)) == "<i>جدید</i>"
+
+
 async def test_submenu_has_its_own_text(h):
     sub = await h.ctx.db.execute("INSERT INTO menu_items(parent_id, kind, title, sort) VALUES(NULL,'submenu','📂 بیشتر',60)")
     await h.press(f"adm:mi:{sub}:content", uid=OWNER)

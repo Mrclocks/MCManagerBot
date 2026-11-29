@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery, Message
 from ... import menu as menu_svc
 from ...context import AppContext
 from ...core.buttons import STYLE_ICON, STYLE_NAME, next_style
-from ...core.htmlutil import esc, first_custom_emoji
+from ...core.htmlutil import esc, first_custom_emoji, source_block, typed_html
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
@@ -134,7 +134,7 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
                   "submenu": "✍️ متنی که بالای دکمه‌های این زیرمنو نمایش داده می‌شود را بفرستید.\n"
                              "قالب‌بندی (بولد، لینک، ایموجی پریمیوم...) حفظ می‌شود."}.get(
             r["kind"], "🔗 لینک جدید را بفرستید (http(s):// یا t.me/...).")
-        return await ask(cb, state, "mi_content", prompt, back, id=i)
+        return await ask(cb, state, "mi_content", with_current(prompt, r["payload"]), back, id=i)
     elif action == "del":
         if r["system"]:
             await cb.answer("این دکمه سیستمی است؛ فقط می‌توانید غیرفعالش کنید.", show_alert=True)
@@ -190,7 +190,7 @@ async def in_content(msg: Message, ctx: AppContext, d: dict, state: FSMContext) 
         else:
             await ctx.db.execute("UPDATE menu_items SET payload=? WHERE id=?", (norm_url(url), d["id"]))
     elif r:
-        await ctx.db.execute("UPDATE menu_items SET payload=? WHERE id=?", (msg.html_text, d["id"]))
+        await ctx.db.execute("UPDATE menu_items SET payload=? WHERE id=?", (typed_html(msg), d["id"]))
     await item_screen(msg, ctx, d["id"])
 
 
@@ -201,8 +201,17 @@ async def cb_menu_text(cb: CallbackQuery, ctx: AppContext, state: FSMContext) ->
     pid = int(cb.data.split(":")[2])
     if not pid:
         return await ask_edit(cb, ctx, state, "start", "all", back=_back(None), ret="0")
-    await ask(cb, state, "mi_content", "✍️ متنی که بالای دکمه‌های این زیرمنو نمایش داده می‌شود را بفرستید.\n"
-              "قالب‌بندی (بولد، لینک، ایموجی پریمیوم...) حفظ می‌شود.", _back(pid), id=pid)
+    current = await ctx.db.scalar("SELECT payload FROM menu_items WHERE id=?", (pid,), "")
+    await ask(cb, state, "mi_content", with_current("✍️ متنی که بالای دکمه‌های این زیرمنو نمایش داده می‌شود را بفرستید.\n"
+              "قالب‌بندی (بولد، لینک، ایموجی پریمیوم...) حفظ می‌شود.", current), _back(pid), id=pid)
+
+
+def with_current(prompt: str, current: str | None) -> str:
+    """The prompt + the current text/link as a tap-to-copy block, so it can be copied, changed and sent back."""
+    block = source_block(current or "")
+    if not current or len(prompt) + len(block) > 3800:
+        return prompt
+    return f"{prompt}\n\n📋 مقدار فعلی (با لمس کپی می‌شود):\n{block}"
 
 
 # ---------------- layout ----------------
@@ -283,6 +292,6 @@ async def in_new_content(msg: Message, ctx: AppContext, d: dict, state: FSMConte
             return await list_screen(msg, ctx, d["parent"] or None)
         payload = norm_url(url)
     else:
-        payload = msg.html_text
+        payload = typed_html(msg)
     i = await _create(ctx, d["parent"], d["kind"], d["title"], d["emoji_id"], payload)
     await item_screen(msg, ctx, i)

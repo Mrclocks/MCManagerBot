@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import re
+from html.parser import HTMLParser
 
 from aiogram.types import InlineKeyboardMarkup, Message
 
@@ -37,6 +38,87 @@ def first_custom_emoji(message: Message) -> tuple[str, str] | None:
             char = raw[ent.offset * 2:(ent.offset + ent.length) * 2].decode("utf-16-le")
             return ent.custom_emoji_id, char
     return None
+
+
+# ---- editing a text as its HTML source ------------------------------------------------------------------------
+# The admin gets the current text as copyable source (bold = <b>..</b>, premium emoji = <tg-emoji ...>); a message that
+# is such source (and nothing else formatted) is saved as it is, so a text can be copied, changed and sent back.
+_TG_TAGS = {"b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "a", "code", "pre", "tg-spoiler", "span",
+            "tg-emoji", "blockquote"}
+_LOOKS_HTML = re.compile(r"</?(?:%s)\b[^>]*>" % "|".join(re.escape(t) for t in _TG_TAGS))
+
+
+class _Check(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.stack: list[str] = []
+        self.ok = True
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in _TG_TAGS:
+            self.ok = False
+        self.stack.append(tag)
+
+    def handle_endtag(self, tag):
+        if not self.stack or self.stack.pop() != tag:
+            self.ok = False
+
+    def handle_startendtag(self, tag, attrs):
+        self.ok = False
+
+
+def is_tg_html(text: str) -> bool:
+    """True when `text` is Telegram HTML source: it has tags, every tag is a Telegram one, all of them are closed,
+    and no stray '<' is left over."""
+    if not _LOOKS_HTML.search(text) or "<" in _TAGS.sub("", text):
+        return False
+    p = _Check()
+    try:
+        p.feed(text)
+        p.close()
+    except Exception:                             # noqa: BLE001 - any parse problem = not HTML
+        return False
+    return p.ok and not p.stack
+
+
+def source_block(html_text: str) -> str:
+    """The text's HTML source as a tap-to-copy block."""
+    return f"<pre>{esc(html_text)}</pre>"
+
+
+def typed_html(msg: Message) -> str:
+    """What the admin meant: pasted HTML source is taken as it is, anything else as its own formatting."""
+    text = msg.text or ""
+    ents = msg.entities or []
+    whole_block = len(ents) == 1 and ents[0].type in ("pre", "code") and ents[0].offset == 0 \
+        and ents[0].length == len(text.encode("utf-16-le")) // 2
+    if (not ents or whole_block) and is_tg_html(text):
+        return _escape_between_tags(text.strip())
+    return msg.html_text
+
+
+_ENTITY = re.compile(r"&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);")
+
+
+def _escape_between_tags(source: str) -> str:
+    """Telegram rejects a bare & or > outside tags; escape those (existing entities like &lt; stay)."""
+    out, pos = [], 0
+    for m in _TAGS.finditer(source):
+        out.append(_escape_text(source[pos:m.start()]))
+        out.append(m[0])
+        pos = m.end()
+    out.append(_escape_text(source[pos:]))
+    return "".join(out)
+
+
+def _escape_text(part: str) -> str:
+    pieces, pos = [], 0
+    for m in _ENTITY.finditer(part):
+        pieces.append(part[pos:m.start()].replace("&", "&amp;").replace(">", "&gt;"))
+        pieces.append(m[0])
+        pos = m.end()
+    pieces.append(part[pos:].replace("&", "&amp;").replace(">", "&gt;"))
+    return "".join(pieces)
 
 
 def var_lines(variables: dict[str, str]) -> str:
