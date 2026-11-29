@@ -38,7 +38,7 @@ async def list_screen(event, ctx: AppContext) -> None:
     rows.append([ab("⚪️ خاموش کردن عضویت اجباری" if on else "🟢 روشن کردن عضویت اجباری", "adm:fj:onoff")])
     if len(chans) < MAX_CHANNELS:
         rows.append([ab("➕ افزودن کانال", "adm:fj:add")])
-    rows.append([ab("🔙 بازگشت", "adm:c:join")])
+    rows.append([ab("🔙 بازگشت", "adm:c:sys")])
     await show(event, "\n".join(lines), kb(*rows))
 
 

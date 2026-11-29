@@ -166,7 +166,7 @@ async def test_admin_lists_and_back_buttons(h):
     await h.press("adm:pq:h", uid=OWNER)
     assert back_of(h) == "adm:home"
     await h.press("adm:pq", uid=OWNER)
-    assert back_of(h) == "adm:c:pay"
+    assert back_of(h) == "adm:home"
     await h.press("prq:l:pending:0:h", uid=OWNER)
     assert "prq:v:1:lph0" in callbacks(h) and back_of(h) == "adm:pq:h"
     await h.press("prq:v:1:lph0", uid=OWNER)

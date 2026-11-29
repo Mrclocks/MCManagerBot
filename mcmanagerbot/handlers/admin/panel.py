@@ -26,17 +26,17 @@ def queue_button(label: str, count: int, cb: str):
 async def panel_screen(event: Message | CallbackQuery, ctx: AppContext, role: str) -> None:
     p = await counters.pending(ctx, role)
     rows = []
+    if can(role, "support") or can(role, "payments"):
+        rows.append([queue_button("📥 منتظر شما", p.total, "adm:in")])      # everything waiting, in one list
     if can(role, "support"):
         rows.append([queue_button(label, getattr(p, kind), f"tka:k:{kind}") for kind, label in QUEUES[:2]])
         rows.append([queue_button(QUEUES[2][1], p.pm, "tka:k:pm")]
                     + ([queue_button("💳 پرداخت‌ها", p.payments, "adm:pq:h")] if can(role, "payments") else []))
     elif can(role, "payments"):
         rows.append([queue_button("💳 پرداخت‌ها", p.payments, "adm:pq:h")])
-    if can(role, "stats"):
-        rows.append([ab("📊 آمار", "adm:stats")])
     cats = [ab(CATEGORIES[c][0], f"adm:c:{c}") for c in CATEGORIES if visible(role, c)]
     rows += [cats[i:i + 2] for i in range(0, len(cats), 2)]
-    rows.append([ab("🏠 منوی کاربر", "menu:home")])
+    rows.append(([ab("📊 آمار", "adm:stats")] if can(role, "stats") else []) + [ab("🏠 منوی کاربر", "menu:home")])
 
     lines = [f"🛠 <b>پنل مدیریت MrClock</b>  —  {ROLE_NAMES[role]}"]
     waiting = [f"• {label}: {getattr(p, kind)}" for kind, label in QUEUES if getattr(p, kind)]

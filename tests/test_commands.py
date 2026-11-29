@@ -15,12 +15,12 @@ async def test_default_commands_and_menu_button(h):
 async def test_admin_gets_extra_command_and_loses_it_when_removed(h):
     await commands.set_for_admin(h.bot, OWNER)
     d = h.session.last("SetMyCommands")
-    assert d["scope"]["chat_id"] == OWNER and d["commands"][-1]["command"] == "admin"
+    assert d["scope"]["chat_id"] == OWNER and [c["command"] for c in d["commands"]][-2:] == ["admin", "inbox"]
     await h.press("adm:adadd:555:admin", uid=OWNER)
     assert h.session.last("SetMyCommands")["scope"]["chat_id"] == 555
     await h.press("adm:ad:555:delok", uid=OWNER)
     last = h.session.last("SetMyCommands")                     # back to the ordinary list (no /admin)
-    assert last["scope"]["chat_id"] == 555 and "admin" not in [c["command"] for c in last["commands"]]
+    assert last["scope"]["chat_id"] == 555 and not {"admin", "inbox"} & {c["command"] for c in last["commands"]}
 
 
 async def test_section_commands_open_their_sections(h):

@@ -165,10 +165,13 @@ async def test_admin_counters_show_only_when_something_is_waiting(h):
     assert labels["tka:k:pm"][0] == "✉️ پیام شخصی (1)"
     await h.say("/start", uid=OWNER)
     assert button(h, "adm:home")[0] == "🛠 پنل مدیریت (3)"
-    await h.press("tka:k:feature", uid=OWNER)                     # per category
+    await h.press("tka:k:feature", uid=OWNER)                     # straight to the list; categories are tabs
     labels = {b[1]: b[0] for b in buttons(h)}
-    assert labels["tka:l:feature:bot:o:0:h"] == "🤖 بات (1)" and labels["tka:l:feature:migration:o:0:h"] == "🔄 مهاجرت"
-    assert labels["tka:l:feature:all:o:0:h"] == "📋 همه‌ی دسته‌ها (2)"
+    assert labels["tka:l:feature:all:o:0:h"] == "• 📋 (2)" and labels["tka:l:feature:bot:o:0:h"] == "🤖 (1)"
+    assert labels["tka:l:feature:migration:o:0:h"] == "🔄" and back_of(h) == "adm:home"
+    assert sum(c.startswith("tka:v:") for c in labels) == 2
+    await h.press("tka:l:feature:bot:o:0:h", uid=OWNER)
+    assert sum(b[1].startswith("tka:v:") for b in buttons(h)) == 1 and "• 🤖 (1)" in [b[0] for b in buttons(h)]
     await h.press("tka:r:1", uid=OWNER)                          # answered -> leaves the counter
     await h.say("ok", uid=OWNER)
     await h.say("/admin", uid=OWNER)
@@ -245,3 +248,38 @@ async def test_hostile_text_is_escaped_for_the_admin(h):
     await send_in(h, "feature", "bot", "<b>x</b> & <script>")
     await h.press("tka:v:1:c", uid=OWNER)
     assert "&lt;script&gt;" in h.screen()[0] and "<script>" not in h.screen()[0]
+
+
+async def test_inbox_lists_everything_waiting_oldest_first_and_comes_back(h):
+    await h.say("/inbox", uid=OWNER)
+    assert "چیزی منتظر شما نیست" in h.screen()[0]
+    await send_in(h, "bug", "bot", "اول")
+    await send_in(h, "pm", None, "دوم", uid=3003)
+    await h.ctx.db.execute("UPDATE tickets SET updated_at=id")          # #1 is the older one
+    await h.press("pay:amt:10")
+    await h.press("pay:paid:1")
+    await h.say("hash-222222")
+    await h.ctx.db.execute("UPDATE pay_requests SET updated_at=99999999999")
+    await h.say("/admin", uid=OWNER)
+    assert button(h, "adm:in")[0] == "📥 منتظر شما (3)"
+    await h.press("adm:in", uid=OWNER)
+    items = [b[1] for b in buttons(h) if not b[0].startswith("🔙")]
+    assert items == ["tka:v:1:i0", "tka:v:2:i0", "prq:v:1:i0"] and back_of(h) == "adm:home"
+    await h.press("tka:v:1:i0", uid=OWNER)
+    assert back_of(h) == "adm:in"
+    await h.press("prq:v:1:i0", uid=OWNER)
+    assert back_of(h) == "adm:in"
+    await h.press("tka:r:1:i0", uid=OWNER)                            # answered: it leaves the inbox
+    await h.say("ok", uid=OWNER)
+    await h.press("adm:in", uid=OWNER)
+    assert "tka:v:1:i0" not in callbacks(h)
+
+
+async def test_approver_inbox_has_only_payments(h):
+    await h.ctx.db.execute("INSERT INTO admins(user_id, role, added_at) VALUES(?, 'approver', 0)", (APPROVER,))
+    await send_in(h, "bug", "bot")
+    await h.press("pay:amt:10")
+    await h.press("pay:paid:1")
+    await h.say("hash-333333")
+    await h.press("adm:in", uid=APPROVER)
+    assert [b[1] for b in buttons(h) if not b[0].startswith("🔙")] == ["prq:v:1:i0"]

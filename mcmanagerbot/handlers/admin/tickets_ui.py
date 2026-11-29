@@ -16,11 +16,12 @@ from ...context import AppContext
 from ...core.htmlutil import esc
 from ...core.perms import can
 from ...core.ticket_defaults import CATEGORIES, PM_CATEGORY, has_categories
-from ...services import counters, payreq, tickets
+from ...services import payreq, tickets
 from ...services.counters import badge
 from ...services.tickets import CAT_NAME, KIND_ICON, KIND_NAME, STATUS_NAMES
 from ...ui import ab, flash, kb, show
 from . import origins
+from .inbox_ui import back_cb as inbox_back
 from .guards import guard
 from .inputs import ask, on_input
 
@@ -58,23 +59,16 @@ def back_of(origin: str, row) -> str:
         return origins.fit(f"usr:{first[1:]}:tk", rest)
     if first[:1] == "p" and first[1:].isdigit():
         return origins.fit(f"prq:v:{first[1:]}", rest or "c")
+    if first[:1] == "i" and first[1:].isdigit():
+        return inbox_back(first)
     return kind_cb(row["kind"]) if row else "adm:home"
 
 
 # ---- queues ---------------------------------------------------------------------------------------------------
 async def kind_screen(event, ctx: AppContext, kind: str, came_from: str = "h") -> None:
-    """One queue (e.g. bug reports): pick a category; counters show what is waiting. Personal messages have no
-    categories: their queue opens straight on the list of every conversation."""
-    if not has_categories(kind):
-        return await list_screen(event, ctx, kind, "all", "o", 0, came_from)
-    by_cat = await counters.open_by_category(ctx, kind)
-    total = sum(by_cat.values())
-    rows = [[ab(f"{CAT_NAME[c]}{badge(by_cat.get(c, 0))}", list_cb(kind, c, "o", 0, came_from)) for c in CATEGORIES],
-            [ab(f"📋 همه‌ی دسته‌ها{badge(total)}", list_cb(kind, "all", "o", 0, came_from))],
-            [ab("🔙 بازگشت", "adm:c:tickets" if came_from == "c" else "adm:home")]]
-    await show(event, f"{KIND_ICON[kind]} <b>{KIND_NAME[kind]}</b>\n\n"
-                      + (f"🔴 {total} مورد منتظر پاسخ است.\n" if total else "موردی منتظر پاسخ نیست.\n")
-                      + "دسته‌بندی را انتخاب کنید:", kb(*rows))
+    """One queue (e.g. bug reports): it opens straight on the conversations waiting for an answer, every category;
+    the categories are tabs on the list."""
+    await list_screen(event, ctx, kind, "all", "o", 0, came_from)
 
 
 @router.callback_query(F.data.regexp(r"^tka:k:(feature|bug|pm)(:c)?$"))
@@ -103,6 +97,14 @@ async def list_screen(event, ctx: AppContext, kind: str, cat: str, group: str, p
         n = await ctx.db.scalar(f"SELECT COUNT(*) FROM tickets t WHERE {w}", p, 0)
         tabs.append(ab(("• " if g == group else "") + label.split(" ", 1)[0] + badge(n), list_cb(kind, cat, g, 0, came_from)))
     buttons = [tabs]
+    if has_categories(kind):                       # category tabs, with the count of the current status tab
+        cat_tabs = []
+        for c in ("all", *CATEGORIES):
+            w, p = _where(kind, c, GROUPS[group][1])
+            n = await ctx.db.scalar(f"SELECT COUNT(*) FROM tickets t WHERE {w}", p, 0)
+            icon = "📋" if c == "all" else CAT_NAME[c].split(" ", 1)[0]
+            cat_tabs.append(ab(("• " if c == cat else "") + icon + badge(n), list_cb(kind, c, group, 0, came_from)))
+        buttons.append(cat_tabs)
     buttons += [[ab(f"#{r['id']} • {CAT_NAME[r['category']].split(' ', 1)[0]} • {r['first_name'] or r['user_id']} • "
                     f"{r['subject'][:25]}", f"tka:v:{r['id']}:{origin}")] for r in rows]
     nav = []
@@ -112,14 +114,11 @@ async def list_screen(event, ctx: AppContext, kind: str, cat: str, group: str, p
         nav.append(ab("▶️", list_cb(kind, cat, group, page + 1, came_from)))
     if nav:
         buttons.append(nav)
-    if has_categories(kind):
-        back = kind_cb(kind, came_from)
-    else:
-        back = "adm:c:tickets" if came_from == "c" else "adm:home"
-    buttons.append([ab("🔙 بازگشت", back)])
+    buttons.append([ab("🔙 بازگشت", "adm:home")])
     title = f"{KIND_ICON[kind]} <b>{KIND_NAME[kind]}</b>"
     if has_categories(kind):
         title += " — " + ("همه‌ی دسته‌ها" if cat == "all" else CAT_NAME[cat])
+        title += "\n<i>ردیف دوم: دسته‌بندی (📋 همه، 🤖 بات، 🔄 مهاجرت، 🎨 تمپلیت)</i>"
     await show(event, f"{title}\n{GROUPS[group][0]}: {total} مورد"
                + ("" if rows else "\n\n<i>موردی نیست.</i>"), kb(*buttons))
 

@@ -11,7 +11,7 @@ from aiogram.types import CallbackQuery, Message
 from ...context import AppContext
 from ...core.htmlutil import esc
 from ...core.utils import ascii_digits
-from .categories import SETTING_META, SETTINGS, CATEGORIES, cat_screen, settings_screen
+from .categories import SETTING_META, SETTINGS, CATEGORIES, SUB_SCREENS, cat_screen, settings_screen
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
@@ -26,7 +26,7 @@ def back_cat(key: str) -> str:
 @router.callback_query(F.data.regexp(r"^adm:ss:\w+$"))
 async def cb_ss(cb: CallbackQuery, ctx: AppContext) -> None:
     cat = cb.data.split(":")[2]
-    if cat in CATEGORIES:
+    if cat in CATEGORIES or cat in SUB_SCREENS:
         await settings_screen(cb, ctx, cat)
 
 

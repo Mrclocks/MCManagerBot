@@ -14,6 +14,7 @@ from ...core.utils import fmt_usd, parse_number
 from ...services import payreq, tickets
 from ...ui import ab, flash, kb, send, show
 from . import origins
+from .inbox_ui import back_cb as inbox_back
 from .guards import guard
 from .inputs import ask, on_input
 from .tickets_ui import detail as ticket_detail
@@ -54,6 +55,8 @@ def back_of(origin: str) -> str:
         return origins.fit(f"tka:v:{first[1:]}", rest or "c")
     if first[:1] == "u" and first[1:].isdigit():
         return origins.fit(f"usr:{first[1:]}", rest)
+    if first[:1] == "i" and first[1:].isdigit():
+        return inbox_back(first)
     return "prq:l:pending:0:c"
 
 
@@ -61,7 +64,7 @@ def back_of(origin: str) -> str:
 async def home(event, ctx: AppContext, came_from: str = "c") -> None:
     c = await counts(ctx)
     rows = [[ab(f"{label} ({c[g]})", f"prq:l:{g}:0:{came_from}")] for g, (label, _) in GROUPS.items()]
-    rows.append([ab("🔙 بازگشت", "adm:home" if came_from == "h" else "adm:c:pay")])
+    rows.append([ab("🔙 بازگشت", "adm:home")])
     await show(event, "💳 <b>پرداخت‌ها</b>\nدونیت‌ها و درخواست‌های پرداختی که زیر گفتگوها فرستاده‌اید.", kb(*rows))
 
 

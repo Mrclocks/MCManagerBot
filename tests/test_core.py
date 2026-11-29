@@ -22,8 +22,9 @@ async def test_admin_sees_panel_button_and_panel(h):
     text, rows = h.screen()
     assert "پنل مدیریت" in text
     cbs = set(callbacks(h))
-    assert {"tka:k:feature", "tka:k:bug", "tka:k:pm", "adm:pq:h", "adm:stats", "adm:c:tickets", "adm:c:pay",
-            "adm:c:join", "adm:c:look", "adm:c:people", "adm:c:sys"} <= cbs
+    assert {"adm:in", "tka:k:feature", "tka:k:bug", "tka:k:pm", "adm:pq:h", "adm:stats", "adm:c:pay",
+            "adm:c:look", "adm:c:people", "adm:c:sys"} <= cbs
+    assert not {"adm:c:tickets", "adm:c:join"} & cbs              # merged: queues are on the panel, forced join in sys
 
 
 async def test_normal_user_cannot_open_admin(h):

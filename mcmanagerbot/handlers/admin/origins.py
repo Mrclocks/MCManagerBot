@@ -6,6 +6,7 @@ rest is that screen's own origin (so going back twice still lands in the right p
     l<group><from><page>             a payment list            t<id>  a conversation
     p<id>                            a payment                 s      the user search
     c                                a card / notice in the chat
+    i<page>                          the 📥 "waiting for you" inbox
 Telegram limits callback data to 64 bytes; when a chain would not fit, its oldest tokens are dropped.
 """
 from __future__ import annotations

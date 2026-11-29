@@ -28,7 +28,7 @@ async def test_roles_see_only_their_sections(h):
     await h.ctx.db.execute("INSERT INTO admins(user_id, role, added_at) VALUES(?, 'approver', 0)", (APPROVER,))
     await h.say("/admin", uid=APPROVER)
     cbs = callbacks(h)
-    assert "adm:pq:h" in cbs and "adm:stats" in cbs and "adm:c:pay" in cbs
+    assert "adm:in" in cbs and "adm:pq:h" in cbs and "adm:stats" in cbs
     assert not {"adm:c:sys", "adm:c:look", "adm:c:people", "adm:c:join", "tka:k:bug"} & set(cbs)
     await h.press("adm:bk", uid=APPROVER)
     await h.press("adm:bc", uid=APPROVER)
