@@ -204,4 +204,10 @@ MIGRATIONS: list[str] = [
     CREATE INDEX idx_tickets_user ON tickets(user_id, kind, status);
     CREATE INDEX idx_tickets_queue ON tickets(kind, status, category, updated_at);
     """,
+    # ---- 4: what a conversation message was (type, file, formatted text) so it can be shown again without the chat copy --
+    """
+    ALTER TABLE ticket_msgs ADD COLUMN ctype TEXT;
+    ALTER TABLE ticket_msgs ADD COLUMN file_id TEXT;
+    ALTER TABLE ticket_msgs ADD COLUMN html TEXT NOT NULL DEFAULT '';
+    """,
 ]
