@@ -19,7 +19,7 @@ from aiogram.types import InlineKeyboardMarkup, Message
 from ..context import AppContext
 from ..core import jdate
 from ..core.pay_defaults import PREFIX
-from ..core.htmlutil import esc
+from ..core.htmlutil import as_html, esc
 from ..core.utils import fmt_usd
 from ..ui import ab, kb
 
@@ -60,7 +60,7 @@ async def create(ctx: AppContext, kind: str, user_id: int, amount: float, *, tic
     return await ctx.db.execute(
         "INSERT INTO pay_requests(kind, user_id, ticket_id, amount, note, wallet_network, wallet_address, status,"
         " created_by, created_at, updated_at) VALUES(?,?,?,?,?,?,?, 'awaiting_payment', ?,?,?)",
-        (kind, user_id, ticket_id, round(amount, 2), note[:300], network, address, created_by, now, now))
+        (kind, user_id, ticket_id, round(amount, 2), note[:2000], network, address, created_by, now, now))
 
 
 async def transition(ctx: AppContext, rid: int, from_states: tuple[str, ...], to: str, **fields) -> bool:
@@ -85,7 +85,7 @@ async def wallets(ctx: AppContext):
 
 
 def wallet_block(network: str, address: str, label: str = "") -> str:
-    return f"<b>{esc(network)}</b>" + (f" — {esc(label)}" if label else "") + f"\n<code>{esc(address)}</code>"
+    return f"<b>{as_html(network)}</b>" + (f" — {as_html(label)}" if label else "") + f"\n<code>{esc(address)}</code>"
 
 
 async def wallets_html(ctx: AppContext, r) -> str:
@@ -97,7 +97,7 @@ async def wallets_html(ctx: AppContext, r) -> str:
 # ---- user-facing request message --------------------------------------------------------
 async def request_text(ctx: AppContext, r) -> str:
     """The message the payer sees."""
-    note = f"\n📝 بابت: {esc(r['note'])}" if r["note"] else ""
+    note = f"\n📝 بابت: {as_html(r['note'])}" if r["note"] else ""
     return t(ctx, r["kind"], "request", req_id=r["id"], amount=fmt_usd(r["amount"]), note_line_html=note,
              wallets_html=await wallets_html(ctx, r))
 
@@ -148,12 +148,12 @@ async def card(ctx: AppContext, r, status_line: str = "", limit: int | None = No
     who = esc(u["first_name"] or r["user_id"]) if u else str(r["user_id"])
     if u and u["username"]:
         who += f" (@{esc(u['username'])})"
-    wallet = (f"{esc(r['wallet_network'] or '')} <code>{esc(r['wallet_address'])}</code>" if r["wallet_address"]
+    wallet = (f"{as_html(r['wallet_network'] or '')} <code>{esc(r['wallet_address'])}</code>" if r["wallet_address"]
               else "ولت‌های دونیت")
     lines = [f"{KIND_ICON[r['kind']]} <b>{KIND_FA[r['kind']]} #{r['id']}</b>  {STATUS_FA[r['status']]}",
              f"👤 {who} — <code>{r['user_id']}</code>", f"💰 مبلغ: <b>{fmt_usd(r['amount'])}</b>", f"👛 {wallet}"]
     if r["note"]:
-        lines.append(f"📝 {esc(r['note'])}")
+        lines.append(f"📝 {as_html(r['note'])}")
     if r["ticket_id"]:
         lines.append(f"🎫 گفتگو #{r['ticket_id']}")
     lines.append(f"🕒 {jdate.fmt(r['created_at'], ctx.tz)}")
@@ -165,7 +165,7 @@ async def card(ctx: AppContext, r, status_line: str = "", limit: int | None = No
     if dup:
         lines.append(f"⚠️ <b>رسید تکراری!</b> مشابه {dup}")
     if r["reject_reason"] and r["status"] == "rejected":
-        lines.append(f"دلیل رد: {esc(r['reject_reason'])}")
+        lines.append(f"دلیل رد: {as_html(r['reject_reason'])}")
     if status_line:
         lines += ["", status_line]
     text = "\n".join(lines)

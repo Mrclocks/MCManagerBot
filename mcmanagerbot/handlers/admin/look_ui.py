@@ -21,15 +21,15 @@ SECTIONS: dict[str, tuple] = {
     "feature": ("💡 درخواست فیچر", "feature", ("feature",), (), ("cats",)),
     "bug": ("🐞 گزارش باگ", "bug", ("bug",), (), ("cats",)),
     "pm": ("✉️ پیام شخصی", "pm", ("pm",), (), ()),
-    "mine": ("📨 گفتگوها و «پیام‌های من»", "mine", ("tickets",), ("my_tickets_title", "my_tickets_empty", "mine_kind",
-                                                                 "mine_list", "mine_list_empty"), ("tickets",)),
+    "mine": ("📨 گفتگوها و «پیام‌های من»", "mine", ("tickets",), ("my_tickets_title", "my_tickets_empty"),
+             ("tickets",)),
     "donate": ("💝 دونیت", "donate", ("pay_dn",), (), ("pay_dn",)),
     "payreq": ("🧾 درخواست پرداخت", None, ("pay_rq",), (), ("pay_rq",)),
     "join": ("📣 عضویت اجباری", None, ("join",), (), ("join",)),
 }
 _SYSTEM_STAGES = ("_off", "_too_many", "_gone", "_receipt_bad", "_bad_amount", "_cancelled", "_expired")
 _SYSTEM_KEYS = {"maintenance", "banned", "menu_gone", "unknown", "ticket_bad", "ticket_gone", "ticket_wait",
-                "my_tickets_empty", "mine_list_empty", "force_join_missing"}
+                "my_tickets_empty", "force_join_missing"}
 
 
 def is_system(key: str) -> bool:

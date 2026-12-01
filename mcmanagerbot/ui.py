@@ -114,10 +114,10 @@ async def show(event: Message | CallbackQuery, text: str,
         async def edit(t, m, **k):
             return await msg.edit_text(t, reply_markup=m, **k)
         try:
-            res = await _with_fallback(edit, text, markup, **kw)
+            await _with_fallback(edit, text, markup, **kw)
             if CLEANER is not None:
                 await CLEANER.screen(event.bot, msg.chat.id, msg.message_id, ticket=ticket)
-            return res if isinstance(res, Message) else msg
+            return msg                      # (an edited message keeps its id)
         except TelegramBadRequest as e:
             # e.g. the message is a photo (receipt card) or too old to edit -> keep it, send a fresh screen
             log.debug("edit failed (%s) - sending new message", e)

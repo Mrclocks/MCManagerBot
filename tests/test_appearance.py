@@ -143,7 +143,8 @@ async def test_custom_donation_amount_thanks_and_report(h):
 # ---------------------------------------------------------------- merged admin card / clean chats / my messages
 async def _cards(h):
     return [(n, d) for n, d in h.session.calls
-            if n in ("SendMessage", "EditMessageText") and d.get("chat_id") == OWNER and "درخواست فیچر #1" in d.get("text", "")]
+            if n in ("SendMessage", "EditMessageText") and d.get("chat_id") == OWNER and "درخواست فیچر" in d.get("text", "")
+            and "#1" in d.get("text", "")]
 
 
 async def test_several_messages_of_one_conversation_share_one_admin_card(h):
@@ -152,11 +153,12 @@ async def test_several_messages_of_one_conversation_share_one_admin_card(h):
     for text in ("اولی", "دومی", "سومی"):
         await h.say(text)
     cards = await _cards(h)
-    assert [n for n, _ in cards] == ["SendMessage", "EditMessageText", "EditMessageText"]       # one card, edited twice
-    last = cards[-1][1]["text"]
-    assert "اولی" in last and "دومی" in last and "سومی" in last and "پیام 3 کاربر" in last
-    assert cards[-1][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "tka:v:1:c"
-    assert "ریپلای" in last                                     # answering by replying to the card is explained
+    assert [n for n, _ in cards] == ["SendMessage"] * 3          # a new card each time: Telegram notifies ...
+    assert len(await h.ctx.db.fetchall("SELECT 1 FROM tracked WHERE kind='card' AND chat_id=?", (OWNER,))) == 1
+    last = cards[-1][1]["text"]                                   # ... and the one before it goes
+    assert "سومی" in last and "اولی" not in last and "➕ 2 پیام دیگر" in last and "ریپلای" in last
+    cbs = [b["callback_data"] for r in cards[-1][1]["reply_markup"]["inline_keyboard"] for b in r]
+    assert cbs == ["tka:v:1:c", "tka:lt:1", "tka:q:1:c", "tka:cl:1:c"]
 
 
 async def test_answering_removes_the_card_and_the_next_message_starts_a_fresh_one(h):
@@ -174,7 +176,7 @@ async def test_answering_removes_the_card_and_the_next_message_starts_a_fresh_on
     assert n == "SendMessage" and "پیام جدید" in d["text"] and "پیام قبلی" not in d["text"]
 
 
-async def test_media_goes_above_a_moved_card(h):
+async def test_a_file_is_named_on_the_card_and_opens_from_the_conversation(h):
     from datetime import datetime
     from aiogram.types import Chat, Message, PhotoSize, Update
     await h.press("tk:new:bug")
@@ -183,39 +185,49 @@ async def test_media_goes_above_a_moved_card(h):
     msg = Message(message_id=60, date=datetime.now(), chat=Chat(id=USER, type="private"), from_user=h.user(),
                   photo=[PhotoSize(file_id="p", file_unique_id="u", width=1, height=1)], caption="عکس باگ")
     await h.dp.feed_update(h.bot, Update(update_id=900, message=msg))
-    assert [d for n, d in h.session.calls if n == "CopyMessage" and d.get("chat_id") == OWNER]
+    assert not [d for n, d in h.session.calls if n == "CopyMessage" and d.get("chat_id") == OWNER]   # no copies
     card = [d for n, d in h.session.calls if n == "SendMessage" and d.get("chat_id") == OWNER and "گزارش باگ #1" in d.get("text", "")]
-    assert len(card) == 2 and "توضیح" in card[-1]["text"] and "عکس باگ" in card[-1]["text"]
+    assert "🖼 عکس عکس باگ" in card[-1]["text"] and "➕ 1 پیام دیگر" in card[-1]["text"]
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM ticket_notifs", default=0) == 1
 
 
-async def test_my_messages_is_in_the_user_menu_and_categorised(h):
+async def test_my_messages_is_one_list_with_unread_answers_first_and_counted_on_the_menu(h):
     await h.say("/start")
     assert "tk:mine" in callbacks(h)
     await h.press("tk:new:feature")
     await h.press("tk:cat:feature:template")
-    await h.say("سلام")
+    await h.say("اولی")
+    await h.press("tk:new:bug")
+    await h.press("tk:cat:bug:bot")
+    await h.say("دومی")
+    await h.press("menu:home")
+    await h.press("tka:v:1:c", uid=OWNER)
+    await h.say("پاسخ اولی", uid=OWNER)
+    await h.say("/start")
+    assert button(h, "tk:mine")[0].endswith("(1)") and button(h, "tk:mine")[2] == "primary"   # one unread conversation
     await h.press("tk:mine")
-    assert "tk:mk:feature" in callbacks(h)
-    await h.press("tk:mk:feature")
-    assert "tk:ml:feature:template:0" in callbacks(h)
-    await h.press("tk:ml:feature:template:0")
+    items = [b for b in buttons(h) if b[1].startswith("tk:v:")]
+    assert [b[1] for b in items] == ["tk:v:1", "tk:v:2"] and items[0][0].startswith("🔔 1") and items[0][2] == "primary"
+    await h.press("tk:v:1")
+    assert "🆕" in h.screen()[0]                                  # the new answer is marked once
+    await h.say("/start")
+    assert not button(h, "tk:mine")[0].endswith(")")
+    await h.press("tk:mk:feature")                                # an older "my messages" button
     assert "tk:v:1" in callbacks(h)
 
 
-async def test_main_menu_wipes_everything_before_it_in_both_chats(h):
+async def test_typed_messages_are_tidied_and_the_main_menu_wipes_the_rest(h):
     await h.press("tk:new:feature")
     await h.press("tk:cat:feature:bot")
     await h.say("چطوری")
     await h.say("خوبی")
-    kept = await h.ctx.db.fetchall("SELECT chat_id, message_id FROM tracked WHERE kind='keep' AND chat_id=?", (USER,))
-    assert kept                                                                # the typed messages were kept so far
+    typed = [i for n, d in h.session.calls if n == "DeleteMessages" and d.get("chat_id") == USER
+             for i in d["message_ids"]]
+    assert len(typed) >= 2                                                     # the conversation screen shows them
+    assert "چطوری" in h.screen()[0] and "خوبی" in h.screen()[0]
     await h.press("menu:home")
     left = await h.ctx.db.fetchall("SELECT kind FROM tracked WHERE chat_id=?", (USER,))
     assert [r["kind"] for r in left] == ["screen"]                              # only the new main menu remains
-    deleted = [i for n, d in h.session.calls if n == "DeleteMessages" and d.get("chat_id") == USER
-               for i in d["message_ids"]]
-    assert all(k["message_id"] in deleted for k in kept)
     # admin: the conversation card goes when the admin returns to the main menu
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM tracked WHERE chat_id=? AND kind='card'", (OWNER,), 0)
     await h.say("/start", uid=OWNER)
@@ -266,9 +278,10 @@ async def test_conversation_screen_shows_everything_including_files_after_the_ch
     await h.press("tka:v:1:c", uid=OWNER)
     await h.say("موافقم", uid=OWNER)
     await h.press("menu:home")                                  # the user's chat is wiped: no copies left anywhere
+    await h.say("/start", uid=OWNER)
     await h.press("tka:v:1:c", uid=OWNER)
     shown = h.screen()[0]
-    assert "🖼 عکس ①" in shown and "<blockquote>تاریخ‌ها شمسی باشه</blockquote>" in shown
+    assert "<blockquote>🖼 عکس ①\nتاریخ‌ها شمسی باشه</blockquote>" in shown
     assert "موافقم" in shown and "🛡" in shown and "👤" in shown
     file_cb = [c for c in callbacks(h) if c.startswith("tka:f:")]
     assert len(file_cb) == 1 and button(h, file_cb[0])[0] == "🖼 ①"
@@ -276,7 +289,7 @@ async def test_conversation_screen_shows_everything_including_files_after_the_ch
     await h.press(file_cb[0], uid=OWNER)                        # the picture opens under the screen ...
     photos = calls(h, "SendPhoto")[n_before:]
     assert photos and photos[-1]["photo"] == "PHOTO1" and photos[-1]["chat_id"] == OWNER
-    assert photos[-1]["reply_parameters"]["message_id"] == 7
+    assert photos[-1]["reply_parameters"]["message_id"]
     peek = await h.ctx.db.scalar("SELECT message_id FROM tracked WHERE kind='peek' AND chat_id=?", (OWNER,))
     assert peek
     await h.press(file_cb[0], uid=OWNER)                        # ... one at a time
@@ -296,7 +309,8 @@ async def test_user_sees_the_same_transcript_with_paging(h):
     text = h.screen()[0]
     assert "صفحه‌ی" in text and "شما" in text and "tk:vp:1:1" in callbacks(h)   # the newest page, ⬆️ for older ones
     assert "پیام شماره 13 " in text and "پیام شماره 0 " not in text
-    pages = int(text.rsplit("از ", 1)[1])
+    assert text.count("👤 <b>شما</b>") == 1                     # one heading for a run of messages
+    pages = int(text.rsplit("از ", 1)[1].split("\n")[0])
     await h.press(f"tk:vp:1:{pages - 1}")
     assert "پیام شماره 0 " in h.screen()[0] and f"tk:vp:1:{pages - 2}" in callbacks(h)
     assert f"tk:vp:1:{pages}" not in callbacks(h)

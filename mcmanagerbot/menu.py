@@ -110,8 +110,15 @@ def parent_cb(parent_id: int | None) -> str:
     return f"menu:i:{parent_id}" if parent_id else "menu:home"
 
 
-async def user_menu(ctx: AppContext, parent_id: int | None, role: str | None) -> InlineKeyboardMarkup:
+async def user_menu(ctx: AppContext, parent_id: int | None, role: str | None,
+                    user_id: int | None = None) -> InlineKeyboardMarkup:
     rows = layout(await items(ctx, parent_id))
+    if user_id is not None:                      # "📨 my messages" counts the conversations with unread answers
+        from .services.tickets import unread_total
+        n = await unread_total(ctx, user_id)
+        if n:
+            rows = [[b.model_copy(update={"text": f"{b.text} ({n})", "style": "primary"})
+                     if b.callback_data == SYSTEM_CALLBACKS["mine"] else b for b in r] for r in rows]
     if parent_id is None:
         if role and ctx.settings.get("show_admin_button"):
             total = await pending_total(ctx, role)

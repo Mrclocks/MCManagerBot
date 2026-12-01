@@ -10,9 +10,8 @@ from aiogram.types import CallbackQuery, Message
 
 from .. import menu
 from ..context import AppContext
-from ..core.htmlutil import plain
 from ..services import force_join
-from ..ui import ab, kb, show
+from ..ui import ab, flash, kb, show
 from . import pay, tickets
 
 router = Router(name="start")
@@ -22,7 +21,7 @@ fallback = Router(name="fallback")
 async def send_home(event: Message | CallbackQuery, ctx: AppContext, role: str | None) -> None:
     user = event.from_user
     text = ctx.texts.get("start", name=user.full_name)
-    sent = await show(event, text, await menu.user_menu(ctx, None, role))
+    sent = await show(event, text, await menu.user_menu(ctx, None, role, user.id))
     if sent is not None:                 # the main menu is a clean slate: everything before it is removed
         await ctx.cleaner.wipe(event.bot, sent.chat.id, sent.message_id)
 
@@ -87,11 +86,12 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, role: str | None, state: F
     item_id = int(cb.data.split(":")[2])
     row = await ctx.db.fetchone("SELECT * FROM menu_items WHERE id=? AND enabled=1", (item_id,))
     if not row:
-        await cb.answer(plain(ctx.texts.get("menu_gone")), show_alert=True)
-        return
+        await cb.answer()
+        return await flash(cb.message, ctx.texts.get("menu_gone")) if cb.message else None
     if row["kind"] == "submenu":
         # a sub-menu may carry its own text above its buttons; otherwise the shared sub-menu text is used
-        await show(cb, row["payload"] or ctx.texts.get("menu_title"), await menu.user_menu(ctx, item_id, role))
+        await show(cb, row["payload"] or ctx.texts.get("menu_title"),
+                   await menu.user_menu(ctx, item_id, role, cb.from_user.id))
     elif row["kind"] == "text":
         back = kb([ctx.buttons.make("back", menu.parent_cb(row["parent_id"])), ctx.buttons.make("home", "menu:home")])
         text = row["payload"] or "—"
@@ -104,12 +104,12 @@ async def cb_joined(cb: CallbackQuery, ctx: AppContext, role: str | None, state:
     force_join.forget(cb.from_user.id)
     chans = await force_join.missing(cb.bot, ctx, cb.from_user.id) if role is None else []
     if chans:
-        await cb.answer(plain(ctx.texts.get("force_join_missing")), show_alert=True)
-        return await show(cb, ctx.texts.get("force_join"), force_join.markup(ctx, chans))
+        return await show(cb, ctx.texts.get("force_join_missing") + "\n\n" + ctx.texts.get("force_join"),
+                          force_join.markup(ctx, chans))
     await state.clear()
     await send_home(cb, ctx, role)
 
 
 @fallback.message(F.chat.type == "private")
 async def any_message(msg: Message, ctx: AppContext, role: str | None) -> None:
-    await show(msg, ctx.texts.get("unknown"), await menu.user_menu(ctx, None, role))
+    await show(msg, ctx.texts.get("unknown"), await menu.user_menu(ctx, None, role, msg.from_user.id))

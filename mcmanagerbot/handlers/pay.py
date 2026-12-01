@@ -8,7 +8,6 @@ from aiogram.types import CallbackQuery, Message
 
 from .. import menu
 from ..context import AppContext
-from ..core.htmlutil import plain
 from ..core.utils import fmt_usd, parse_number
 from ..services import payreq
 from ..ui import ab, flash, kb, send, show
@@ -81,7 +80,7 @@ async def cb_preset(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> No
         await state.clear()
         return await show(cb, payreq.t(ctx, "donate", "off"), kb(home_row(ctx)))
     if not lo <= amount <= hi:
-        return await cb.answer(plain(payreq.t(ctx, "donate", "bad_amount", min=lo, max=hi)), show_alert=True)
+        return await flash(cb.message, payreq.t(ctx, "donate", "bad_amount", min=lo, max=hi)) if cb.message else None
     if await payreq.open_count(ctx, cb.from_user.id, "donate") >= MAX_OPEN:
         await state.clear()
         return await show(cb, payreq.t(ctx, "donate", "too_many", count=MAX_OPEN), kb(home_row(ctx)))

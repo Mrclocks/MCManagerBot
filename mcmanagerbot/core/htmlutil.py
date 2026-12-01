@@ -15,6 +15,29 @@ def esc(value: object) -> str:
     return html.escape(str(value), quote=False)
 
 
+class Html(str):
+    """A value that is already Telegram HTML (e.g. with premium emoji): `fill` puts it in as it is."""
+
+
+def as_html(value: str | None) -> str:
+    """A stored value as HTML. Admin input is stored as HTML (formatting and premium emoji kept); values stored
+    before that are plain text and are escaped."""
+    if not value:
+        return ""
+    if is_tg_html(value) or ("<" not in value and ">" not in value and "&" not in _ENTITY.sub("", value)):
+        return value
+    return esc(value)
+
+
+def admin_html(msg: Message, limit: int = 300) -> str:
+    """What an admin typed (a reason, a note...) as HTML with its formatting and premium emoji; a text longer than
+    `limit` characters is cut as plain text (an HTML tag is never cut in half)."""
+    text = (msg.text or msg.caption or "").strip()
+    if len(text) > limit:
+        return esc(text[:limit])
+    return typed_html(msg).strip() if msg.text else (msg.html_text or "").strip()
+
+
 def strip_premium(text: str) -> str:
     """Replace <tg-emoji> by its fallback emoji."""
     return _TG_EMOJI.sub(lambda m: m.group(1), text)
@@ -166,9 +189,9 @@ _WRAPPED_HTML_VAR = re.compile(r"<(code|pre)>\s*(\{\w+_html\})\s*</\1>")
 
 def fill(template: str, **values: object) -> str:
     """Put the values into their {vars}; unknown {vars} and any other braces stay as they are.
-    str values are HTML-escaped unless the key ends with _html."""
+    str values are HTML-escaped unless the key ends with _html or the value is `Html`."""
     prepared = {
-        k: (v if (k.endswith("_html") or not isinstance(v, str)) else esc(v))
+        k: (v if (k.endswith("_html") or isinstance(v, Html) or not isinstance(v, str)) else esc(v))
         for k, v in values.items()
     }
     template = _WRAPPED_HTML_VAR.sub(r"\2", template)
