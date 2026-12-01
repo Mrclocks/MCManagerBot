@@ -21,7 +21,7 @@ fallback = Router(name="fallback")
 async def send_home(event: Message | CallbackQuery, ctx: AppContext, role: str | None) -> None:
     user = event.from_user
     text = ctx.texts.get("start", name=user.full_name)
-    sent = await show(event, text, await menu.user_menu(ctx, None, role))
+    sent = await show(event, text, await menu.user_menu(ctx, None, role, user.id))
     if sent is not None:                 # the main menu is a clean slate: everything before it is removed
         await ctx.cleaner.wipe(event.bot, sent.chat.id, sent.message_id)
 
@@ -90,7 +90,8 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, role: str | None, state: F
         return await flash(cb.message, ctx.texts.get("menu_gone")) if cb.message else None
     if row["kind"] == "submenu":
         # a sub-menu may carry its own text above its buttons; otherwise the shared sub-menu text is used
-        await show(cb, row["payload"] or ctx.texts.get("menu_title"), await menu.user_menu(ctx, item_id, role))
+        await show(cb, row["payload"] or ctx.texts.get("menu_title"),
+                   await menu.user_menu(ctx, item_id, role, cb.from_user.id))
     elif row["kind"] == "text":
         back = kb([ctx.buttons.make("back", menu.parent_cb(row["parent_id"])), ctx.buttons.make("home", "menu:home")])
         text = row["payload"] or "—"
@@ -111,4 +112,4 @@ async def cb_joined(cb: CallbackQuery, ctx: AppContext, role: str | None, state:
 
 @fallback.message(F.chat.type == "private")
 async def any_message(msg: Message, ctx: AppContext, role: str | None) -> None:
-    await show(msg, ctx.texts.get("unknown"), await menu.user_menu(ctx, None, role))
+    await show(msg, ctx.texts.get("unknown"), await menu.user_menu(ctx, None, role, msg.from_user.id))

@@ -21,13 +21,13 @@ async def test_a_category_icon_shows_in_the_messages_that_name_it(h):
     assert '<tg-emoji emoji-id="777">' in h.screen()[0]                           # the "write your report" title
     await h.say("سلام")
     assert '<tg-emoji emoji-id="777">' in h.screen()[0]                           # "your report was saved"
+    await h.press("menu:home")
     await h.press("tka:v:1:c", uid=OWNER)
     await h.say("پاسخ", uid=OWNER)
     reply = [d for d in sent_to(h, USER) if "پاسخ گزارش باگ" in d.get("text", "")][-1]
     assert '<tg-emoji emoji-id="777">' in reply["text"]                           # the answer's header
-    await h.press("tk:mk:bug")
-    cat = [b for r in calls(h, "EditMessageText")[-1]["reply_markup"]["inline_keyboard"] for b in r][0]
-    assert cat["icon_custom_emoji_id"] == "777"                                   # a button gets it as its icon
+    await h.press("tk:v:1")
+    assert '<tg-emoji emoji-id="777">' in h.screen()[0]                           # the conversation's title
 
 
 async def test_reject_reason_and_note_keep_premium_emoji(h):

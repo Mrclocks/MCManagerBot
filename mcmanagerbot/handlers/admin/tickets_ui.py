@@ -24,7 +24,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
-from ...core.htmlutil import admin_html, as_html, esc, join_fit, plain
+from ...core.htmlutil import admin_html, esc, join_fit, plain
 from ...core.perms import can
 from ...services import payreq, tickets
 from ...services.tickets import CAT_NAME, KIND_ICON, KIND_NAME, STATUS_NAMES, ago, num
@@ -94,14 +94,12 @@ async def render(ctx: AppContext, row, viewer: int, role: str | None, origin: st
     when = f" · {ago(row['updated_at'])}" if row["status"] == "open" else ""
     head = [f"{KIND_ICON[row['kind']]} <b>{KIND_NAME[row['kind']]} #{tid}</b>{cat}",
             f"👤 {await tickets.who(ctx, row['user_id'])}",
-            f"{STATUS_NAMES[row['status']]}{when}"]
+            f"{STATUS_NAMES[row['status']]}{when}" + (f" · {tickets.close_label(row)}" if row["status"] == "closed" else "")]
     if row["kind"] == "bug":
         head.append(f"🏷 مرحله: {tickets.STAGES.get(row['stage'], '—')}")
     dups = await tickets.duplicates(ctx, tid)
     if dups:
         head.append(f"🔁 {len(dups)} گزارش تکراری: " + "، ".join(f"#{d['id']}" for d in dups[:10]))
-    if row["close_note"]:
-        head.append(f"📝 دلیل بستن: {as_html(row['close_note'])}")
     rule = "━━━━━━━━━━━━"
     foot = []
     if pages > 1:
@@ -159,7 +157,8 @@ async def open_screen(event, ctx: AppContext, state: FSMContext | None, tid: int
     if not row:
         return await show(event, "این گفتگو پیدا نشد.", kb([ab("🔙 بازگشت", back_of(origin, None))]))
     viewer = event.from_user.id
-    await tickets.retire_own_card(event.bot, ctx, tid, viewer)      # opened: the admin's own card is not needed
+    pressed = event.message.message_id if isinstance(event, CallbackQuery) and event.message else None
+    await tickets.retire_own_card(event.bot, ctx, tid, viewer, keep=pressed)   # opened: the card becomes the screen
     text, markup, sending = await render(ctx, row, viewer, role, origin, page)
     sent = await show(event, text, markup, ticket=tid)
     if state is not None:
@@ -422,13 +421,39 @@ async def cb_close_menu(cb: CallbackQuery, ctx: AppContext) -> None:
     if not row or row["status"] == "closed":
         return await cb.answer("این گفتگو قبلاً بسته شده است.", show_alert=True)
     text = (f"✅ <b>بستن {KIND_NAME[row['kind']]} #{tid}</b> — چطور بسته شود؟\n\n"
-            "✅ <b>حل شد</b> — به کاربر خبر داده می‌شود که بسته شد.\n"
+            "✅ <b>حل شد</b> — به کاربر خبر داده می‌شود که حل و بسته شد (با «✍️» یک توضیح کوتاه هم می‌رود).\n"
             "🔁 <b>تکراری</b> — به کاربر گفته می‌شود در کدام مورد پیگیری می‌شود.\n"
             "🚫 <b>رد</b> — با دلیلی که می‌نویسید.")
-    await show(cb, text, kb([ab("✅ حل شد", origins.fit(f"tka:c:{tid}", origin))],
+    await show(cb, text, kb([ab("✅ حل شد", origins.fit(f"tka:c:{tid}", origin)),
+                             ab("✍️ حل شد + توضیح", origins.fit(f"tka:cn:{tid}", origin))],
                             [ab("🔁 تکراری از …", origins.fit(f"tka:d:{tid}", origin)),
                              ab("🚫 رد با دلیل", origins.fit(f"tka:x:{tid}", origin))],
                             [ab("🔙 بازگشت", view_cb(tid, origin))]))
+
+
+@router.callback_query(F.data.regexp(r"^tka:cn:" + _ACTION))
+async def cb_close_note(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    tid, origin = _tid(cb.data), origins.of(cb.data)
+    row = await tickets.get(ctx, tid)
+    if not row or row["status"] == "closed":
+        return await cb.answer("این گفتگو قبلاً بسته شده است.", show_alert=True)
+    await ask(cb, state, "tk_close_note", f"✍️ توضیح کوتاهی که همراه «حل شد» برای کاربر برود را بفرستید (#{tid}).\n"
+              "<i>قالب‌بندی و ایموجی پریمیوم حفظ می‌شود.</i>", view_cb(tid, origin), tid=tid, origin=origin)
+
+
+@on_input("tk_close_note")
+async def in_close_note(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    note = admin_html(msg, 500) if (msg.text or "").strip() not in ("", ".") else None
+    if not await tickets.close(msg.bot, ctx, d["tid"], msg.from_user.id, note=note):
+        await flash(msg, "این گفتگو قبلاً بسته شده است.")
+    await open_screen(msg, ctx, state, d["tid"], await ctx.role_of(msg.from_user.id), d.get("origin", "c"))
+
+
+@router.callback_query(F.data.regexp(r"^tka:lt:\d+$"))
+async def cb_later(cb: CallbackQuery, ctx: AppContext) -> None:
+    """⏰ Later: the card leaves the chat; the conversation waits in the inbox."""
+    await tickets.retire_own_card(cb.bot, ctx, _tid(cb.data), cb.from_user.id)
+    await cb.answer("⏰ در صندوق منتظر می‌ماند.")
 
 
 @router.callback_query(F.data.regexp(r"^tka:d:" + _ACTION))

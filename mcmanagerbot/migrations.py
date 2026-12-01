@@ -258,4 +258,18 @@ MIGRATIONS: list[str] = [
     ALTER TABLE tickets ADD COLUMN reminded_at INTEGER;
     CREATE INDEX idx_tickets_dup ON tickets(dup_of);
     """,
+    # ---- 8: one notification per conversation in the user's chat, what the user has read, how it was closed ----------
+    """
+    ALTER TABLE tickets ADD COLUMN user_seen INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE tickets ADD COLUMN user_notif INTEGER;
+    ALTER TABLE tickets ADD COLUMN close_kind TEXT;
+    UPDATE tickets SET user_seen = COALESCE((SELECT MAX(m.id) FROM ticket_msgs m WHERE m.ticket_id = tickets.id), 0);
+    UPDATE tickets SET close_kind = CASE
+        WHEN close_note LIKE 'تکراری از%' THEN 'duplicate'
+        WHEN close_note LIKE 'بسته شدن خودکار%' THEN 'auto'
+        WHEN closed_by = user_id THEN 'user'
+        WHEN close_note IS NOT NULL AND close_note <> '' THEN 'rejected'
+        ELSE 'solved' END
+        WHERE status = 'closed';
+    """,
 ]

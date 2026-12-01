@@ -3,19 +3,20 @@
 Every conversation has a kind (feature / bug / pm) and a category (bot / migration / template), so both the user
 and the admins always see what it is about.
 
-* A user message (any type: text, photo, file, voice...) reaches every admin with the `support` permission as ONE
-  short card per conversation (kind, category, user, the messages since the last answer) with "open" / close /
-  reject. Replying to the card (Telegram reply) answers the user straight away.
-* The conversation itself is ONE screen (see `render`): a chat-like transcript, its files on numbered buttons;
-  whatever the admin types while it is open goes to the user (handlers/admin/tickets_ui.py).
-* An admin's answer (any type) is copied to the user with the buttons  ✍️ پاسخ / 🔒 بستن گفتگو.
-* Everything is stored (ticket_msgs), so the whole history can be shown again from the admin panel.
-* Both sides' messages are "keep" messages: the clean-up never deletes a conversation.
-* ONE card per conversation in each admin's chat: the user's messages since the last answer are merged into it and
-  the card is edited in place (media is copied above it and the card moves below). When the conversation is
-  answered, closed or rejected, its cards are removed from the admins' chats (the history stays in the database
-  and in the conversation screen) - no pile of cards, no live stale buttons. A card still waiting is re-sent
-  silently before Telegram's 48-hour deletion limit (`refresh_cards`), so it can always be cleaned away.
+* ONE notification per conversation on each side, replaced (a new message, so Telegram notifies) whenever there is
+  something new, with "👁 show" and "⏰ later":
+  - an admin's card: what it is, from whom, a preview of the newest message, how many more. Replying to the card
+    (Telegram reply) answers the user straight away;
+  - the user's notification: the "answer came" title, a preview of the newest answer, how many more.
+  Pressing "show" turns the notification into the conversation's screen; "later" removes it (the conversation stays
+  in the inbox / in "my messages", where unread answers are counted).
+* The conversation itself is ONE screen on each side: a chat-like transcript (one heading per run of messages of one
+  sender), its files on numbered buttons; what is typed while it is open goes into the conversation, and the typed
+  message is tidied away. A screen that is open is updated in place when the other side writes.
+* Everything is stored (ticket_msgs), so the whole history can be shown again at any time.
+* Closing always tells the user how: solved (with an optional note), duplicate of #n, rejected with a reason,
+  closed automatically. Cards and notifications still waiting are re-sent silently before Telegram's 48-hour
+  deletion limit (`refresh_cards`), so they can always be cleaned away.
 """
 from __future__ import annotations
 
@@ -23,12 +24,12 @@ import logging
 import time
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardMarkup, Message, ReplyParameters
 
 from ..context import AppContext
 from ..core import jdate
-from ..core.htmlutil import Html, as_html, esc, fill, icon_html, plain, strip_icons, strip_premium
+from ..core.htmlutil import Html, as_html, esc, fill, icon_html, plain
 from ..core.ticket_defaults import CATEGORIES, KINDS, PM_CATEGORY, text_key
 from ..ui import ab, kb, send
 
@@ -81,7 +82,6 @@ def content_type(msg: Message) -> str | None:
 
 LABELS = {"photo": "🖼 عکس", "video": "🎬 ویدیو", "document": "📎 فایل", "animation": "🎞 گیف", "audio": "🎵 صوت",
           "voice": "🎤 ویس", "sticker": "🙂 استیکر", "video_note": "⏺ ویدیو مسیج"}
-CARD_LIMIT = 3800
 
 
 def preview_of(msg: Message) -> str:
@@ -158,23 +158,27 @@ async def unanswered(ctx: AppContext, tid: int) -> int:
                                (tid, last_admin), 0)
 
 
-# ---- rendering ------------------------------------------------------------------------
+# ---- notifications: ONE message per conversation on each side ----------------------------------------------------
+PREVIEW_CHARS = 180
+
+
 def admin_markup(row) -> InlineKeyboardMarkup:
-    """Buttons under a conversation card in an admin's chat: everything an admin can do with it."""
+    """Buttons under a conversation card in an admin's chat."""
     tid = row["id"]
-    return kb([ab("💬 باز کردن و پاسخ", f"tka:v:{tid}:c", "success")],
+    return kb([ab("👁 نمایش و پاسخ", f"tka:v:{tid}:c", "success"), ab("⏰ بعداً", f"tka:lt:{tid}")],
               [ab("⚡️ پاسخ آماده", f"tka:q:{tid}:c"), ab("✅ بستن", f"tka:cl:{tid}:c")])
 
 
 def user_markup(ctx: AppContext, tid: int) -> InlineKeyboardMarkup:
-    """Buttons under an answer in the user's chat."""
-    return kb([ctx.buttons.make("ticket_reply", f"tk:reply:{tid}"), ctx.buttons.make("ticket_close", f"tk:close:{tid}")],
-              [ctx.buttons.make("my_tickets", "tk:mine"), ctx.buttons.make("home", "menu:home")])
+    """Buttons under an answer notification in the user's chat: show the conversation, or put it off."""
+    return kb([ctx.buttons.make("ticket_show", f"tk:v:{tid}"), ctx.buttons.make("ticket_later", f"tk:later:{tid}")])
 
 
-def after_close_markup(ctx: AppContext, kind: str) -> InlineKeyboardMarkup:
-    """Buttons under a "closed / declined" notice: start a new one of the same kind, or go home."""
-    return kb([ctx.buttons.make("ticket_new", f"tk:new:{kind}")], [ctx.buttons.make("home", "menu:home")])
+def after_close_markup(ctx: AppContext, kind: str, tid: int | None = None) -> InlineKeyboardMarkup:
+    """Buttons under a "closed / declined" notice: see the conversation, start a new one of the same kind, or go home."""
+    rows = [[ctx.buttons.make("ticket_view", f"tk:v:{tid}")]] if tid else []
+    rows.append([ctx.buttons.make("ticket_new", f"tk:new:{kind}"), ctx.buttons.make("home", "menu:home")])
+    return kb(*rows)
 
 
 async def who(ctx: AppContext, user_id: int) -> str:
@@ -185,191 +189,188 @@ async def who(ctx: AppContext, user_id: int) -> str:
     return f"{name} — <code>{user_id}</code>"
 
 
-async def admin_header(ctx: AppContext, row) -> str:
-    n = await ctx.db.scalar("SELECT COUNT(*) FROM ticket_msgs WHERE ticket_id=? AND sender='user'", (row["id"],), 0)
-    return (f"{KIND_ICON[row['kind']]} <b>{KIND_NAME[row['kind']]} #{row['id']}</b>  {STATUS_NAMES[row['status']]}\n"
-            f"🗂 دسته: <b>{CAT_NAME[row['category']]}</b>\n"
-            f"👤 {await who(ctx, row['user_id'])}\n💬 پیام {n} کاربر\n"
-            f"<i>↩️ روی همین پیام ریپلای کنید تا پاسخ برای کاربر برود.</i>")
+def preview_html(r) -> str:
+    """A message in a line or two: its file kind, then the start of its text (formatting and premium emoji are kept
+    when the text is short enough; a long one is cut as plain text)."""
+    label = LABELS.get(r["ctype"] or "", "")
+    text = as_html(r["html"]) if r["html"] else ("" if r["ctype"] else esc(r["preview"]))
+    if len(plain(text)) > PREVIEW_CHARS:
+        text = esc(plain(text)[:PREVIEW_CHARS]) + "…"
+    return (label + (" " if label and text else "") + text) or "—"
 
 
-async def copy_with_header(bot: Bot, chat_id: int, msg: Message, header: str,
-                           markup: InlineKeyboardMarkup | None) -> tuple[list[int], int | None, bool]:
-    """Deliver `msg` (any type) to `chat_id` with an HTML header and buttons.
-    Returns (all new message ids, id of the message carrying the buttons, carrier-is-media)."""
-    ctype = content_type(msg)
-    body = msg.html_text if (msg.text or msg.caption) else ""
-
-    async def attempt(plain: bool):
-        h = strip_premium(header) if plain else header
-        b = strip_premium(body) if plain else body
-        m = strip_icons(markup) if plain else markup
-        if ctype == "text" and len(h) + len(b) < 4000:
-            sent = await bot.send_message(chat_id, f"{h}\n\n{b}", reply_markup=m)
-            return [sent.message_id], sent.message_id, False
-        if ctype in CAPTIONED and len(h) + len(b) < 1000:
-            r = await bot.copy_message(chat_id, msg.chat.id, msg.message_id,
-                                       caption=f"{h}\n\n{b}" if b else h, reply_markup=m)
-            return [r.message_id], r.message_id, True
-        # long texts / stickers / video notes: the original as is, then the header card under it
-        r = await bot.copy_message(chat_id, msg.chat.id, msg.message_id)
-        card = await bot.send_message(chat_id, f"{h}\n👆", reply_markup=m,
-                                      reply_parameters=ReplyParameters(message_id=r.message_id,
-                                                                                       allow_sending_without_reply=True))
-        return [r.message_id, card.message_id], card.message_id, False
-
-    try:
-        try:
-            return await attempt(False)
-        except TelegramBadRequest as e:      # premium emoji / button colours rejected: retry plain
-            log.info("delivery with premium parts rejected (%s) - plain retry", e)
-            return await attempt(True)
-    except TelegramForbiddenError:
-        return [], None, False
-    except TelegramAPIError as e:
-        log.warning("ticket delivery to %s failed: %s", chat_id, e)
-        return [], None, False
+async def card_text(ctx: AppContext, row) -> str:
+    """An admin's card: what it is, from whom, the newest message and how many more are waiting."""
+    last_admin = await ctx.db.scalar("SELECT MAX(id) FROM ticket_msgs WHERE ticket_id=? AND sender='admin'",
+                                     (row["id"],), 0)
+    msgs = await ctx.db.fetchall("SELECT * FROM ticket_msgs WHERE ticket_id=? AND sender='user' AND id>? ORDER BY id",
+                                 (row["id"], last_admin))
+    total = await ctx.db.scalar("SELECT COUNT(*) FROM ticket_msgs WHERE ticket_id=? AND sender='user'", (row["id"],), 0)
+    cat = "" if row["kind"] == "pm" else f" · {CAT_NAME[row['category']]}"
+    title = f"🆕 <b>{KIND_NAME[row['kind']]} جدید #{row['id']}</b>" if total <= 1 else \
+        f"📩 <b>پیام تازه در {KIND_NAME[row['kind']]} #{row['id']}</b>"
+    lines = [f"{KIND_ICON[row['kind']]} {title}{cat}", f"👤 از {await who(ctx, row['user_id'])}"]
+    if msgs:
+        lines.append(f"<blockquote>{preview_html(msgs[-1])}</blockquote>")
+    if len(msgs) > 1:
+        lines.append(f"➕ {len(msgs) - 1} پیام دیگر")
+    lines.append("<i>↩️ روی همین پیام ریپلای کنید تا پاسخ برای کاربر برود.</i>")
+    return "\n".join(lines)
 
 
 async def retire_cards(bot: Bot, ctx: AppContext, tid: int) -> None:
-    """The conversation was answered / closed: take its cards (and the media copied above them) out of every admin's
-    chat. Buttons go first so that a message too old to delete can never leave a live stale button behind."""
-    for n in await ctx.db.fetchall("SELECT * FROM ticket_notifs WHERE ticket_id=?", (tid,)):
-        try:
-            await bot.edit_message_reply_markup(chat_id=n["admin_id"], message_id=n["message_id"], reply_markup=None)
-        except TelegramAPIError:
-            pass
+    """The conversation was answered / closed: its cards leave every admin's chat."""
     await ctx.db.execute("DELETE FROM ticket_notifs WHERE ticket_id=?", (tid,))
     rows = await ctx.db.fetchall("SELECT chat_id, message_id FROM tracked WHERE kind='card' AND ticket_id=?", (tid,))
     by_chat: dict[int, list[int]] = {}
     for r in rows:
         by_chat.setdefault(r["chat_id"], []).append(r["message_id"])
     for chat_id, ids in by_chat.items():
-        await ctx.cleaner.delete_now(bot, chat_id, ids)
+        await ctx.cleaner.remove(bot, chat_id, ids)
 
 
-async def card_text(ctx: AppContext, row) -> str:
-    """Header + every user message since the last answer, merged into one message (the newest ones if too long)."""
-    last_admin = await ctx.db.scalar("SELECT MAX(id) FROM ticket_msgs WHERE ticket_id=? AND sender='admin'",
-                                     (row["id"],), 0)
-    msgs = await ctx.db.fetchall("SELECT body, preview FROM ticket_msgs WHERE ticket_id=? AND sender='user' AND id>? "
-                                 "ORDER BY id", (row["id"], last_admin))
-    header = await admin_header(ctx, row)
-    lines = [(m["body"] or esc(m["preview"])) for m in msgs]
-    skipped = 0
-    while lines and len(header) + sum(len(x) + 2 for x in lines) > CARD_LIMIT:
-        lines.pop(0)
-        skipped += 1
-    out = header
-    if skipped:
-        out += f"\n\n<i>… {skipped} پیام قبلی (در جزئیات)</i>"
-    if lines:
-        out += "\n\n" + "\n\n".join(f"▫️ {x}" if len(lines) > 1 else x for x in lines)
-    return out
+async def retire_own_card(bot: Bot, ctx: AppContext, tid: int, admin_id: int, keep: int | None = None) -> None:
+    """An admin opened the conversation (or put it off): their own card of it leaves their chat. `keep`: the card
+    that is being turned into the conversation's screen."""
+    rows = await ctx.db.fetchall("SELECT message_id FROM tracked WHERE kind='card' AND chat_id=? AND ticket_id=?",
+                                 (admin_id, tid))
+    await ctx.db.execute("DELETE FROM ticket_notifs WHERE ticket_id=? AND admin_id=?", (tid, admin_id))
+    await ctx.cleaner.remove(bot, admin_id, [r["message_id"] for r in rows if r["message_id"] != keep])
 
 
-async def _send_or_edit(bot: Bot, chat_id: int, text: str, markup: InlineKeyboardMarkup,
-                        edit_id: int | None) -> int | None:
-    """Edit the card in place, or send a new one; one plain retry if premium emoji / colours are rejected."""
-    for plain_mode in (False, True):
-        t = strip_premium(text) if plain_mode else text
-        m = strip_icons(markup) if plain_mode else markup
-        try:
-            if edit_id:
-                await bot.edit_message_text(t, chat_id=chat_id, message_id=edit_id, reply_markup=m)
-                return edit_id
-            return (await bot.send_message(chat_id, t, reply_markup=m)).message_id
-        except TelegramBadRequest as e:
-            if "not modified" in str(e):
-                return edit_id
-            if plain_mode or edit_id:
-                return None                      # (edit failed: the caller sends a fresh card)
-        except TelegramAPIError as e:
-            log.warning("ticket card to %s failed: %s", chat_id, e)
-            return None
-    return None
+async def _replace_card(bot: Bot, ctx: AppContext, row, admin_id: int, silent: bool = False) -> bool:
+    """Send this admin a fresh card (a new message, so Telegram notifies) and remove the one before it."""
+    tid = row["id"]
+    old = [r["message_id"] for r in await ctx.db.fetchall(
+        "SELECT message_id FROM tracked WHERE kind='card' AND chat_id=? AND ticket_id=?", (admin_id, tid))]
+    sent = await send(bot, admin_id, await card_text(ctx, row), admin_markup(row), kind="card", ticket_id=tid,
+                      **({"disable_notification": True} if silent else {}))
+    if sent is None:
+        return False
+    await ctx.cleaner.remove(bot, admin_id, old)
+    await ctx.db.batch([("DELETE FROM ticket_notifs WHERE ticket_id=? AND admin_id=?", (tid, admin_id)),
+                        ("INSERT INTO ticket_notifs(ticket_id, admin_id, message_id, is_media) VALUES(?,?,?,0)",
+                         (tid, admin_id, sent.message_id))])
+    return True
 
 
-async def deliver_to_admins(bot: Bot, ctx: AppContext, tid: int, msg: Message) -> int:
+async def deliver_to_admins(bot: Bot, ctx: AppContext, tid: int, msg: Message | None = None) -> int:
+    """The user wrote: every support admin gets the conversation's card again (or sees it live on its open screen)."""
     row = await get(ctx, tid)
-    text = await card_text(ctx, row)
-    markup = admin_markup(row)
-    media = content_type(msg) != "text" or len(msg.html_text or "") > 3000
     sent = 0
     for admin_id in await ctx.admin_ids("support"):
         if LIVE is not None and await LIVE(bot, ctx, tid, admin_id):   # watching it right now: updated in place
             sent += 1
-            continue
-        old = await ctx.db.fetchone("SELECT message_id FROM ticket_notifs WHERE ticket_id=? AND admin_id=?", (tid, admin_id))
-        if media:                                # the original goes above the card; the card then moves below it
-            try:
-                m = await bot.copy_message(admin_id, msg.chat.id, msg.message_id)
-                await ctx.cleaner.track(admin_id, m.message_id, "card", ticket_id=tid)
-            except TelegramAPIError as e:
-                log.warning("ticket #%s: cannot copy media to %s: %s", tid, admin_id, e)
-                continue
-            if old:
-                await ctx.cleaner.delete_now(bot, admin_id, [old["message_id"]])
-                old = None
-        mid = await _send_or_edit(bot, admin_id, text, markup, old["message_id"] if old else None)
-        if mid is None and old:                  # the old card is gone (deleted by hand): start a new one
-            mid = await _send_or_edit(bot, admin_id, text, markup, None)
-        if mid is None:
-            continue
-        await ctx.db.batch([("DELETE FROM ticket_notifs WHERE ticket_id=? AND admin_id=?", (tid, admin_id)),
-                            ("INSERT INTO ticket_notifs(ticket_id, admin_id, message_id, is_media) VALUES(?,?,?,0)",
-                             (tid, admin_id, mid))])
-        await ctx.cleaner.track(admin_id, mid, "card", ticket_id=tid)
-        sent += 1
+        elif await _replace_card(bot, ctx, row, admin_id):
+            sent += 1
     return sent
 
 
 async def user_message(bot: Bot, ctx: AppContext, tid: int, msg: Message) -> int:
-    """Store a user's message in a ticket and bring it to the admins. Returns how many admins got it."""
+    """Store a user's message in a ticket and bring it to the admins. Returns how many admins got it.
+    The user's typed message is tidied away afterwards: the conversation screen shows it."""
     await add_msg(ctx, tid, "user", msg.chat.id, msg.message_id, preview_of(msg), body=body_of(msg), msg=msg)
-    await ctx.cleaner.keep(msg.chat.id, msg.message_id, tid)          # the user's own copy stays in their chat
     n = await deliver_to_admins(bot, ctx, tid, msg)
     if not n:
         log.warning("ticket #%s: no admin could be reached", tid)
     return n
 
 
-async def admin_reply(bot: Bot, ctx: AppContext, tid: int, msg: Message, header: str | None = None) -> bool:
-    """Copy an admin's answer to the ticket's user. False if the user can't be reached."""
+# set by the user's conversation screen: (bot, ctx, ticket id, user id) -> True when the user has that conversation open
+# right now and their screen was updated in place (no notification is needed then)
+USER_LIVE = None
+
+
+async def mark_seen(ctx: AppContext, tid: int) -> None:
+    await ctx.db.execute("UPDATE tickets SET user_seen=COALESCE((SELECT MAX(id) FROM ticket_msgs WHERE ticket_id=?), 0) "
+                         "WHERE id=?", (tid, tid))
+
+
+async def unread(ctx: AppContext, row) -> list:
+    """Answers the user has not seen yet."""
+    return await ctx.db.fetchall("SELECT * FROM ticket_msgs WHERE ticket_id=? AND sender='admin' AND id>? ORDER BY id",
+                                 (row["id"], row["user_seen"] or 0))
+
+
+async def unread_total(ctx: AppContext, user_id: int) -> int:
+    """Conversations of a user with answers they have not seen (the badge of "📨 my messages")."""
+    return await ctx.db.scalar("SELECT COUNT(*) FROM tickets t WHERE t.user_id=? AND EXISTS (SELECT 1 FROM ticket_msgs m "
+                               "WHERE m.ticket_id=t.id AND m.sender='admin' AND m.id>t.user_seen)", (user_id,), 0)
+
+
+async def drop_user_notif(bot: Bot, ctx: AppContext, row, keep: int | None = None) -> None:
+    """Take a conversation's notification out of the user's chat (`keep`: it is being turned into the screen)."""
+    if row["user_notif"] and row["user_notif"] != keep:
+        await ctx.cleaner.remove(bot, row["user_id"], [row["user_notif"]])
+    if row["user_notif"]:
+        await ctx.db.execute("UPDATE tickets SET user_notif=NULL WHERE id=?", (row["id"],))
+
+
+async def _user_notice(bot: Bot, ctx: AppContext, row, text: str, markup: InlineKeyboardMarkup,
+                       silent: bool = False) -> bool:
+    """Put THE notification of a conversation in the user's chat: a new message (so Telegram notifies), the previous
+    one removed."""
+    sent = await send(bot, row["user_id"], text, markup, kind="notif", ticket_id=row["id"],
+                      **({"disable_notification": True} if silent else {}))
+    if sent is None:
+        return False
+    if row["user_notif"]:
+        await ctx.cleaner.remove(bot, row["user_id"], [row["user_notif"]])
+    await ctx.db.execute("UPDATE tickets SET user_notif=? WHERE id=?", (sent.message_id, row["id"]))
+    return True
+
+
+async def notify_user(bot: Bot, ctx: AppContext, tid: int, *, title: str | None = None, silent: bool = False) -> bool:
+    """Tell the user about the answers they have not seen: one notification (a title, the newest answer's preview and
+    how many more), or their open screen updated in place. False if the user can't be reached."""
     row = await get(ctx, tid)
     if not row:
         return False
-    if header is None:
-        header = t(ctx, row["kind"], "reply", ticket_id=tid, category=category_html(ctx, row["category"]))
-    markup = user_markup(ctx, tid)
-    ids, carrier, _ = await copy_with_header(bot, row["user_id"], msg, header, markup)
-    if not carrier:
+    if USER_LIVE is not None and not silent and await USER_LIVE(bot, ctx, tid, row["user_id"]):
+        return True
+    new = await unread(ctx, row)
+    if not new:
+        await drop_user_notif(bot, ctx, row)
+        return True
+    lines = [title or t(ctx, row["kind"], "reply", ticket_id=tid, category=category_html(ctx, row["category"])),
+             f"<blockquote>{preview_html(new[-1])}</blockquote>"]
+    if len(new) > 1:
+        lines.append(ctx.texts.get("ticket_notify_more", count=len(new) - 1))
+    return await _user_notice(bot, ctx, row, "\n".join(lines), user_markup(ctx, tid), silent)
+
+
+async def _answer(bot: Bot, ctx: AppContext, tid: int, admin_id: int, *, msg: Message | None = None,
+                  html: str | None = None, title: str | None = None, audit: str = "") -> bool:
+    """Store an admin's answer and tell the user. False (and nothing stored) if the user can't be reached."""
+    row = await get(ctx, tid)
+    if not row:
         return False
-    for mid in ids:
-        await ctx.cleaner.keep(row["user_id"], mid, tid)
-    # the record of the answer is the copy the user got (the admin's typed message is tidied away)
-    await add_msg(ctx, tid, "admin", row["user_id"], ids[0], preview_of(msg), admin_id=msg.from_user.id,
-                  body=body_of(msg), msg=msg, copies=ids)
+    if msg is not None:
+        await add_msg(ctx, tid, "admin", msg.chat.id, msg.message_id, preview_of(msg), admin_id=admin_id,
+                      body=body_of(msg), msg=msg, copies=[1])
+    else:
+        await add_msg(ctx, tid, "admin", admin_id, 0, plain(html).replace("\n", " ")[:200], admin_id=admin_id,
+                      body=html[:3000], html=html, copies=[1])
+    # (copies = "can be taken back": an answer the admin wrote, not a stage notice or a payment request)
+    if not await notify_user(bot, ctx, tid, title=title):
+        mid = await ctx.db.scalar("SELECT MAX(id) FROM ticket_msgs WHERE ticket_id=?", (tid,))
+        await ctx.db.batch([("DELETE FROM ticket_msgs WHERE id=?", (mid,)),
+                            ("UPDATE tickets SET status=?, updated_at=? WHERE id=?",
+                             (row["status"], row["updated_at"], tid))])
+        return False
     await retire_cards(bot, ctx, tid)                                 # answered: the cards leave the admins' chats
-    await ctx.audit(msg.from_user.id, "ticket_reply", f"#{tid}")
+    await ctx.audit(admin_id, "ticket_reply", f"#{tid}" + audit)
     return True
+
+
+async def admin_reply(bot: Bot, ctx: AppContext, tid: int, msg: Message, header: str | None = None) -> bool:
+    """An admin's answer (any type). False if the user can't be reached."""
+    return await _answer(bot, ctx, tid, msg.from_user.id, msg=msg, title=header)
 
 
 async def admin_text(bot: Bot, ctx: AppContext, tid: int, html: str, admin_id: int) -> bool:
-    """Send a ready-made HTML text (a ⚡️ ready answer) as an admin's answer. False if the user can't be reached."""
-    row = await get(ctx, tid)
-    if not row:
-        return False
-    header = t(ctx, row["kind"], "reply", ticket_id=tid, category=category_html(ctx, row["category"]))
-    sent = await send(bot, row["user_id"], f"{header}\n\n{html}", user_markup(ctx, tid), kind="keep", ticket_id=tid)
-    if sent is None:
-        return False
-    preview = plain(html).replace("\n", " ")[:200]
-    await add_msg(ctx, tid, "admin", row["user_id"], sent.message_id, preview, admin_id=admin_id, body=html[:3000],
-                  html=html, copies=[sent.message_id])
-    await retire_cards(bot, ctx, tid)
-    await ctx.audit(admin_id, "ticket_reply", f"#{tid} (ready answer)")
-    return True
+    """A ready-made HTML text (a ⚡️ ready answer) as an admin's answer. False if the user can't be reached."""
+    return await _answer(bot, ctx, tid, admin_id, html=html, audit=" (ready answer)")
 
 
 # ---- ready answers (⚡️) ---------------------------------------------------------------------------------------
@@ -397,49 +398,75 @@ async def admin_message(bot: Bot, ctx: AppContext, user_id: int, category: str, 
     return None
 
 
+CLOSE_KINDS = {"solved": "✅ حل شد", "duplicate": "🔁 تکراری", "rejected": "🚫 رد شد", "auto": "⏳ بسته شدن خودکار",
+               "user": "🔒 بسته شده توسط کاربر"}
+
+
 async def close(bot: Bot, ctx: AppContext, tid: int, by: int | None, *, reason: str | None = None,
-                reject: bool = False, by_user: bool = False, dup_of: int | None = None, auto: bool = False) -> bool:
-    """Close a conversation: solved (default), rejected with a reason, a duplicate of another one, or automatically
-    (`auto`: the user did not answer)."""
+                reject: bool = False, by_user: bool = False, dup_of: int | None = None, auto: bool = False,
+                note: str | None = None) -> bool:
+    """Close a conversation: solved (default, with an optional `note` for the user), rejected with a reason, a duplicate
+    of another one, automatically (`auto`: the user did not answer) or by the user. The user is always told how."""
     if dup_of:
-        reason = f"تکراری از #{dup_of}"
+        kind, reason = "duplicate", f"تکراری از #{dup_of}"
     elif auto:
-        reason = "بسته شدن خودکار (پاسخی از کاربر نیامد)"
-    n = await ctx.db.rowcount("UPDATE tickets SET status='closed', updated_at=?, closed_by=?, close_note=?, dup_of=? "
-                              "WHERE id=? AND status<>'closed'", (int(time.time()), by, reason, dup_of, tid))
+        kind, reason = "auto", "بسته شدن خودکار (پاسخی از کاربر نیامد)"
+    elif by_user:
+        kind, reason = "user", None
+    elif reject:
+        kind = "rejected"
+    else:
+        kind, reason = "solved", note or None
+    n = await ctx.db.rowcount("UPDATE tickets SET status='closed', updated_at=?, closed_by=?, close_note=?, dup_of=?, "
+                              "close_kind=? WHERE id=? AND status<>'closed'",
+                              (int(time.time()), by, reason, dup_of, kind, tid))
     if not n:
         return False
     row = await get(ctx, tid)
     await retire_cards(bot, ctx, tid)
-    action = "ticket_duplicate" if dup_of else "ticket_autoclose" if auto else "ticket_reject" if reject else "ticket_close"
+    action = {"duplicate": "ticket_duplicate", "auto": "ticket_autoclose", "rejected": "ticket_reject"}.get(kind, "ticket_close")
     await ctx.audit(by, action, f"#{tid}" + (f" -> #{dup_of}" if dup_of else "") + (" (user)" if by_user else ""))
     if by_user:
+        await drop_user_notif(bot, ctx, row)
         for admin_id in await ctx.admin_ids("support"):
             await send(bot, admin_id, f"🔒 کاربر {KIND_NAME[row['kind']]} #{tid} ({CAT_NAME[row['category']]}) را بست.",
-                       kb([ab("💬 باز کردن", f"tka:v:{tid}:c")]), kind="notice", ttl=6 * 3600)
+                       kb([ab("👁 نمایش", f"tka:v:{tid}:c")]), kind="notice", ttl=6 * 3600)
         return True
-    if dup_of:
+    if USER_LIVE is not None and await USER_LIVE(bot, ctx, tid, row["user_id"]):
+        return True                                                    # watching: the screen shows it was closed
+    if kind == "duplicate":
         text = t(ctx, row["kind"], "duplicate", ticket_id=tid, dup_id=dup_of)
-    elif auto:
+    elif kind == "auto":
         text = ctx.texts.get("ticket_autoclosed", ticket_id=tid)
-    elif reject:
+    elif kind == "rejected":
         text = t(ctx, row["kind"], "rejected", ticket_id=tid, reason=Html(as_html(reason) or "—"))
     else:
         text = t(ctx, row["kind"], "closed", ticket_id=tid)
-    markup = after_close_markup(ctx, row["kind"])
-    await send(bot, row["user_id"], text, markup, kind="keep", ticket_id=tid)
+        if note:
+            text += "\n\n" + ctx.texts.get("ticket_close_note", note=Html(as_html(note)))
+    await _user_notice(bot, ctx, row, text, after_close_markup(ctx, row["kind"], tid))
     return True
 
 
+def close_label(row) -> str:
+    """How a closed conversation was closed, with its reason (HTML)."""
+    label = CLOSE_KINDS.get(row["close_kind"] or "solved", "⚪️ بسته")
+    note = as_html(row["close_note"]) if row["close_note"] and row["close_kind"] in ("solved", "rejected") else ""
+    if row["close_kind"] == "duplicate" and row["dup_of"]:
+        label += f" از #{row['dup_of']}"
+    return label + (f": {note}" if note else "")
+
+
 async def reopen(ctx: AppContext, tid: int) -> bool:
-    return bool(await ctx.db.rowcount("UPDATE tickets SET status='open', updated_at=?, closed_by=NULL, close_note=NULL "
-                                      "WHERE id=? AND status='closed'", (int(time.time()), tid)))
+    return bool(await ctx.db.rowcount("UPDATE tickets SET status='open', updated_at=?, closed_by=NULL, close_note=NULL, "
+                                      "close_kind=NULL WHERE id=? AND status='closed'", (int(time.time()), tid)))
 
 
 # ---- the conversation screen: a chat-like transcript, its files on numbered buttons --------------------------------
 PAGE_CHARS = 2900                 # transcript characters on one screen (header + footer fit in Telegram's 4096)
 LONG_TEXT = 1200                  # a longer message is cut (its full text is in the stored file/message)
-FOLD_TEXT = 300                   # a longer message is shown folded (tap to expand)
+FOLD_TEXT = 500                   # a longer group of messages is shown folded (tap to expand)
+GROUP_GAP = 600                   # messages of one sender closer than this (seconds) share one heading
 CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 UNDO_SECONDS = 300                # an admin can take an answer back during this time
 
@@ -475,66 +502,78 @@ async def _names(ctx: AppContext, rows) -> dict[int, str]:
     return out
 
 
-def _quote(text: str) -> str:
-    if len(plain(text)) > LONG_TEXT:          # (premium emoji tags make the HTML much longer than what is seen)
-        text = esc(plain(text)[:LONG_TEXT]) + "…"
-    tag = "blockquote expandable" if len(plain(text)) > FOLD_TEXT or text.count("\n") > 4 else "blockquote"
-    return f"<{tag}>{text}</blockquote>"
-
-
-def _block(ctx: AppContext, r, who: str, file_no: int | None, now: int) -> str:
-    """One message: who and when, its file (with its number), then its text in a quote."""
-    icon = {"user": "👤", "admin": "🛡", "note": "📝"}[r["sender"]]
-    parts = [f"{icon} <b>{who}</b> · <i>{stamp(r['created_at'], ctx.tz, now)}</i>"]
+def _line(r, file_no: int | None) -> str:
+    """One message inside its group: its file (with its number), then its text."""
+    parts = []
     if r["ctype"] in LABELS:
         parts.append(f"{LABELS[r['ctype']]} {num(file_no)}" if file_no else
                      f"{LABELS[r['ctype']]} <i>(فایل در دسترس نیست)</i>")
-    text = r["html"] or ("" if r["ctype"] else esc(r["preview"]))
+    text = as_html(r["html"]) if r["html"] else ("" if r["ctype"] else esc(r["preview"]))
+    if len(plain(text)) > LONG_TEXT:          # (premium emoji tags make the HTML much longer than what is seen)
+        text = esc(plain(text)[:LONG_TEXT]) + "…"
     if text:
-        parts.append(_quote(text))
-    return "\n".join(parts)
+        parts.append(text)
+    return "\n".join(parts) or "—"
 
 
-async def conversation(ctx: AppContext, tid: int, *, admin_view: bool, page: int = 0,
-                       user_name: str = "کاربر") -> tuple[str, list[tuple[int, int, str]], int, int]:
+async def conversation(ctx: AppContext, tid: int, *, admin_view: bool, page: int = 0, user_name: str = "کاربر",
+                       seen: int | None = None) -> tuple[str, list[tuple[int, int, str]], int, int]:
     """One page of the conversation, as (text, [(file number, message row id, label)], page, page count).
-    Page 0 is the newest; the messages of a page are in chat order (oldest at the top). Internal notes only for admins."""
+    Page 0 is the newest; a page is in chat order (oldest at the top). Messages of one sender that follow each other
+    share one heading and one quote. Internal notes only for admins; `seen`: answers after it are marked 🆕."""
     rows = await ctx.db.fetchall("SELECT * FROM ticket_msgs WHERE ticket_id=? ORDER BY id", (tid,))
     if not admin_view:
         rows = [r for r in rows if r["sender"] != "note"]
+    if not rows:
+        return "<i>پیامی ثبت نشده.</i>", [], 0, 1
     names = await _names(ctx, rows)
     now = int(time.time())
-    blocks: list[tuple[str, tuple[int, int, str] | None]] = []
+    items = []                                   # (row, its line, its file or None)
     n_files = 0
     for r in rows:
         file_no = None
         if r["ctype"] in LABELS and (r["file_id"] or r["message_id"]):
             n_files += 1
             file_no = n_files
-        if r["sender"] == "user":
-            who = user_name if admin_view else "شما"
-        elif r["sender"] == "note":
-            who = f"یادداشت {names.get(r['admin_id'], 'مدیریت')} <i>(فقط مدیران)</i>"
-        else:
-            who = names.get(r["admin_id"], "مدیریت") if admin_view else "پشتیبانی"
-        blocks.append((_block(ctx, r, who, file_no, now),
-                       (file_no, r["id"], LABELS[r["ctype"]].split(" ")[0]) if file_no else None))
+        items.append((r, _line(r, file_no), (file_no, r["id"], LABELS[r["ctype"]].split(" ")[0]) if file_no else None))
     pages: list[list] = []                       # newest page first
     cur: list = []
     size = 0
-    for b in reversed(blocks):
-        if cur and size + len(b[0]) + 2 > PAGE_CHARS:
+    for it in reversed(items):
+        cost = len(it[1]) + 80                   # (+ room for a heading)
+        if cur and size + cost > PAGE_CHARS:
             pages.append(cur)
             cur, size = [], 0
-        cur.insert(0, b)
-        size += len(b[0]) + 2
-    if cur:
-        pages.append(cur)
-    if not pages:
-        return "<i>پیامی ثبت نشده.</i>", [], 0, 1
+        cur.insert(0, it)
+        size += cost
+    pages.append(cur)
     page = max(0, min(page, len(pages) - 1))
-    chosen = pages[page]
-    return "\n\n".join(b[0] for b in chosen), [b[1] for b in chosen if b[1]], page, len(pages)
+
+    def who(r) -> str:
+        if r["sender"] == "user":
+            return f"👤 <b>{user_name if admin_view else 'شما'}</b>"
+        if r["sender"] == "note":
+            return f"📝 <b>یادداشت {names.get(r['admin_id'], 'مدیریت')}</b> <i>(فقط مدیران)</i>"
+        return f"🛡 <b>{names.get(r['admin_id'], 'مدیریت') if admin_view else 'پشتیبانی'}</b>"
+
+    groups: list[list] = []
+    for it in pages[page]:
+        r = it[0]
+        prev = groups[-1][-1][0] if groups else None
+        if prev is not None and prev["sender"] == r["sender"] and prev["admin_id"] == r["admin_id"] \
+                and r["created_at"] - prev["created_at"] < GROUP_GAP:
+            groups[-1].append(it)
+        else:
+            groups.append([it])
+    blocks = []
+    for g in groups:
+        first = g[0][0]
+        new = seen is not None and first["sender"] == "admin" and any(it[0]["id"] > seen for it in g)
+        head = f"{who(first)} · <i>{stamp(first['created_at'], ctx.tz, now)}</i>" + (" 🆕" if new else "")
+        body = "\n".join(it[1] for it in g)
+        tag = "blockquote expandable" if len(plain(body)) > FOLD_TEXT or body.count("\n") > 8 else "blockquote"
+        blocks.append(f"{head}\n<{tag}>{body}</blockquote>")
+    return "\n\n".join(blocks), [it[2] for it in pages[page] if it[2]], page, len(pages)
 
 
 async def file_row(ctx: AppContext, row_id: int):
@@ -572,33 +611,33 @@ async def last_own_answer(ctx: AppContext, tid: int, admin_id: int):
     """The admin's latest answer if it can still be taken back: recent, and nothing came after it (notes aside)."""
     r = await ctx.db.fetchone("SELECT * FROM ticket_msgs WHERE ticket_id=? AND sender<>'note' ORDER BY id DESC LIMIT 1",
                               (tid,))
-    if r and r["sender"] == "admin" and r["admin_id"] == admin_id and r["copies"] and time.time() - r["created_at"] < UNDO_SECONDS:
+    if r and r["sender"] == "admin" and r["admin_id"] == admin_id and r["copies"] \
+            and time.time() - r["created_at"] < UNDO_SECONDS:
         return r
     return None
 
 
 async def take_back(bot: Bot, ctx: AppContext, row_id: int, admin_id: int) -> bool:
-    """Delete an answer from the user's chat and from the conversation; the status follows the remaining messages."""
+    """Take an answer back: it leaves the conversation, the user's notification is redrawn (or removed) and the status
+    follows the remaining messages."""
     r = await ctx.db.fetchone("SELECT * FROM ticket_msgs WHERE id=?", (row_id,))
     last = await last_own_answer(ctx, r["ticket_id"], admin_id) if r else None
     if last is None or last["id"] != row_id:
         return False
-    ids = [int(x) for x in r["copies"].split(",") if x]
-    try:
-        await bot.delete_messages(r["chat_id"], ids)
-    except TelegramAPIError as e:
-        log.info("ticket #%s: cannot take an answer back: %s", r["ticket_id"], e)
-        return False
-    marks = ",".join("?" * len(ids))
-    await ctx.db.batch([
-        (f"DELETE FROM tracked WHERE chat_id=? AND message_id IN ({marks})", (r["chat_id"], *ids)),
-        ("DELETE FROM ticket_msgs WHERE id=?", (row_id,)),
-    ])
-    last = await ctx.db.scalar("SELECT sender FROM ticket_msgs WHERE ticket_id=? AND sender<>'note' "
-                               "ORDER BY id DESC LIMIT 1", (r["ticket_id"],))
+    tid = r["ticket_id"]
+    await ctx.db.execute("DELETE FROM ticket_msgs WHERE id=?", (row_id,))
+    prev = await ctx.db.scalar("SELECT sender FROM ticket_msgs WHERE ticket_id=? AND sender<>'note' "
+                               "ORDER BY id DESC LIMIT 1", (tid,))
     await ctx.db.execute("UPDATE tickets SET status=? WHERE id=? AND status<>'closed'",
-                         ("answered" if last == "admin" else "open", r["ticket_id"]))
-    await ctx.audit(admin_id, "ticket_unsend", f"#{r['ticket_id']}")
+                         ("answered" if prev == "admin" else "open", tid))
+    row = await get(ctx, tid)
+    if not await unread(ctx, row):
+        await drop_user_notif(bot, ctx, row)
+    elif row["user_notif"]:
+        await notify_user(bot, ctx, tid, silent=True)
+    if USER_LIVE is not None:
+        await USER_LIVE(bot, ctx, tid, row["user_id"])
+    await ctx.audit(admin_id, "ticket_unsend", f"#{tid}")
     return True
 
 
@@ -607,43 +646,30 @@ CARD_REFRESH = 40 * 3600
 
 
 async def refresh_cards(bot: Bot, ctx: AppContext, now: int | None = None) -> None:
+    """Cards and notifications still waiting are re-sent silently before they become too old to delete."""
     now = now or int(time.time())
-    rows = await ctx.db.fetchall("SELECT DISTINCT chat_id, ticket_id FROM tracked WHERE kind='card' AND ticket_id IS NOT "
-                                 "NULL AND chat_id>0 AND created_at>0 AND created_at<? LIMIT 50", (now - CARD_REFRESH,))
+    rows = await ctx.db.fetchall("SELECT DISTINCT chat_id, ticket_id, kind FROM tracked WHERE kind IN ('card','notif') "
+                                 "AND ticket_id IS NOT NULL AND chat_id>0 AND created_at>0 AND created_at<? LIMIT 50",
+                                 (now - CARD_REFRESH,))
     for r in rows:
         chat_id, tid = r["chat_id"], r["ticket_id"]
         old = [x["message_id"] for x in await ctx.db.fetchall(
-            "SELECT message_id FROM tracked WHERE kind='card' AND chat_id=? AND ticket_id=?", (chat_id, tid))]
+            "SELECT message_id FROM tracked WHERE kind=? AND chat_id=? AND ticket_id=?", (r["kind"], chat_id, tid))]
         row = await get(ctx, tid)
-        if row and row["status"] == "open" and await ctx.db.scalar(
+        done = False
+        if r["kind"] == "card" and row and row["status"] == "open" and await ctx.db.scalar(
                 "SELECT 1 FROM ticket_notifs WHERE ticket_id=? AND admin_id=?", (tid, chat_id)):
-            text = await card_text(ctx, row)
-            try:
-                m = await bot.send_message(chat_id, text, reply_markup=admin_markup(row), disable_notification=True)
-            except TelegramAPIError as e:
-                log.info("ticket #%s: cannot refresh the card of %s: %s", tid, chat_id, e)
-                await ctx.db.execute("UPDATE tracked SET created_at=? WHERE kind='card' AND chat_id=? AND ticket_id=?",
-                                     (now, chat_id, tid))         # try again later, not on every tick
-                continue
-            await ctx.db.batch([("DELETE FROM ticket_notifs WHERE ticket_id=? AND admin_id=?", (tid, chat_id)),
-                                ("INSERT INTO ticket_notifs(ticket_id, admin_id, message_id, is_media) VALUES(?,?,?,0)",
-                                 (tid, chat_id, m.message_id))])
-            await ctx.cleaner.track(chat_id, m.message_id, "card", ticket_id=tid)
-        try:
-            await bot.delete_messages(chat_id, old)
-        except TelegramAPIError:
-            pass
-        marks = ",".join("?" * len(old))
-        await ctx.db.execute(f"DELETE FROM tracked WHERE chat_id=? AND message_id IN ({marks})", (chat_id, *old))
-
-
-async def retire_own_card(bot: Bot, ctx: AppContext, tid: int, admin_id: int) -> None:
-    """An admin opened the conversation: their own card of it (and the files above it) leave their chat."""
-    rows = await ctx.db.fetchall("SELECT message_id FROM tracked WHERE kind='card' AND chat_id=? AND ticket_id=?",
-                                 (admin_id, tid))
-    await ctx.db.execute("DELETE FROM ticket_notifs WHERE ticket_id=? AND admin_id=?", (tid, admin_id))
-    if rows:
-        await ctx.cleaner.delete_now(bot, admin_id, [r["message_id"] for r in rows])
+            done = await _replace_card(bot, ctx, row, chat_id, silent=True)
+        elif r["kind"] == "notif" and row and row["status"] != "closed" and await unread(ctx, row):
+            done = await notify_user(bot, ctx, tid, silent=True)
+        else:                                    # nothing waits any more: the old message just goes
+            await ctx.cleaner.remove(bot, chat_id, old)
+            if r["kind"] == "notif" and row and row["user_notif"] in old:
+                await ctx.db.execute("UPDATE tickets SET user_notif=NULL WHERE id=?", (tid,))
+            done = True
+        if not done:                             # try again later, not on every tick
+            await ctx.db.execute("UPDATE tracked SET created_at=? WHERE kind=? AND chat_id=? AND ticket_id=?",
+                                 (now, r["kind"], chat_id, tid))
 
 
 # ---- bug stages ---------------------------------------------------------------------------------------------------
@@ -655,14 +681,10 @@ async def duplicates(ctx: AppContext, tid: int):
 
 
 async def _notice(bot: Bot, ctx: AppContext, row, html: str, admin_id: int | None) -> bool:
-    """Tell a conversation's user something (a stage, a fix); it is kept in the conversation as an answer."""
-    markup = user_markup(ctx, row["id"]) if row["status"] != "closed" else after_close_markup(ctx, row["kind"])
-    sent = await send(bot, row["user_id"], html, markup, kind="keep", ticket_id=row["id"])
-    if sent is None:
-        return False
-    await add_msg(ctx, row["id"], "admin", row["user_id"], sent.message_id, plain(html)[:200], admin_id=admin_id,
-                  html=html)
-    return True
+    """Tell a conversation's user something (a stage, a fix): kept in the conversation as an answer and brought to
+    the user by the conversation's notification."""
+    await add_msg(ctx, row["id"], "admin", admin_id or 0, 0, plain(html)[:200], admin_id=admin_id, html=html)
+    return await notify_user(bot, ctx, row["id"])
 
 
 async def set_stage(bot: Bot, ctx: AppContext, tid: int, stage: str | None, admin_id: int) -> int:
@@ -699,10 +721,10 @@ async def autoclose(bot: Bot, ctx: AppContext, now: int | None = None) -> None:
         "AND NOT (kind='bug' AND stage IN ('confirmed','fixing')) ORDER BY id LIMIT 100", (now - days * 86400,))
     for row in rows:
         if row["reminded_at"] is None:
-            sent = await send(bot, row["user_id"], ctx.texts.get("ticket_remind", ticket_id=row["id"]),
-                              user_markup(ctx, row["id"]), kind="notice", ttl=2 * 86400, ticket_id=row["id"])
+            ok = await _user_notice(bot, ctx, row, ctx.texts.get("ticket_remind", ticket_id=row["id"]),
+                                    user_markup(ctx, row["id"]))
             await ctx.db.execute("UPDATE tickets SET reminded_at=? WHERE id=?", (now, row["id"]))
-            if sent is None:
+            if not ok:
                 log.info("ticket #%s: reminder not delivered", row["id"])
         elif now - row["reminded_at"] >= REMIND_GRACE:
             await close(bot, ctx, row["id"], None, auto=True)

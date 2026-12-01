@@ -38,12 +38,13 @@ async def test_feature_request_is_stored_with_its_category_and_reaches_the_admin
     await h.say("لطفاً خروجی JSON اضافه کنید")
     t = await ticket(h)
     assert (t["kind"], t["category"], t["status"]) == ("feature", "migration", "open")
-    assert "ثبت شد" in h.screen()[0] and "#1" in h.screen()[0] and "مهاجرت" in h.screen()[0]
-    assert {"tk:close:1", "tk:mine", "menu:home"} <= set(callbacks(h))   # buttons that belong to the message
-    card = [d for d in sent_to(h, OWNER) if "درخواست فیچر #1" in d.get("text", "")][-1]
-    assert "🗂 دسته: <b>🔄 مهاجرت</b>" in card["text"] and "JSON" in card["text"]
+    screen = h.screen()[0]                                   # "saved" on top of the conversation screen
+    assert "ثبت شد" in screen and "#1" in screen and "مهاجرت" in screen and "JSON" in screen
+    assert {"tk:close:1", "tk:mine", "menu:home"} <= set(callbacks(h))
+    card = [d for d in sent_to(h, OWNER) if "درخواست فیچر جدید #1" in d.get("text", "")][-1]
+    assert "🔄 مهاجرت" in card["text"] and "JSON" in card["text"] and f"از U{USER}" in card["text"]
     cbs = {b["callback_data"] for row in card["reply_markup"]["inline_keyboard"] for b in row}
-    assert {"tka:v:1:c", "tka:q:1:c", "tka:cl:1:c"} == cbs              # open (and answer), ready answer, close
+    assert {"tka:v:1:c", "tka:lt:1", "tka:q:1:c", "tka:cl:1:c"} == cbs  # show (and answer), later, ready answer, close
 
 
 async def test_follow_up_messages_join_the_same_item_and_a_new_request_opens_a_new_one(h):
@@ -75,10 +76,10 @@ async def test_personal_message_has_no_category_and_continues_the_open_conversat
 
 async def test_personal_messages_without_categories_in_my_messages_and_admin_queue(h):
     await send_in(h, "pm", None, "سلام")
-    await h.press("tk:mk:pm")
-    assert "tk:v:1" in callbacks(h) and back_of(h) == "tk:mine"      # no category level
+    await h.press("tk:mine")
+    assert "tk:v:1" in callbacks(h)                                   # one list for every section
     await h.press("tk:v:1")
-    assert back_of(h) == "tk:mk:pm"
+    assert "tk:mine" in callbacks(h)
     await h.press("adm:in:op0", uid=OWNER)
     assert "tka:v:1:iop0" in callbacks(h) and back_of(h) == "adm:home"
     await h.press("tka:v:1:iop0", uid=OWNER)
@@ -102,17 +103,19 @@ async def test_open_limit_and_flood_limit(h):
 
 async def test_admin_reply_close_reject_and_reopen(h):
     await send_in(h, "bug", "migration", "دکمه کار نمی‌کند")
+    await h.press("menu:home")                                     # the user left: answers come as a notification
     await h.press("tka:r:1", uid=OWNER)
     await h.say("درست شد ✅", uid=OWNER)
     reply = [d for d in sent_to(h, USER) if "پاسخ گزارش باگ" in d.get("text", "")][-1]
     assert "درست شد" in reply["text"] and "مهاجرت" in reply["text"]
     cbs = {b["callback_data"] for row in reply["reply_markup"]["inline_keyboard"] for b in row}
-    assert {"tk:reply:1", "tk:close:1", "tk:mine", "menu:home"} == cbs
+    assert {"tk:v:1", "tk:later:1"} == cbs
     assert (await ticket(h))["status"] == "answered"
 
-    await h.press("tk:reply:1")                                    # the user answers back
+    await h.press("tk:v:1")                                        # the user opens it and answers back
     await h.say("ممنون")
     assert (await ticket(h))["status"] == "open"
+    await h.press("menu:home")
 
     await h.press("tka:x:1", uid=OWNER)
     await h.say("تکراری است", uid=OWNER)
@@ -121,7 +124,7 @@ async def test_admin_reply_close_reject_and_reopen(h):
     notice = [d for d in sent_to(h, USER) if "رد شد" in d.get("text", "")][-1]
     assert "تکراری است" in notice["text"]
     cbs = {b["callback_data"] for row in notice["reply_markup"]["inline_keyboard"] for b in row}
-    assert cbs == {"tk:new:bug", "menu:home"}
+    assert cbs == {"tk:v:1", "tk:new:bug", "menu:home"}
     await h.press("tka:o:1", uid=OWNER)
     assert (await ticket(h))["status"] == "open"
 
@@ -143,10 +146,10 @@ async def test_photo_is_copied_to_the_admin_with_its_header(h):
     msg = Message(message_id=50, date=datetime.now(), chat=Chat(id=USER, type="private"), from_user=h.user(),
                   photo=[PhotoSize(file_id="p", file_unique_id="u", width=1, height=1)], caption="اسکرین")
     await h.dp.feed_update(h.bot, Update(update_id=500, message=msg))
-    copy = calls(h, "CopyMessage")[-1]
-    assert copy["chat_id"] == OWNER                                  # the photo itself goes to the admin ...
-    card = [d for d in sent_to(h, OWNER) if "گزارش باگ #1" in d.get("text", "")][-1]
-    assert "🖼 عکس" in card["text"] and "اسکرین" in card["text"]    # ... and the card under it lists it with its caption
+    card = [d for d in sent_to(h, OWNER) if "گزارش باگ جدید #1" in d.get("text", "")][-1]
+    assert "🖼 عکس" in card["text"] and "اسکرین" in card["text"]    # the card names the file, with its caption
+    await h.press("tka:v:1:c", uid=OWNER)
+    assert [c for c in callbacks(h) if c.startswith("tka:f:")]       # ... and it opens from the conversation
 
 
 async def test_admin_counters_show_only_when_something_is_waiting(h):
@@ -211,16 +214,10 @@ async def test_my_tickets_lists_and_opens_own_conversations_only(h):
     await send_in(h, "bug", "bot", "مال من")
     await send_in(h, "pm", "bot", "مال دیگری", uid=3003)
     await h.say("/mytickets")
-    assert [b[1] for b in buttons(h)] == ["tk:mk:feature", "tk:mk:bug", "tk:mk:pm", "menu:home"]   # level 1: sections
-    assert "(1)" in button(h, "tk:mk:bug")[0]
-    await h.press("tk:mk:bug")
-    assert back_of(h) == "tk:mine" and "tk:ml:bug:bot:0" in callbacks(h)                         # level 2: categories
-    assert "(1)" in button(h, "tk:ml:bug:bot:0")[0]
-    await h.press("tk:ml:bug:bot:0")
-    rows = [b for b in buttons(h) if b[1].startswith("tk:v:")]                                    # level 3: conversations
-    assert [b[1] for b in rows] == ["tk:v:1"] and "#1" in rows[0][0] and back_of(h) == "tk:mk:bug"
+    assert [b[1] for b in buttons(h)] == ["tk:v:1", "menu:home"]
+    assert button(h, "tk:v:1")[0] == "🕓 🐞 #1 · 🤖 بات · مال من"
     await h.press("tk:v:1")
-    assert "مال من" in h.screen()[0] and back_of(h) == "tk:ml:bug:bot:0"
+    assert "مال من" in h.screen()[0] and "tk:mine" in callbacks(h)
     await h.press("tk:v:2")                                       # someone else's: refused
     assert "بسته شده" in h.screen()[0]
     await h.press("tk:close:2")

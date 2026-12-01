@@ -10,11 +10,14 @@ from helpers import back_of, button, callbacks, calls, deleted, sent_to
 from mcmanagerbot.services import tickets
 
 
-async def send_in(h, kind="bug", cat="bot", text="سلام، مشکل دارم", uid=USER):
+async def send_in(h, kind="bug", cat="bot", text="سلام، مشکل دارم", uid=USER, leave=True):
+    """The user writes; then (by default) leaves the conversation, so answers reach them as a notification."""
     await h.press(f"tk:new:{kind}", uid=uid)
     if kind != "pm":
         await h.press(f"tk:cat:{kind}:{cat}", uid=uid)
     await h.say(text, uid=uid)
+    if leave:
+        await h.press("menu:home", uid=uid)
 
 
 async def status(h, tid=1):
@@ -54,9 +57,11 @@ async def test_an_answer_can_be_taken_back_for_a_few_minutes(h):
     await h.say("پاسخ اشتباهی", uid=OWNER)
     undo = [c for c in callbacks(h) if c.startswith("tka:u:")]
     assert len(undo) == 1 and button(h, undo[0])[0].startswith("🗑")
-    copies = (await h.ctx.db.fetchone("SELECT copies FROM ticket_msgs WHERE sender='admin'"))["copies"]
+    notif = await h.ctx.db.scalar("SELECT user_notif FROM tickets WHERE id=1")
+    assert notif
     await h.press(undo[0], uid=OWNER)
-    assert all(int(i) in deleted(h) for i in copies.split(","))                 # gone from the user's chat
+    assert notif in deleted(h)                                                   # its notification left the user's chat
+    assert await h.ctx.db.scalar("SELECT user_notif FROM tickets WHERE id=1") is None
     assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM ticket_msgs WHERE sender='admin'", default=0)
     assert await status(h) == "open" and "پاسخ اشتباهی" not in h.screen()[0]
     assert not [c for c in callbacks(h) if c.startswith("tka:u:")]
@@ -83,7 +88,7 @@ async def test_replying_to_a_card_answers_that_conversation(h):
 
 
 async def test_the_open_screen_is_updated_live_instead_of_a_new_card(h):
-    await send_in(h)
+    await send_in(h, leave=False)
     await h.press("tka:v:1:c", uid=OWNER)
     cards = len([d for d in sent_to(h, OWNER) if "💬 پیام" in d.get("text", "")])
     await h.say("یک چیز دیگر")
@@ -136,7 +141,7 @@ async def test_a_waiting_card_is_renewed_before_it_becomes_too_old_to_delete(h):
     new = await h.ctx.db.scalar("SELECT message_id FROM ticket_notifs WHERE ticket_id=1 AND admin_id=?", (OWNER,))
     assert new != old and old in deleted(h)
     last = [d for n, d in h.session.calls if n == "SendMessage" and d.get("chat_id") == OWNER][-1]
-    assert last["disable_notification"] is True and "گزارش باگ #1" in last["text"]
+    assert last["disable_notification"] is True and "گزارش باگ جدید #1" in last["text"]
     await tickets.refresh_cards(h.bot, h.ctx)                                    # fresh now: nothing to do
     assert await h.ctx.db.scalar("SELECT message_id FROM ticket_notifs WHERE ticket_id=1 AND admin_id=?", (OWNER,)) == new
 
@@ -161,7 +166,9 @@ async def test_one_close_button_offers_solved_duplicate_and_reject(h):
     await h.press("tka:cl:1:c", uid=OWNER)
     await h.press("tka:c:1:c", uid=OWNER)                                        # solved
     assert await status(h, 1) == "closed"
-    assert any("بسته شد" in d.get("text", "") for d in sent_to(h, USER))
+    closed = [d for d in sent_to(h, USER) if "حل شد" in d.get("text", "")][-1]
+    assert {"tk:v:1", "tk:new:bug", "menu:home"} == {b["callback_data"] for r in closed["reply_markup"]["inline_keyboard"]
+                                                     for b in r}
 
 
 async def test_a_ready_answer_is_sent_with_one_tap_and_can_be_taken_back(h):
@@ -172,13 +179,12 @@ async def test_a_ready_answer_is_sent_with_one_tap_and_can_be_taken_back(h):
     assert len(ready) == 4 and back_of(h) == "tka:v:1:c" and "adm:cn" in callbacks(h)
     await h.press(ready[0], uid=OWNER)                                           # 🙏 received: "سلام {name} عزیز ..."
     answer = [d for d in sent_to(h, USER) if "پیامتان رسید" in d.get("text", "")][-1]
-    assert f"U{USER} عزیز" in answer["text"] and "پاسخ گزارش باگ" in answer["text"]
-    assert {"tk:reply:1", "tk:close:1"} <= {b["callback_data"] for r in answer["reply_markup"]["inline_keyboard"] for b in r}
+    assert f"U{USER} عزیز" in answer["text"] and "پاسخ گزارش باگ" in answer["text"]       # the notification
+    assert {"tk:v:1", "tk:later:1"} == {b["callback_data"] for r in answer["reply_markup"]["inline_keyboard"] for b in r}
     assert await status(h) == "answered" and "پیامتان رسید" in h.screen()[0]
     undo = [c for c in callbacks(h) if c.startswith("tka:u:")]
-    copies = await h.ctx.db.scalar("SELECT copies FROM ticket_msgs WHERE sender='admin'")
     await h.press(undo[0], uid=OWNER)
-    assert int(copies) in deleted(h) and await status(h) == "open"
+    assert await status(h) == "open" and not await h.ctx.db.scalar("SELECT user_notif FROM tickets WHERE id=1")
 
 
 async def test_ready_answers_are_managed_from_settings(h):
@@ -259,6 +265,7 @@ async def test_a_conversation_left_by_the_user_is_reminded_then_closed(h):
     await tickets.autoclose(h.bot, h.ctx, now + 86400)
     assert await status(h) == "closed" and await status(h, 2) == "answered"
     assert any("پاسخی نیامد بسته شد" in d.get("text", "") for d in sent_to(h, USER))
+    assert len(await h.ctx.db.fetchall("SELECT 1 FROM tracked WHERE chat_id=? AND kind='notif'", (USER,))) == 1
 
 
 async def test_an_answer_from_the_user_cancels_the_reminder_and_zero_switches_it_off(h):

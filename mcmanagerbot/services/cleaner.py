@@ -10,6 +10,9 @@ Every message the bot tracks has a kind:
   * keep    - important records that are NEVER removed or overwritten: replies, receipts, the user's own
               messages in a conversation, error reports, broadcast reports...
   * hold    - a user/admin message that must survive input clean-up for a while (e.g. a broadcast draft).
+  * notif   - the ONE notification of a conversation in a user's chat ("an answer came" + preview). It is replaced
+              by the next one, survives the main menu and is never removed by time; pressing it turns it into the
+              conversation's screen.
   * peek    - a file of a conversation opened under the conversation's screen. Only one at a time; it goes as soon
               as the chat shows a screen of something else (another conversation, a list, the menu...).
 Messages the user types are removed once handled unless they are protected (hold / keep).
@@ -32,7 +35,7 @@ log = logging.getLogger("mcmanagerbot.cleaner")
 
 MAX_ATTEMPTS = 5
 DELETE_WINDOW = 47 * 3600          # a little under Telegram's 48h limit for private chats
-KINDS = ("screen", "notice", "action", "card", "keep", "hold", "peek")
+KINDS = ("screen", "notice", "action", "card", "keep", "hold", "peek", "notif")
 
 
 class Cleaner:
@@ -41,6 +44,7 @@ class Cleaner:
         self.settings = settings
         self.showing: dict[int, int | None] = {}     # chat -> conversation its current screen belongs to (None: other)
         self.watch: dict[int, tuple] = {}            # admin -> the conversation screen open in their chat (tickets_ui)
+        self.user_watch: dict[int, tuple] = {}       # user -> (conversation, its screen message, last activity)
 
     @property
     def enabled(self) -> bool:
@@ -57,7 +61,7 @@ class Cleaner:
         now = int(time.time())
         if kind == "notice" and ttl is not None and chat_id > 0:
             ttl = min(int(ttl), DELETE_WINDOW)
-        if kind in ("keep", "action"):
+        if kind in ("keep", "action", "notif"):
             ttl = None
         after = now + int(ttl) if ttl is not None else None
         await self.db.execute(
@@ -79,7 +83,7 @@ class Cleaner:
         row = await self.kind_of(chat_id, message_id)
         if row is None:
             return True
-        return not (row["kind"] == "keep" or (row["kind"] == "card" and row["ticket_id"]))
+        return row["kind"] != "keep"          # (a conversation card / notification becomes the conversation's screen)
 
     async def screen(self, bot: Bot, chat_id: int, message_id: int, ticket: int | None = None) -> None:
         """`message_id` is now the chat's active screen: remove every OLDER screen.
@@ -122,6 +126,23 @@ class Cleaner:
             "('screen','notice','card','keep','peek')", (chat_id, current_id))
         fresh = [r["message_id"] for r in rows if not self._too_old(chat_id, r["created_at"], now)]
         stale = [r["message_id"] for r in rows if self._too_old(chat_id, r["created_at"], now)]
+        if fresh:
+            await self._delete(bot, chat_id, fresh)
+        if stale:
+            await self._strip(bot, chat_id, stale)
+
+    async def remove(self, bot: Bot, chat_id: int, ids: list[int]) -> None:
+        """Remove messages that were replaced (a conversation's old card / notification), whatever the clean-up
+        setting: deleted when Telegram still allows it, otherwise their buttons are taken off."""
+        ids = [i for i in ids if i]
+        if not ids:
+            return
+        now = int(time.time())
+        marks = ",".join("?" * len(ids))
+        rows = await self.db.fetchall(f"SELECT message_id, created_at FROM tracked WHERE chat_id=? AND message_id IN ({marks})",
+                                      (chat_id, *ids))
+        stale = [r["message_id"] for r in rows if self._too_old(chat_id, r["created_at"], now)]
+        fresh = [i for i in ids if i not in stale]
         if fresh:
             await self._delete(bot, chat_id, fresh)
         if stale:
