@@ -22,9 +22,8 @@ async def test_admin_sees_panel_button_and_panel(h):
     text, rows = h.screen()
     assert "پنل مدیریت" in text
     cbs = set(callbacks(h))
-    assert {"adm:in", "tka:k:feature", "tka:k:bug", "tka:k:pm", "adm:pq:h", "adm:stats", "adm:c:pay",
-            "adm:c:look", "adm:c:people", "adm:c:sys"} <= cbs
-    assert not {"adm:c:tickets", "adm:c:join"} & cbs              # merged: queues are on the panel, forced join in sys
+    assert {"adm:in", "adm:pq:h", "adm:stats", "adm:c:pay", "adm:c:look", "adm:c:people", "adm:c:sys"} <= cbs
+    assert not {"adm:c:tickets", "adm:c:join", "tka:k:feature", "tka:k:bug", "tka:k:pm"} & cbs   # one inbox for all
 
 
 async def test_normal_user_cannot_open_admin(h):

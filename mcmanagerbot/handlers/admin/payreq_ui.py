@@ -55,7 +55,7 @@ def back_of(origin: str) -> str:
         return origins.fit(f"tka:v:{first[1:]}", rest or "c")
     if first[:1] == "u" and first[1:].isdigit():
         return origins.fit(f"usr:{first[1:]}", rest)
-    if first[:1] == "i" and first[1:].isdigit():
+    if first[:1] == "i" and inbox_back(first):
         return inbox_back(first)
     return "prq:l:pending:0:c"
 
@@ -304,7 +304,7 @@ async def in_note(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> 
         await flash(msg, "این گفتگو بسته شده است.")
     else:
         await send_request(msg, ctx, row, d, note)
-    await ticket_detail(msg, ctx, tid, await ctx.role_of(msg.from_user.id), d.get("origin", "c"))
+    await ticket_detail(msg, ctx, tid, await ctx.role_of(msg.from_user.id), d.get("origin", "c"), state)
 
 
 async def send_request(msg: Message, ctx: AppContext, row, d: dict, note: str) -> None:

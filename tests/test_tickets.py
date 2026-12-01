@@ -43,7 +43,7 @@ async def test_feature_request_is_stored_with_its_category_and_reaches_the_admin
     card = [d for d in sent_to(h, OWNER) if "درخواست فیچر #1" in d.get("text", "")][-1]
     assert "🗂 دسته: <b>🔄 مهاجرت</b>" in card["text"] and "JSON" in card["text"]
     cbs = {b["callback_data"] for row in card["reply_markup"]["inline_keyboard"] for b in row}
-    assert {"tka:r:1", "tka:c:1", "tka:x:1", "tka:p:1", "tka:v:1:c", f"usr:{USER}:t1"} == cbs
+    assert {"tka:v:1:c", "tka:c:1:c", "tka:x:1:c"} == cbs                 # open (and answer), close, reject
 
 
 async def test_follow_up_messages_join_the_same_item_and_a_new_request_opens_a_new_one(h):
@@ -79,10 +79,10 @@ async def test_personal_messages_without_categories_in_my_messages_and_admin_que
     assert "tk:v:1" in callbacks(h) and back_of(h) == "tk:mine"      # no category level
     await h.press("tk:v:1")
     assert back_of(h) == "tk:mk:pm"
-    await h.press("tka:k:pm", uid=OWNER)
-    assert "tka:v:1:Lpaoh0" in callbacks(h) and back_of(h) == "adm:home"
-    await h.press("tka:v:1:Lpaoh0", uid=OWNER)
-    assert back_of(h) == "tka:l:pm:all:o:0:h"
+    await h.press("adm:in:op0", uid=OWNER)
+    assert "tka:v:1:iop0" in callbacks(h) and back_of(h) == "adm:home"
+    await h.press("tka:v:1:iop0", uid=OWNER)
+    assert back_of(h) == "adm:in:op0"
 
 
 async def test_open_limit_and_flood_limit(h):
@@ -151,46 +151,50 @@ async def test_photo_is_copied_to_the_admin_with_its_header(h):
 
 async def test_admin_counters_show_only_when_something_is_waiting(h):
     await h.say("/admin", uid=OWNER)
-    labels = {b[1]: b[0] for b in buttons(h)}
-    assert labels["tka:k:feature"] == "💡 درخواست فیچر" and labels["tka:k:pm"] == "✉️ پیام شخصی"
+    assert button(h, "adm:in")[0] == "📥 صندوق" and button(h, "adm:in")[2] is None
     await h.say("/start", uid=OWNER)
     assert button(h, "adm:home")[0] == "🛠 پنل مدیریت"
     await send_in(h, "feature", "bot")
     await send_in(h, "feature", "template", "دومی")
     await send_in(h, "pm", "migration")
     await h.say("/admin", uid=OWNER)
-    labels = {b[1]: b for b in buttons(h)}
-    assert labels["tka:k:feature"][0] == "💡 درخواست فیچر (2)" and labels["tka:k:feature"][2] == "primary"
-    assert labels["tka:k:bug"][0] == "🐞 گزارش باگ"                # nothing waiting: no counter
-    assert labels["tka:k:pm"][0] == "✉️ پیام شخصی (1)"
+    assert button(h, "adm:in")[0] == "📥 صندوق (3)" and button(h, "adm:in")[2] == "primary"
     await h.say("/start", uid=OWNER)
     assert button(h, "adm:home")[0] == "🛠 پنل مدیریت (3)"
-    await h.press("tka:k:feature", uid=OWNER)                     # straight to the list; categories are tabs
+    await h.press("adm:in", uid=OWNER)                            # status tabs, kind tabs - each with its counter
+    tabs = h.screen()[1][:2]
+    assert [b[0] for b in tabs[0]] == ["• 🔴 منتظر ما (3)", "🟡 منتظر کاربر", "⚪️ بسته"]
+    assert [b[0] for b in tabs[1]] == ["• 📋 همه (3)", "💡 (2)", "🐞", "✉️ (1)"]
     labels = {b[1]: b[0] for b in buttons(h)}
-    assert labels["tka:l:feature:all:o:0:h"] == "• 📋 (2)" and labels["tka:l:feature:bot:o:0:h"] == "🤖 (1)"
-    assert labels["tka:l:feature:migration:o:0:h"] == "🔄" and back_of(h) == "adm:home"
-    assert sum(c.startswith("tka:v:") for c in labels) == 2
-    await h.press("tka:l:feature:bot:o:0:h", uid=OWNER)
-    assert sum(b[1].startswith("tka:v:") for b in buttons(h)) == 1 and "• 🤖 (1)" in [b[0] for b in buttons(h)]
-    await h.press("tka:r:1", uid=OWNER)                          # answered -> leaves the counter
+    assert sum(c.startswith("tka:v:") for c in labels) == 3
+    await h.press("adm:in:of0", uid=OWNER)
+    assert sum(b[1].startswith("tka:v:") for b in buttons(h)) == 2 and "• 💡 (2)" in [b[0] for b in buttons(h)]
+    await h.press("tka:v:1:iof0", uid=OWNER)                     # answered -> leaves the counter
     await h.say("ok", uid=OWNER)
     await h.say("/admin", uid=OWNER)
-    assert {b[1]: b[0] for b in buttons(h)}["tka:k:feature"] == "💡 درخواست فیچر (1)"
+    assert button(h, "adm:in")[0] == "📥 صندوق (2)"
+    await h.press("adm:in:af0", uid=OWNER)
+    assert [b[1] for b in buttons(h) if b[1].startswith("tka:v:")] == ["tka:v:1:iaf0"]
 
 
-async def test_admin_lists_are_filtered_by_kind_and_category(h):
+async def test_inbox_rows_say_what_who_category_and_how_long(h):
     await send_in(h, "feature", "bot", "f-bot")
     await send_in(h, "bug", "bot", "b-bot")
     await send_in(h, "feature", "template", "f-tpl")
-    await h.press("tka:l:feature:bot:o:0:h", uid=OWNER)
-    ids = [b[1] for b in buttons(h) if b[1].startswith("tka:v:")]
-    assert ids == ["tka:v:1:Lfboh0"]
-    await h.press("tka:l:feature:all:o:0:h", uid=OWNER)
-    ids = [b[1] for b in buttons(h) if b[1].startswith("tka:v:")]
-    assert ids == ["tka:v:3:Lfaoh0", "tka:v:1:Lfaoh0"]
-    await h.press("tka:v:3:Lfaoh0", uid=OWNER)
-    assert "🎨 تمپلیت" in h.screen()[0]
-    assert back_of(h) == "tka:l:feature:all:o:0:h"
+    await send_in(h, "pm", None, "pm")
+    await h.ctx.db.execute("UPDATE tickets SET updated_at=updated_at-7200 WHERE id=1")
+    await h.press("adm:in", uid=OWNER)
+    rows = {b[1]: b[0] for b in buttons(h) if b[1].startswith("tka:v:")}
+    assert list(rows) == ["tka:v:1:ioa0", "tka:v:2:ioa0", "tka:v:3:ioa0", "tka:v:4:ioa0"]   # oldest first
+    assert rows["tka:v:1:ioa0"] == f"💡 #1 · U{USER} · 🤖 · 2 ساعت"
+    assert rows["tka:v:3:ioa0"].startswith(f"💡 #3 · U{USER} · 🎨 · ")
+    assert rows["tka:v:4:ioa0"].startswith(f"✉️ #4 · U{USER} · ")                             # no category
+    await h.press("adm:in:ob0", uid=OWNER)
+    assert [b[1] for b in buttons(h) if b[1].startswith("tka:v:")] == ["tka:v:2:iob0"]
+    await h.press("tka:v:3:ioa0", uid=OWNER)
+    assert "🎨 تمپلیت" in h.screen()[0] and back_of(h) == "adm:in"
+    await h.press("tka:k:feature", uid=OWNER)                     # a queue button of an older version
+    assert [b[1] for b in buttons(h) if b[1].startswith("tka:v:")] == ["tka:v:1:iof0", "tka:v:3:iof0"]
 
 
 async def test_admin_direct_message_becomes_a_personal_conversation(h):
@@ -231,7 +235,9 @@ async def test_approver_cannot_answer_conversations(h):
     await h.say("نباید برسد", uid=APPROVER)
     assert (await ticket(h))["status"] == "open"
     await h.say("/admin", uid=APPROVER)
-    assert "tka:k:bug" not in callbacks(h) and "adm:pq:h" in callbacks(h)
+    assert "adm:pq:h" in callbacks(h)
+    await h.press("adm:in", uid=APPROVER)                        # no conversations, no tabs
+    assert not [c for c in callbacks(h) if c.startswith(("tka:", "adm:in:"))]
 
 
 async def test_switched_off_section_refuses_even_old_buttons(h):
@@ -261,18 +267,20 @@ async def test_inbox_lists_everything_waiting_oldest_first_and_comes_back(h):
     await h.say("hash-222222")
     await h.ctx.db.execute("UPDATE pay_requests SET updated_at=99999999999")
     await h.say("/admin", uid=OWNER)
-    assert button(h, "adm:in")[0] == "📥 منتظر شما (3)"
+    assert button(h, "adm:in")[0] == "📥 صندوق (3)"
     await h.press("adm:in", uid=OWNER)
-    items = [b[1] for b in buttons(h) if not b[0].startswith("🔙")]
-    assert items == ["tka:v:1:i0", "tka:v:2:i0", "prq:v:1:i0"] and back_of(h) == "adm:home"
-    await h.press("tka:v:1:i0", uid=OWNER)
+    items = [b[1] for b in buttons(h) if b[1].startswith(("tka:v:", "prq:v:"))]
+    assert items == ["tka:v:1:ioa0", "tka:v:2:ioa0", "prq:v:1:ioa0"] and back_of(h) == "adm:home"
+    await h.press("tka:v:1:ioa0", uid=OWNER)
     assert back_of(h) == "adm:in"
-    await h.press("prq:v:1:i0", uid=OWNER)
+    await h.press("prq:v:1:ioa0", uid=OWNER)
     assert back_of(h) == "adm:in"
-    await h.press("tka:r:1:i0", uid=OWNER)                            # answered: it leaves the inbox
+    await h.press("prq:v:1:i0", uid=OWNER)                            # an inbox button of an older version
+    assert back_of(h) == "adm:in"
+    await h.press("tka:v:1:ioa0", uid=OWNER)                          # answered: it leaves the inbox
     await h.say("ok", uid=OWNER)
     await h.press("adm:in", uid=OWNER)
-    assert "tka:v:1:i0" not in callbacks(h)
+    assert "tka:v:1:ioa0" not in callbacks(h)
 
 
 async def test_approver_inbox_has_only_payments(h):
@@ -282,7 +290,7 @@ async def test_approver_inbox_has_only_payments(h):
     await h.press("pay:paid:1")
     await h.say("hash-333333")
     await h.press("adm:in", uid=APPROVER)
-    assert [b[1] for b in buttons(h) if not b[0].startswith("🔙")] == ["prq:v:1:i0"]
+    assert [b[1] for b in buttons(h) if not b[0].startswith("🔙")] == ["prq:v:1:ioa0"]
 
 
 async def test_history_keeps_formatting_and_never_cuts_html(h):

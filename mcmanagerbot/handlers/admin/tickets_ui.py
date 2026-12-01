@@ -1,260 +1,348 @@
-"""Admin side of conversations: queues per kind (feature / bug / pm) and category, details, replies, closing.
+"""Admin side of conversations: ONE screen per conversation.
 
-Back buttons return to the screen the admin came from: the detail screen carries its origin chain (see origins.py)
-in its callback data. A queue list remembers whether it was opened from the panel (h) or the 📨 category (c).
+The screen is a single message, edited in place: a header (kind, category, user, status, how long it waits), the
+conversation as a chat (newest page; ⬆️ / ⬇️ for older ones), its files on numbered buttons (a file opens under the
+screen, one at a time) and the actions. While it is open, whatever the admin sends goes to the user - no "reply"
+button, no prompt; a message starting with "!" is an internal note instead. The admin's typed message is removed and
+the screen is drawn again at the bottom of the chat, so the chat holds this one screen only. An answer can be taken
+back for a few minutes. Sending switches itself off after IDLE_SECONDS without activity (nothing goes to a user by
+accident). When the user writes while an admin has the conversation open, that admin's screen is updated in place.
+
+◀️ / ▶️ walk the list the conversation was opened from (the inbox by default). Back buttons return to the screen the
+admin came from: the screen carries its origin chain (see origins.py) in its callback data.
 """
 from __future__ import annotations
 
 import re
+import time
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Filter
 from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
 from ...core.htmlutil import esc, join_fit
 from ...core.perms import can
-from ...core.ticket_defaults import CATEGORIES, PM_CATEGORY, has_categories
 from ...services import payreq, tickets
-from ...services.counters import badge
-from ...services.tickets import CAT_NAME, KIND_ICON, KIND_NAME, STATUS_NAMES
-from ...ui import ab, flash, kb, show
+from ...services.tickets import CAT_NAME, KIND_ICON, KIND_NAME, STATUS_NAMES, ago, num
+from ...ui import ab, flash, kb, send, show
 from . import origins
-from .inbox_ui import back_cb as inbox_back
+from .inbox_ui import KIND_CODE, back_cb as inbox_back, inbox_cb, parse_token, ticket_ids
 from .guards import guard
 from .inputs import ask, on_input
 
 router = guard(Router(name="admin-tickets"), "support")
 
-PAGE = 8
-KIND_CODE = {"feature": "f", "bug": "b", "pm": "p"}
-CAT_CODE = {"bot": "b", "migration": "m", "template": "t", PM_CATEGORY: "g", "all": "a"}
-GROUPS = {"o": ("🔴 منتظر پاسخ", "open"), "a": ("🟢 پاسخ داده شده", "answered"), "c": ("⚪️ بسته‌شده", "closed")}
-_KIND_OF = {v: k for k, v in KIND_CODE.items()}
-_CAT_OF = {v: k for k, v in CAT_CODE.items()}
-_LIST_ORIGIN = re.compile(r"^L([fbp])([bmtga])([oac])([hc])(\d+)$")
+IDLE_SECONDS = 15 * 60
+FILE_BUTTONS = 8
+_OLD_LIST = re.compile(r"^L([fbp])[bmtga]([oac])[hc]\d+$")
+_KIND_OF = {"f": "feature", "b": "bug", "p": "pm"}
+
+
+class Focus(StatesGroup):
+    on = State()          # a conversation screen is open: what the admin sends goes to its user
+
+
+# who has which conversation open right now: ctx.cleaner.watch[admin id] =
+# (ticket id, origin, role, screen message id, last activity)
 
 
 # ---- origins ------------------------------------------------------------------------------------------------
-def kind_cb(kind: str, came_from: str = "h") -> str:
-    return f"tka:k:{kind}" + (":c" if came_from == "c" else "")
-
-
-def list_cb(kind: str, cat: str, group: str, page: int, came_from: str) -> str:
-    return f"tka:l:{kind}:{cat}:{group}:{page}:{came_from}"
-
-
-def list_origin(kind: str, cat: str, group: str, page: int, came_from: str) -> str:
-    return f"L{KIND_CODE[kind]}{CAT_CODE[cat]}{group}{came_from}{page}"
-
-
 def back_of(origin: str, row) -> str:
-    """Where the back button of a conversation's detail screen leads."""
+    """Where the back button of a conversation screen leads."""
     first, rest = origins.split(origin)
-    m = _LIST_ORIGIN.match(first)
-    if m:
-        return list_cb(_KIND_OF[m[1]], _CAT_OF[m[2]], m[3], int(m[5]), m[4])
+    m = _OLD_LIST.match(first)
+    if m:                                                    # a queue list of an older version
+        return inbox_cb(m[2], KIND_CODE[_KIND_OF[m[1]]])
     if first[:1] == "u" and first[1:].isdigit():
         return origins.fit(f"usr:{first[1:]}:tk", rest)
     if first[:1] == "p" and first[1:].isdigit():
         return origins.fit(f"prq:v:{first[1:]}", rest or "c")
-    if first[:1] == "i" and first[1:].isdigit():
-        return inbox_back(first)
-    return kind_cb(row["kind"]) if row else "adm:home"
+    return inbox_back(first) or "adm:in"
 
 
-# ---- queues ---------------------------------------------------------------------------------------------------
-async def kind_screen(event, ctx: AppContext, kind: str, came_from: str = "h") -> None:
-    """One queue (e.g. bug reports): it opens straight on the conversations waiting for an answer, every category;
-    the categories are tabs on the list."""
-    await list_screen(event, ctx, kind, "all", "o", 0, came_from)
+def list_of(origin: str) -> tuple[str, str] | None:
+    """The inbox list ◀️ / ▶️ walk: the one the screen was opened from; from a card, the "waiting for us" list."""
+    first, _ = origins.split(origin)
+    p = parse_token(first)
+    if p:
+        return p[0], p[1]
+    m = _OLD_LIST.match(first)
+    if m:
+        return m[2], KIND_CODE[_KIND_OF[m[1]]]
+    return ("o", "a") if first in ("", "c") else None
 
 
-@router.callback_query(F.data.regexp(r"^tka:k:(feature|bug|pm)(:c)?$"))
-async def cb_kind(cb: CallbackQuery, ctx: AppContext) -> None:
-    parts = cb.data.split(":")
-    await kind_screen(cb, ctx, parts[2], "c" if len(parts) > 3 else "h")
+def view_cb(tid: int, origin: str) -> str:
+    return origins.fit(f"tka:v:{tid}", origin)
 
 
-def _where(kind: str, cat: str, status: str) -> tuple[str, tuple]:
-    sql, params = "t.kind=? AND t.status=?", (kind, status)
-    if cat != "all":
-        sql, params = sql + " AND t.category=?", (*params, cat)
-    return sql, params
+# ---- the screen -----------------------------------------------------------------------------------------------
+async def render(ctx: AppContext, row, viewer: int, role: str | None, origin: str, page: int = 0):
+    """(text, keyboard, sending is on) of a conversation screen."""
+    tid = row["id"]
+    u = await ctx.db.fetchone("SELECT first_name FROM users WHERE id=?", (row["user_id"],))
+    name = esc(u["first_name"]) if u and u["first_name"] else "کاربر"
+    body, files, page, pages = await tickets.conversation(ctx, tid, admin_view=True, page=page, user_name=name)
+    live = row["status"] != "closed"
+    cat = "" if row["kind"] == "pm" else f" · {CAT_NAME[row['category']]}"
+    when = f" · {ago(row['updated_at'])}" if row["status"] == "open" else ""
+    head = [f"{KIND_ICON[row['kind']]} <b>{KIND_NAME[row['kind']]} #{tid}</b>{cat}",
+            f"👤 {await tickets.who(ctx, row['user_id'])}",
+            f"{STATUS_NAMES[row['status']]}{when}"]
+    if row["close_note"]:
+        head.append(f"📝 دلیل بستن: {esc(row['close_note'])}")
+    rule = "━━━━━━━━━━━━"
+    foot = []
+    if pages > 1:
+        foot.append(f"📄 صفحه‌ی {pages - page} از {pages}")
+    if live:
+        foot.append(f"✍️ <i>هرچه بفرستید برای {name} ارسال می‌شود؛ پیامی که با «!» شروع شود یادداشت داخلی است.</i>")
+    text = join_fit(head + [rule, body, rule] + foot) if foot else join_fit(head + [rule, body])
+
+    rows = []
+    file_buttons = [ab(f"{icon} {num(n)}", origins.fit(f"tka:f:{rid}", origin)) for n, rid, icon in files[-FILE_BUTTONS:]]
+    rows += [file_buttons[i:i + 4] for i in range(0, len(file_buttons), 4)]
+    if pages > 1:
+        pg = []
+        if page < pages - 1:
+            pg.append(ab("⬆️ قدیمی‌تر", origins.fit(f"tka:vp:{tid}:{page + 1}", origin)))
+        if page > 0:
+            pg.append(ab("⬇️ جدیدتر", origins.fit(f"tka:vp:{tid}:{page - 1}", origin)))
+        rows.append(pg)
+    own = await tickets.last_own_answer(ctx, tid, viewer)
+    if own:
+        rows.append([ab("🗑 پس گرفتن پاسخ آخر", origins.fit(f"tka:u:{own['id']}", origin))])
+    if live:
+        rows.append([ab("🔒 بستن", origins.fit(f"tka:c:{tid}", origin)), ab("🚫 رد", origins.fit(f"tka:x:{tid}", origin)),
+                     ab("⋯ بیشتر", origins.fit(f"tka:mo:{tid}", origin))])
+    else:
+        rows.append([ab("🔓 بازگشایی", origins.fit(f"tka:o:{tid}", origin)), ab("⋯ بیشتر", origins.fit(f"tka:mo:{tid}", origin))])
+    lst = list_of(origin)
+    if lst:
+        ids = await ticket_ids(ctx, *lst)
+        prev_id = next_id = None
+        if tid in ids:
+            i = ids.index(tid)
+            prev_id = ids[i - 1] if i > 0 else None
+            next_id = ids[i + 1] if i + 1 < len(ids) else None
+        else:
+            next_id = ids[0] if ids else None
+        nav = []
+        if prev_id:
+            nav.append(ab("◀️ قبلی", view_cb(prev_id, origin)))
+        nav.append(ab("🔙 صندوق", back_of(origin, row)))
+        if next_id:
+            nav.append(ab("بعدی ▶️", view_cb(next_id, origin)))
+        rows.append(nav)
+    else:
+        rows.append([ab("🔙 بازگشت", back_of(origin, row)), ab("📥 صندوق", "adm:in")])
+    return text, kb(*rows), live and can(role, "support")
 
 
-async def list_screen(event, ctx: AppContext, kind: str, cat: str, group: str, page: int, came_from: str) -> None:
-    where, params = _where(kind, cat, GROUPS[group][1])
-    total = await ctx.db.scalar(f"SELECT COUNT(*) FROM tickets t WHERE {where}", params, 0)
-    rows = await ctx.db.fetchall(
-        f"SELECT t.*, u.first_name FROM tickets t LEFT JOIN users u ON u.id=t.user_id WHERE {where} "
-        "ORDER BY t.updated_at DESC, t.id DESC LIMIT ? OFFSET ?", (*params, PAGE, page * PAGE))
-    origin = list_origin(kind, cat, group, page, came_from)
-    tabs = []
-    for g, (label, _) in GROUPS.items():
-        w, p = _where(kind, cat, GROUPS[g][1])
-        n = await ctx.db.scalar(f"SELECT COUNT(*) FROM tickets t WHERE {w}", p, 0)
-        tabs.append(ab(("• " if g == group else "") + label.split(" ", 1)[0] + badge(n), list_cb(kind, cat, g, 0, came_from)))
-    buttons = [tabs]
-    if has_categories(kind):                       # category tabs, with the count of the current status tab
-        cat_tabs = []
-        for c in ("all", *CATEGORIES):
-            w, p = _where(kind, c, GROUPS[group][1])
-            n = await ctx.db.scalar(f"SELECT COUNT(*) FROM tickets t WHERE {w}", p, 0)
-            icon = "📋" if c == "all" else CAT_NAME[c].split(" ", 1)[0]
-            cat_tabs.append(ab(("• " if c == cat else "") + icon + badge(n), list_cb(kind, c, group, 0, came_from)))
-        buttons.append(cat_tabs)
-    buttons += [[ab(f"#{r['id']} • {CAT_NAME[r['category']].split(' ', 1)[0]} • {r['first_name'] or r['user_id']} • "
-                    f"{r['subject'][:25]}", f"tka:v:{r['id']}:{origin}")] for r in rows]
-    nav = []
-    if page > 0:
-        nav.append(ab("◀️", list_cb(kind, cat, group, page - 1, came_from)))
-    if (page + 1) * PAGE < total:
-        nav.append(ab("▶️", list_cb(kind, cat, group, page + 1, came_from)))
-    if nav:
-        buttons.append(nav)
-    buttons.append([ab("🔙 بازگشت", "adm:home")])
-    title = f"{KIND_ICON[kind]} <b>{KIND_NAME[kind]}</b>"
-    if has_categories(kind):
-        title += " — " + ("همه‌ی دسته‌ها" if cat == "all" else CAT_NAME[cat])
-        title += "\n<i>ردیف دوم: دسته‌بندی (📋 همه، 🤖 بات، 🔄 مهاجرت، 🎨 تمپلیت)</i>"
-    await show(event, f"{title}\n{GROUPS[group][0]}: {total} مورد"
-               + ("" if rows else "\n\n<i>موردی نیست.</i>"), kb(*buttons))
-
-
-@router.callback_query(F.data.regexp(r"^tka:l:(feature|bug|pm):(bot|migration|template|all):[oac]:\d+:[hc]$"))
-async def cb_list(cb: CallbackQuery, ctx: AppContext) -> None:
-    _, _, kind, cat, group, page, came_from = cb.data.split(":")
-    await list_screen(cb, ctx, kind, cat, group, int(page), came_from)
-
-
-# ---- one conversation -------------------------------------------------------------------------------------------
-async def detail(event, ctx: AppContext, tid: int, role: str | None = None, origin: str = "c") -> None:
+async def open_screen(event, ctx: AppContext, state: FSMContext | None, tid: int, role: str | None,
+                      origin: str = "c", page: int = 0) -> None:
+    """Show a conversation screen and (while it is open) send what the admin types to its user."""
     row = await tickets.get(ctx, tid)
     if not row:
         return await show(event, "این گفتگو پیدا نشد.", kb([ab("🔙 بازگشت", back_of(origin, None))]))
-    lines = [f"{KIND_ICON[row['kind']]} <b>{KIND_NAME[row['kind']]} #{tid}</b>  {STATUS_NAMES[row['status']]}",
-             f"🗂 دسته: <b>{CAT_NAME[row['category']]}</b>",
-             f"👤 {await tickets.who(ctx, row['user_id'])}"]
-    if row["close_note"]:
-        lines.append(f"📝 دلیل: {esc(row['close_note'])}")
-    lines += ["", "<b>آخرین پیام‌ها:</b>"] + (await tickets.history(ctx, tid) or ["—"])
-    pays = await ctx.db.fetchall("SELECT * FROM pay_requests WHERE ticket_id=? ORDER BY id DESC LIMIT 5", (tid,))
-    if pays:
-        lines += ["", "<b>💳 درخواست‌های پرداخت این گفتگو:</b>"] + [
-            f"• #{p['id']} — {p['amount']:g}$ — {payreq.STATUS_FA[p['status']]}" for p in pays]
-    o = origin
-    rows = []
-    if row["status"] != "closed":
-        rows.append([ab("✉️ پاسخ", origins.fit(f"tka:r:{tid}", o), "success"), ab("🔒 بستن", origins.fit(f"tka:c:{tid}", o)),
-                     ab("🚫 رد", origins.fit(f"tka:x:{tid}", o), "danger")])
-        rows.append([ab("💳 درخواست پرداخت", origins.fit(f"tka:p:{tid}", o), "primary")])
+    viewer = event.from_user.id
+    await tickets.retire_own_card(event.bot, ctx, tid, viewer)      # opened: the admin's own card is not needed
+    text, markup, sending = await render(ctx, row, viewer, role, origin, page)
+    sent = await show(event, text, markup, ticket=tid)
+    if state is not None:
+        if sending:
+            await state.set_state(Focus.on)
+            await state.set_data({"tid": tid, "origin": origin, "page": page, "at": time.time()})
+        else:
+            await state.clear()
+    if sending and sent is not None:
+        ctx.cleaner.watch[viewer] = (tid, origin, role, sent.message_id, time.time())
     else:
-        rows.append([ab("🔓 بازگشایی", origins.fit(f"tka:o:{tid}", o))])
-    rows.append([ab("📨 نمایش کامل گفتگو", origins.fit(f"tka:m:{tid}", o))])
-    if role is None or can(role, "users"):
-        rows.append([ab("👤 پروفایل کاربر", origins.fit(f"usr:{row['user_id']}", origins.chain(f"t{tid}", origin)))])
-    rows.append([ab("🔙 بازگشت", back_of(origin, row))])
-    await show(event, join_fit(lines), kb(*rows))
+        ctx.cleaner.watch.pop(viewer, None)
+
+
+# kept under this name for the screens that link here (payments)
+async def detail(event, ctx: AppContext, tid: int, role: str | None = None, origin: str = "c",
+                 state: FSMContext | None = None) -> None:
+    await open_screen(event, ctx, state, tid, role, origin)
+
+
+async def live_update(bot, ctx: AppContext, tid: int, admin_id: int) -> bool:
+    """The user wrote: if this admin is looking at the conversation right now, redraw their screen in place."""
+    w = ctx.cleaner.watch.get(admin_id)
+    if not w or w[0] != tid or time.time() - w[4] > IDLE_SECONDS or ctx.cleaner.showing.get(admin_id) != tid:
+        return False
+    row = await tickets.get(ctx, tid)
+    if not row:
+        return False
+    text, markup, _ = await render(ctx, row, admin_id, w[2], w[1])
+    try:
+        await bot.edit_message_text(text, chat_id=admin_id, message_id=w[3], reply_markup=markup)
+    except TelegramAPIError:
+        ctx.cleaner.watch.pop(admin_id, None)
+        return False
+    return True
+
+
+tickets.LIVE = live_update
+
+
+def _tid(data: str) -> int:
+    return int(data.split(":")[2])
 
 
 _ACTION = r"\d+(:\w+)?$"
 
 
-@router.callback_query(F.data.regexp(r"^tka:v:" + _ACTION))
-async def cb_view(cb: CallbackQuery, ctx: AppContext, role: str | None) -> None:
-    await detail(cb, ctx, int(cb.data.split(":")[2]), role, origins.of(cb.data))
+@router.callback_query(F.data.regexp(r"^tka:(v|r|m|mf):" + _ACTION))
+async def cb_view(cb: CallbackQuery, ctx: AppContext, role: str | None, state: FSMContext) -> None:
+    """Open a conversation (older "reply" / "messages" / "files" buttons open it too)."""
+    await open_screen(cb, ctx, state, _tid(cb.data), role, origins.of(cb.data))
 
 
-async def viewer(event, ctx: AppContext, tid: int, page: int | None, origin: str) -> None:
-    """The whole conversation as a readable transcript (page by page, newest page first)."""
+@router.callback_query(F.data.regexp(r"^tka:(vp|mp):\d+:\d+(:\w+)?$"))
+async def cb_page(cb: CallbackQuery, ctx: AppContext, role: str | None, state: FSMContext) -> None:
+    parts = cb.data.split(":")
+    page = int(parts[3]) if parts[1] == "vp" else 0
+    await open_screen(cb, ctx, state, int(parts[2]), role, parts[4] if len(parts) > 4 else "c", page)
+
+
+@router.callback_query(F.data.regexp(r"^tka:f:" + _ACTION))
+async def cb_file(cb: CallbackQuery, ctx: AppContext, role: str | None, state: FSMContext) -> None:
+    """Open one file of the conversation under its screen; the screen stays as it is."""
+    r = await tickets.file_row(ctx, _tid(cb.data))
+    if not r:
+        return await cb.answer("این فایل پیدا نشد.", show_alert=True)
+    ok = await tickets.peek(cb.bot, ctx, r, cb.from_user.id, cb.message.message_id if cb.message else None, True)
+    await cb.answer(None if ok else "این فایل دیگر در دسترس نیست.", show_alert=not ok)
+    w = ctx.cleaner.watch.get(cb.from_user.id)
+    row = await tickets.get(ctx, r["ticket_id"])
+    if row and row["status"] != "closed":                   # the button press paused sending: switch it back on
+        await state.set_state(Focus.on)
+        await state.set_data({"tid": row["id"], "origin": origins.of(cb.data), "page": 0, "at": time.time()})
+        if w and w[0] == row["id"]:
+            ctx.cleaner.watch[cb.from_user.id] = (*w[:4], time.time())
+
+
+@router.callback_query(F.data.regexp(r"^tka:u:" + _ACTION))
+async def cb_take_back(cb: CallbackQuery, ctx: AppContext, role: str | None, state: FSMContext) -> None:
+    r = await tickets.file_row(ctx, _tid(cb.data))
+    if not r or not await tickets.take_back(cb.bot, ctx, r["id"], cb.from_user.id):
+        await cb.answer("دیگر نمی‌شود این پاسخ را پس گرفت.", show_alert=True)
+        if r:
+            await open_screen(cb, ctx, state, r["ticket_id"], role, origins.of(cb.data))
+        return
+    await cb.answer("🗑 پاسخ از چت کاربر پاک شد.")
+    await open_screen(cb, ctx, state, r["ticket_id"], role, origins.of(cb.data))
+
+
+@router.callback_query(F.data.regexp(r"^tka:mo:" + _ACTION))
+async def cb_more(cb: CallbackQuery, ctx: AppContext, role: str | None) -> None:
+    """The less used actions of a conversation: payment request, the user's profile, its payments."""
+    tid, origin = _tid(cb.data), origins.of(cb.data)
     row = await tickets.get(ctx, tid)
     if not row:
-        return await show(event, "این گفتگو پیدا نشد.", kb([ab("🔙 بازگشت", back_of(origin, None))]))
-    pages = await tickets.transcript(ctx, tid, admin_view=True) or ["<i>پیامی ثبت نشده.</i>"]
-    page = len(pages) - 1 if page is None else max(0, min(page, len(pages) - 1))
-    media = await tickets.media_rows(ctx, tid)
-    head = (f"{KIND_ICON[row['kind']]} <b>{KIND_NAME[row['kind']]} #{tid}</b> · {CAT_NAME[row['category']]} · "
-            f"{STATUS_NAMES[row['status']]}\n👤 {await tickets.who(ctx, row['user_id'])}")
-    foot = f"📄 صفحه‌ی {page + 1} از {len(pages)}" + (f" · 🖼 {len(media)} فایل" if media else "")
-    rule = "━━━━━━━━━━━━"
-    nav = []
-    if page > 0:
-        nav.append(ab("◀️ قدیمی‌تر", origins.fit(f"tka:mp:{tid}:{page - 1}", origin)))
-    if page < len(pages) - 1:
-        nav.append(ab("جدیدتر ▶️", origins.fit(f"tka:mp:{tid}:{page + 1}", origin)))
-    rows = [nav] if nav else []
-    if media:
-        rows.append([ab(f"🖼 ارسال فایل‌ها ({len(media)})", origins.fit(f"tka:mf:{tid}", origin))])
-    rows.append([ab("🔙 بازگشت", origins.fit(f"tka:v:{tid}", origin))])
-    await show(event, f"{head}\n{rule}\n\n{pages[page]}\n\n{rule}\n{foot}", kb(*rows))
+        return await show(cb, "این گفتگو پیدا نشد.", kb([ab("🔙 بازگشت", back_of(origin, None))]))
+    lines = [f"{KIND_ICON[row['kind']]} <b>{KIND_NAME[row['kind']]} #{tid}</b> — ⋯ بیشتر"]
+    pays = await ctx.db.fetchall("SELECT * FROM pay_requests WHERE ticket_id=? ORDER BY id DESC LIMIT 5", (tid,))
+    if pays:
+        lines += ["", "<b>💳 درخواست‌های پرداخت این گفتگو:</b>"] + [
+            f"• #{p['id']} — {p['amount']:g}$ — {payreq.STATUS_FA[p['status']]}" for p in pays]
+    rows = []
+    if row["status"] != "closed":
+        rows.append([ab("💳 درخواست پرداخت", origins.fit(f"tka:p:{tid}", origin), "primary")])
+    if can(role, "users"):
+        rows.append([ab("👤 پروفایل کاربر", origins.fit(f"usr:{row['user_id']}", origins.chain(f"t{tid}", origin)))])
+    rows.append([ab("🔙 بازگشت", view_cb(tid, origin))])
+    await show(cb, "\n".join(lines), kb(*rows))
 
 
-@router.callback_query(F.data.regexp(r"^tka:m:" + _ACTION))
-async def cb_messages(cb: CallbackQuery, ctx: AppContext) -> None:
-    """Open the conversation viewer; the files of the conversation are sent right away (below the transcript)."""
-    tid, origin = int(cb.data.split(":")[2]), origins.of(cb.data)
-    await viewer(cb, ctx, tid, None, origin)
-    await tickets.send_files(cb.bot, ctx, tid, cb.from_user.id)
-
-
-@router.callback_query(F.data.regexp(r"^tka:mp:\d+:\d+(:\w+)?$"))
-async def cb_messages_page(cb: CallbackQuery, ctx: AppContext) -> None:
-    parts = cb.data.split(":")
-    await viewer(cb, ctx, int(parts[2]), int(parts[3]), parts[4] if len(parts) > 4 else "c")
-
-
-@router.callback_query(F.data.regexp(r"^tka:mf:" + _ACTION))
-async def cb_files(cb: CallbackQuery, ctx: AppContext) -> None:
-    """Send the conversation's files again."""
-    n = await tickets.send_files(cb.bot, ctx, int(cb.data.split(":")[2]), cb.from_user.id)
-    await cb.answer("👇 فایل‌ها ارسال شد." if n else "فایلی برای نمایش نیست.")
-
-
-@router.callback_query(F.data.regexp(r"^tka:r:" + _ACTION))
-async def cb_reply(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
-    tid, origin = int(cb.data.split(":")[2]), origins.of(cb.data)
-    row = await tickets.get(ctx, tid)
-    if not row or row["status"] == "closed":
-        return await cb.answer("این گفتگو بسته شده است.", show_alert=True)
-    await ask(cb, state, "tk_reply", f"✉️ پاسخ خود به {KIND_NAME[row['kind']]} #{tid} ({CAT_NAME[row['category']]}) "
-              "را بفرستید.\n<i>متن، عکس، فایل، ویس... هر چه بفرستید عیناً برای کاربر ارسال می‌شود.</i>",
-              origins.fit(f"tka:v:{tid}", origin), tid=tid, origin=origin)
-
-
-@on_input("tk_reply")
-async def in_reply(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    tid, origin = d["tid"], d.get("origin", "c")
+# ---- sending ----------------------------------------------------------------------------------------------------
+async def deliver(msg: Message, ctx: AppContext, tid: int) -> bool:
+    """Send what the admin typed to the conversation's user (or store it as a note). False if nothing was sent."""
     row = await tickets.get(ctx, tid)
     if not row or row["status"] == "closed":
         await flash(msg, "این گفتگو بسته شده است.")
-    elif not tickets.content_type(msg):
+        return False
+    if not tickets.content_type(msg):
         await flash(msg, "⚠️ این نوع پیام قابل ارسال نیست.")
-        return await ask(msg, state, "tk_reply", f"✉️ پاسخ گفتگوی #{tid} را بفرستید.", origins.fit(f"tka:v:{tid}", origin),
-                         tid=tid, origin=origin)
-    elif await tickets.admin_reply(msg.bot, ctx, tid, msg):
-        await flash(msg, f"✅ پاسخ برای کاربر ارسال شد (#{tid}).", seconds=8)
-    else:
+        return False
+    if msg.text and msg.text.startswith("!"):
+        note = msg.text[1:].strip()
+        if not note:
+            return False
+        await tickets.add_msg(ctx, tid, "note", msg.chat.id, msg.message_id, note[:200], admin_id=msg.from_user.id,
+                              html=esc(note))
+        return True
+    if not await tickets.admin_reply(msg.bot, ctx, tid, msg):
         await flash(msg, "❌ ارسال نشد؛ کاربر ربات را بلاک کرده یا در دسترس نیست.")
-    await detail(msg, ctx, tid, await ctx.role_of(msg.from_user.id), origin)
+        return False
+    return True
 
 
+# (registered first: a reply to a card answers THAT conversation, even while another one is open)
+class RepliesToCard(Filter):
+    """A Telegram reply to one of this admin's conversation cards (or a file above it): {'reply_tid': id}."""
+
+    async def __call__(self, msg: Message, ctx: AppContext) -> bool | dict:
+        r = msg.reply_to_message
+        if r is None:
+            return False
+        tid = await ctx.db.scalar("SELECT ticket_id FROM tracked WHERE chat_id=? AND message_id=? AND kind='card' "
+                                  "AND ticket_id IS NOT NULL", (msg.chat.id, r.message_id))
+        if tid is None:
+            tid = await ctx.db.scalar("SELECT ticket_id FROM ticket_notifs WHERE admin_id=? AND message_id=?",
+                                      (msg.chat.id, r.message_id))
+        return {"reply_tid": tid} if tid else False
+
+
+@router.message(RepliesToCard())
+async def reply_to_card(msg: Message, ctx: AppContext, role: str | None, state: FSMContext, reply_tid: int) -> None:
+    """Answering a card with a Telegram reply: sent at once, then the conversation opens (for what comes next)."""
+    if await deliver(msg, ctx, reply_tid):
+        await flash(msg, f"✅ برای کاربر ارسال شد (#{reply_tid}).", seconds=8)
+    await open_screen(msg, ctx, state, reply_tid, role, "c")
+
+
+@router.message(Focus.on)
+async def in_focus(msg: Message, ctx: AppContext, role: str | None, state: FSMContext) -> None:
+    d = await state.get_data()
+    tid, origin = d.get("tid"), d.get("origin", "c")
+    if not tid:
+        return await state.clear()
+    if time.time() - d.get("at", 0) > IDLE_SECONDS:      # left open too long: don't send, keep what was typed
+        await state.clear()
+        ctx.cleaner.watch.pop(msg.from_user.id, None)
+        await ctx.cleaner.hold(msg.chat.id, msg.message_id, 3600)
+        await send(msg.bot, msg.chat.id, f"⏱ ارسال نشد: صفحه‌ی گفتگوی #{tid} بیش از ۱۵ دقیقه بی‌استفاده باز بود.\n"
+                   "برای ارسال، گفتگو را دوباره باز کنید و پیام را بفرستید.",
+                   kb([ab("💬 باز کردن", view_cb(tid, origin))]), kind="notice", ttl=3600)
+        return
+    await deliver(msg, ctx, tid)
+    await open_screen(msg, ctx, state, tid, role, origin)
+
+
+# ---- closing ----------------------------------------------------------------------------------------------------
 @router.callback_query(F.data.regexp(r"^tka:c:" + _ACTION))
-async def cb_close(cb: CallbackQuery, ctx: AppContext, role: str | None) -> None:
-    tid = int(cb.data.split(":")[2])
+async def cb_close(cb: CallbackQuery, ctx: AppContext, role: str | None, state: FSMContext) -> None:
+    tid = _tid(cb.data)
     if not await tickets.close(cb.bot, ctx, tid, cb.from_user.id):
         await cb.answer("این گفتگو قبلاً بسته شده است.", show_alert=True)
-    await detail(cb, ctx, tid, role, origins.of(cb.data))
+    await open_screen(cb, ctx, state, tid, role, origins.of(cb.data))
 
 
 @router.callback_query(F.data.regexp(r"^tka:x:" + _ACTION))
 async def cb_reject(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
-    tid, origin = int(cb.data.split(":")[2]), origins.of(cb.data)
+    tid, origin = _tid(cb.data), origins.of(cb.data)
     row = await tickets.get(ctx, tid)
     if not row or row["status"] == "closed":
         return await cb.answer("این گفتگو قبلاً بسته شده است.", show_alert=True)
     await ask(cb, state, "tk_reject", f"🚫 دلیل رد #{tid} را بنویسید (برای کاربر ارسال می‌شود).\n"
-              "برای دلیل پیش‌فرض یک نقطه «.» بفرستید.", origins.fit(f"tka:v:{tid}", origin), tid=tid, origin=origin)
+              "برای دلیل پیش‌فرض یک نقطه «.» بفرستید.", view_cb(tid, origin), tid=tid, origin=origin)
 
 
 @on_input("tk_reject")
@@ -263,13 +351,12 @@ async def in_reject(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -
     reason = "درخواست شما قابل پیگیری نیست." if reason in ("", ".") else reason[:300]
     if not await tickets.close(msg.bot, ctx, d["tid"], msg.from_user.id, reason=reason, reject=True):
         await flash(msg, "این گفتگو قبلاً بسته شده است.")
-    await detail(msg, ctx, d["tid"], await ctx.role_of(msg.from_user.id), d.get("origin", "c"))
+    await open_screen(msg, ctx, state, d["tid"], await ctx.role_of(msg.from_user.id), d.get("origin", "c"))
 
 
 @router.callback_query(F.data.regexp(r"^tka:o:" + _ACTION))
-async def cb_reopen(cb: CallbackQuery, ctx: AppContext, role: str | None) -> None:
-    tid = int(cb.data.split(":")[2])
+async def cb_reopen(cb: CallbackQuery, ctx: AppContext, role: str | None, state: FSMContext) -> None:
+    tid = _tid(cb.data)
     if await tickets.reopen(ctx, tid):
         await ctx.audit(cb.from_user.id, "ticket_reopen", f"#{tid}")
-    await detail(cb, ctx, tid, role, origins.of(cb.data))
-
+    await open_screen(cb, ctx, state, tid, role, origins.of(cb.data))

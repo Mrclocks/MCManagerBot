@@ -13,7 +13,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from .. import menu
 from ..context import AppContext
 from ..core import jdate
-from ..core.htmlutil import join_fit
+from ..core.htmlutil import join_fit, plain
 from ..core.ticket_defaults import CATEGORIES, KINDS, PM_CATEGORY, has_categories
 from ..services import tickets
 from ..services.tickets import category_label, t
@@ -180,7 +180,7 @@ PAGE = 8
 def ticket_line(ctx: AppContext, row) -> str:
     cat = f"{category_label(ctx, row['category'])} • " if has_categories(row["kind"]) else ""
     return (f"#{row['id']} • {tickets.KIND_ICON[row['kind']]} {tickets.KIND_NAME[row['kind']]} • "
-            f"{cat}{tickets.STATUS_NAMES[row['status']]}")
+            f"{cat}{tickets.USER_STATUS[row['status']]}")
 
 
 def short_line(row) -> str:
@@ -273,25 +273,41 @@ async def mine_list(cb: CallbackQuery, ctx: AppContext, kind: str, cat: str, pag
     await show(cb, text, kb(*buttons))
 
 
-async def conversation_screen(event, ctx: AppContext, row, page: int | None) -> None:
-    """One of the user's own conversations as a readable transcript (page by page, newest page first)."""
-    pages = await tickets.transcript(ctx, row["id"], admin_view=False) or ["<i>پیامی ثبت نشده.</i>"]
-    page = len(pages) - 1 if page is None else max(0, min(page, len(pages) - 1))
+async def conversation_screen(event, ctx: AppContext, row, page: int = 0) -> None:
+    """One of the user's own conversations, chat-like (newest page; older ones with ⬆️), files on numbered buttons."""
+    body, files, page, pages = await tickets.conversation(ctx, row["id"], admin_view=False, page=page)
     rule = "━━━━━━━━━━━━"
-    text = (f"<b>{ticket_line(ctx, row)}</b>\n{jdate.fmt(row['created_at'], ctx.tz)}\n{rule}\n\n{pages[page]}\n\n{rule}"
-            + (f"\n📄 صفحه‌ی {page + 1} از {len(pages)}" if len(pages) > 1 else ""))
-    nav = []
+    lines = [f"<b>{ticket_line(ctx, row)}</b>", jdate.fmt(row["created_at"], ctx.tz), rule, body, rule]
+    if pages > 1:
+        lines.append(f"📄 صفحه‌ی {pages - page} از {pages}")
+    buttons = [InlineKeyboardButton(text=f"{icon} {tickets.num(n)}", callback_data=f"tk:f:{rid}")
+               for n, rid, icon in files[-8:]]
+    rows = [buttons[i:i + 4] for i in range(0, len(buttons), 4)]
+    pg = []
+    if page < pages - 1:
+        pg.append(InlineKeyboardButton(text="⬆️ قدیمی‌تر", callback_data=f"tk:vp:{row['id']}:{page + 1}"))
     if page > 0:
-        nav.append(InlineKeyboardButton(text="◀️ قدیمی‌تر", callback_data=f"tk:vp:{row['id']}:{page - 1}"))
-    if page < len(pages) - 1:
-        nav.append(InlineKeyboardButton(text="جدیدتر ▶️", callback_data=f"tk:vp:{row['id']}:{page + 1}"))
-    rows = [nav] if nav else []
+        pg.append(InlineKeyboardButton(text="⬇️ جدیدتر", callback_data=f"tk:vp:{row['id']}:{page - 1}"))
+    if pg:
+        rows.append(pg)
     if row["status"] != "closed":
         rows.append([ctx.buttons.make("ticket_reply", f"tk:reply:{row['id']}"), close_btn(ctx, row["id"])])
     else:
         rows.append([ctx.buttons.make("ticket_new", f"tk:new:{row['kind']}")])
     rows.append([ctx.buttons.make("back", mine_list_cb(row["kind"], row["category"])), home_btn(ctx)])
-    await show(event, text[:4000], kb(*rows))
+    await show(event, join_fit(lines), kb(*rows), ticket=row["id"])
+
+
+@router.callback_query(F.data.regexp(r"^tk:f:\d+$"))
+async def cb_file(cb: CallbackQuery, ctx: AppContext) -> None:
+    """Open one file of the user's own conversation under its screen."""
+    r = await tickets.file_row(ctx, int(cb.data.split(":")[2]))
+    row = await tickets.get(ctx, r["ticket_id"]) if r and r["sender"] != "note" else None
+    if not row or row["user_id"] != cb.from_user.id:
+        return await cb.answer(plain(ctx.texts.get("ticket_gone")), show_alert=True)
+    ok = await tickets.peek(cb.bot, ctx, r, cb.from_user.id, cb.message.message_id if cb.message else None, False)
+    if not ok:
+        await cb.answer("این فایل دیگر در دسترس نیست.", show_alert=True)
 
 
 @router.callback_query(F.data.regexp(r"^tk:v:\d+$"))
@@ -300,7 +316,7 @@ async def cb_view(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
     row = await tickets.get(ctx, int(cb.data.split(":")[2]))
     if not row or row["user_id"] != cb.from_user.id:
         return await show(cb, ctx.texts.get("ticket_gone"), kb([mine_btn(ctx)], [home_btn(ctx)]))
-    await conversation_screen(cb, ctx, row, None)
+    await conversation_screen(cb, ctx, row)
 
 
 @router.callback_query(F.data.regexp(r"^tk:vp:\d+:\d+$"))

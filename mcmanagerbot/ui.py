@@ -92,7 +92,7 @@ async def send(bot: Bot, chat_id: int, text: str, markup: InlineKeyboardMarkup |
             return None
     if sent is not None and kind and CLEANER is not None:
         if kind == "screen":
-            await CLEANER.screen(bot, chat_id, sent.message_id)
+            await CLEANER.screen(bot, chat_id, sent.message_id, ticket=ticket_id)
         else:
             await CLEANER.track(chat_id, sent.message_id, kind, ttl, req_id=req_id, ticket_id=ticket_id)
     return sent
@@ -104,8 +104,9 @@ async def flash(event: Message, text: str, seconds: int = 15) -> None:
 
 
 async def show(event: Message | CallbackQuery, text: str,
-               markup: InlineKeyboardMarkup | None = None, **kw: Any) -> Message | None:
-    """Show THE screen: edit in place for callbacks, new message otherwise; older screens are cleaned up."""
+               markup: InlineKeyboardMarkup | None = None, *, ticket: int | None = None, **kw: Any) -> Message | None:
+    """Show THE screen: edit in place for callbacks, new message otherwise; older screens are cleaned up.
+    `ticket`: the conversation the screen shows (its opened files stay; see Cleaner.screen)."""
     if isinstance(event, CallbackQuery) and event.message and (
             CLEANER is None or await CLEANER.editable(event.message.chat.id, event.message.message_id)):
         msg = event.message
@@ -115,22 +116,21 @@ async def show(event: Message | CallbackQuery, text: str,
         try:
             res = await _with_fallback(edit, text, markup, **kw)
             if CLEANER is not None:
-                await CLEANER.screen(event.bot, msg.chat.id, msg.message_id)
+                await CLEANER.screen(event.bot, msg.chat.id, msg.message_id, ticket=ticket)
             return res if isinstance(res, Message) else msg
         except TelegramBadRequest as e:
             # e.g. the message is a photo (receipt card) or too old to edit -> keep it, send a fresh screen
             log.debug("edit failed (%s) - sending new message", e)
-            return await send(event.bot, msg.chat.id, text, markup, kind="screen", **kw)
+            return await send(event.bot, msg.chat.id, text, markup, kind="screen", ticket_id=ticket, **kw)
     if isinstance(event, CallbackQuery):
         # the pressed message is important (support reply, ticket card...): keep it, open a fresh screen
-        if not event.message:
-            return await send(event.bot, event.from_user.id, text, markup, kind="screen", **kw)
-        return await send(event.bot, event.message.chat.id, text, markup, kind="screen", **kw)
+        chat_id = event.message.chat.id if event.message else event.from_user.id
+        return await send(event.bot, chat_id, text, markup, kind="screen", ticket_id=ticket, **kw)
     target = event
 
     async def reply(t, m, **k):
         return await target.answer(t, reply_markup=m, **k)
     sent = await _with_fallback(reply, text, markup, **kw)
     if sent is not None and CLEANER is not None:
-        await CLEANER.screen(target.bot, target.chat.id, sent.message_id)
+        await CLEANER.screen(target.bot, target.chat.id, sent.message_id, ticket=ticket)
     return sent
