@@ -234,4 +234,21 @@ MIGRATIONS: list[str] = [
     ALTER TABLE ticket_msgs_new RENAME TO ticket_msgs;
     CREATE INDEX idx_tmsg_ticket ON ticket_msgs(ticket_id, id);
     """,
+    # ---- 6: ready answers (⚡️) an admin sends to a conversation with one tap -------------------------------------------
+    """
+    CREATE TABLE canned (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        title   TEXT NOT NULL,
+        body    TEXT NOT NULL,
+        sort    INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO canned(title, body, sort) VALUES
+        ('🙏 دریافت شد', 'سلام {name} عزیز، پیامتان رسید. بررسی می‌کنیم و نتیجه را همین‌جا خبر می‌دهیم.', 10),
+        ('🔍 جزئیات بیشتر', 'برای بررسی دقیق‌تر لطفاً این‌ها را بفرستید:
+• نسخه‌ای که استفاده می‌کنید
+• مراحلی که به خطا رسید
+• اسکرین‌شات یا متن خطا', 20),
+        ('✅ رفع شد', 'مشکل رفع شد ✅ لطفاً دوباره امتحان کنید و نتیجه را خبر دهید.', 30),
+        ('💡 ثبت شد', 'ممنون از پیشنهادتان {name} عزیز! در فهرست کارها ثبت شد.', 40);
+    """,
 ]

@@ -139,3 +139,78 @@ async def test_a_waiting_card_is_renewed_before_it_becomes_too_old_to_delete(h):
     assert last["disable_notification"] is True and "گزارش باگ #1" in last["text"]
     await tickets.refresh_cards(h.bot, h.ctx)                                    # fresh now: nothing to do
     assert await h.ctx.db.scalar("SELECT message_id FROM ticket_notifs WHERE ticket_id=1 AND admin_id=?", (OWNER,)) == new
+
+
+# ---- phase 2: one close button, ready answers, search ---------------------------------------------------------------
+async def test_one_close_button_offers_solved_duplicate_and_reject(h):
+    await send_in(h, text="اول")
+    await send_in(h, text="همان مشکل", uid=3003)
+    await h.press("tka:v:2:c", uid=OWNER)
+    assert "tka:cl:2:c" in callbacks(h) and not {"tka:c:2:c", "tka:x:2:c"} & set(callbacks(h))
+    await h.press("tka:cl:2:c", uid=OWNER)
+    assert {"tka:c:2:c", "tka:d:2:c", "tka:x:2:c"} <= set(callbacks(h)) and back_of(h) == "tka:v:2:c"
+    await h.press("tka:d:2:c", uid=OWNER)
+    await h.say("#999", uid=OWNER)                                               # unknown: asked again
+    assert await status(h, 2) == "open" and "پیدا نشد" in calls(h, "SendMessage")[-2]["text"]
+    await h.say("1", uid=OWNER)
+    row = await h.ctx.db.fetchone("SELECT status, close_note FROM tickets WHERE id=2")
+    assert (row["status"], row["close_note"]) == ("closed", "تکراری از #1")
+    note = [d for d in sent_to(h, 3003) if "🔁" in d.get("text", "")][-1]
+    assert "#2" in note["text"] and "#1" in note["text"]
+    assert "تکراری از #1" in h.screen()[0] and "tka:o:2:c" in callbacks(h)
+    await h.press("tka:cl:1:c", uid=OWNER)
+    await h.press("tka:c:1:c", uid=OWNER)                                        # solved
+    assert await status(h, 1) == "closed"
+    assert any("بسته شد" in d.get("text", "") for d in sent_to(h, USER))
+
+
+async def test_a_ready_answer_is_sent_with_one_tap_and_can_be_taken_back(h):
+    await send_in(h)
+    await h.press("tka:v:1:c", uid=OWNER)
+    await h.press("tka:q:1:c", uid=OWNER)
+    ready = [c for c in callbacks(h) if c.startswith("tka:qs:1:")]
+    assert len(ready) == 4 and back_of(h) == "tka:v:1:c" and "adm:cn" in callbacks(h)
+    await h.press(ready[0], uid=OWNER)                                           # 🙏 received: "سلام {name} عزیز ..."
+    answer = [d for d in sent_to(h, USER) if "پیامتان رسید" in d.get("text", "")][-1]
+    assert f"U{USER} عزیز" in answer["text"] and "پاسخ گزارش باگ" in answer["text"]
+    assert {"tk:reply:1", "tk:close:1"} <= {b["callback_data"] for r in answer["reply_markup"]["inline_keyboard"] for b in r}
+    assert await status(h) == "answered" and "پیامتان رسید" in h.screen()[0]
+    undo = [c for c in callbacks(h) if c.startswith("tka:u:")]
+    copies = await h.ctx.db.scalar("SELECT copies FROM ticket_msgs WHERE sender='admin'")
+    await h.press(undo[0], uid=OWNER)
+    assert int(copies) in deleted(h) and await status(h) == "open"
+
+
+async def test_ready_answers_are_managed_from_settings(h):
+    await h.press("adm:set", uid=OWNER)
+    await h.press("adm:cn", uid=OWNER)
+    before = len([c for c in callbacks(h) if c.startswith("adm:cn:") and c[7:].isdigit()])
+    await h.press("adm:cn:new", uid=OWNER)
+    await h.say("🕐 کمی صبر", uid=OWNER)
+    await h.say("{name} جان، تا آخر روز خبر می‌دهیم.", uid=OWNER,
+                entities=[{"type": "bold", "offset": 0, "length": 6}])
+    cid = await h.ctx.db.scalar("SELECT id FROM canned WHERE title='🕐 کمی صبر'")
+    assert "<b>{name}</b>" in await h.ctx.db.scalar("SELECT body FROM canned WHERE id=?", (cid,))
+    await h.press(f"adm:cn:{cid}:up", uid=OWNER)
+    order = [c for c in callbacks(h) if c.startswith("adm:cn:") and c[7:].isdigit()]
+    assert len(order) == before + 1 and order[-2] == f"adm:cn:{cid}"
+    await h.press(f"adm:cn:{cid}:del", uid=OWNER)
+    await h.press(f"adm:cn:{cid}:delok", uid=OWNER)
+    assert not await h.ctx.db.scalar("SELECT 1 FROM canned WHERE id=?", (cid,))
+
+
+async def test_search_finds_by_number_user_and_text(h):
+    await send_in(h, text="خطای اتصال به سرور")
+    await send_in(h, kind="feature", text="خروجی اکسل", uid=3003)
+    await h.ctx.db.execute("UPDATE users SET username='sara' WHERE id=3003")
+    for query, expected in (("#1", ["tka:v:1:q"]), ("@sara", ["tka:v:2:q"]), (str(USER), ["tka:v:1:q"]),
+                            ("اکسل", ["tka:v:2:q"]), (f"U{USER}", ["tka:v:1:q"]), ("نیست", [])):
+        await h.press("adm:sr", uid=OWNER)
+        await h.say(query, uid=OWNER)
+        assert [c for c in callbacks(h) if c.startswith("tka:v:")] == expected, query
+    await h.press("adm:sr", uid=OWNER)
+    await h.say("اتصال", uid=OWNER)
+    await h.press("tka:v:1:q", uid=OWNER)
+    assert back_of(h) == "adm:sr:last"
+    await h.press("adm:sr:last", uid=OWNER)                                      # back to the same results
+    assert "tka:v:1:q" in callbacks(h) and "اتصال" in h.screen()[0]

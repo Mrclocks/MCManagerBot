@@ -28,7 +28,7 @@ from aiogram.types import InlineKeyboardMarkup, Message, ReplyParameters
 
 from ..context import AppContext
 from ..core import jdate
-from ..core.htmlutil import esc, plain, strip_icons, strip_premium
+from ..core.htmlutil import esc, fill, plain, strip_icons, strip_premium
 from ..core.ticket_defaults import CATEGORIES, KINDS, PM_CATEGORY, text_key
 from ..ui import ab, kb, send
 
@@ -156,7 +156,7 @@ def admin_markup(row) -> InlineKeyboardMarkup:
     """Buttons under a conversation card in an admin's chat: everything an admin can do with it."""
     tid = row["id"]
     return kb([ab("💬 باز کردن و پاسخ", f"tka:v:{tid}:c", "success")],
-              [ab("🔒 بستن", f"tka:c:{tid}:c"), ab("🚫 رد", f"tka:x:{tid}:c", "danger")])
+              [ab("⚡️ پاسخ آماده", f"tka:q:{tid}:c"), ab("✅ بستن", f"tka:cl:{tid}:c")])
 
 
 def user_markup(ctx: AppContext, tid: int) -> InlineKeyboardMarkup:
@@ -348,6 +348,38 @@ async def admin_reply(bot: Bot, ctx: AppContext, tid: int, msg: Message, header:
     return True
 
 
+async def admin_text(bot: Bot, ctx: AppContext, tid: int, html: str, admin_id: int) -> bool:
+    """Send a ready-made HTML text (a ⚡️ ready answer) as an admin's answer. False if the user can't be reached."""
+    row = await get(ctx, tid)
+    if not row:
+        return False
+    header = t(ctx, row["kind"], "reply", ticket_id=tid, category=category_label(ctx, row["category"]))
+    sent = await send(bot, row["user_id"], f"{header}\n\n{html}", user_markup(ctx, tid), kind="keep", ticket_id=tid)
+    if sent is None:
+        return False
+    preview = plain(html).replace("\n", " ")[:200]
+    await add_msg(ctx, tid, "admin", row["user_id"], sent.message_id, preview, admin_id=admin_id, body=html[:3000],
+                  html=html, copies=[sent.message_id])
+    await retire_cards(bot, ctx, tid)
+    await ctx.audit(admin_id, "ticket_reply", f"#{tid} (ready answer)")
+    return True
+
+
+# ---- ready answers (⚡️) ---------------------------------------------------------------------------------------
+async def canned_list(ctx: AppContext):
+    return await ctx.db.fetchall("SELECT * FROM canned ORDER BY sort, id")
+
+
+async def canned_text(ctx: AppContext, cid: int, tid: int) -> str | None:
+    """A ready answer with its {name} / {ticket_id} filled in for this conversation."""
+    c = await ctx.db.fetchone("SELECT body FROM canned WHERE id=?", (cid,))
+    row = await get(ctx, tid)
+    if not c or not row:
+        return None
+    u = await ctx.db.fetchone("SELECT first_name FROM users WHERE id=?", (row["user_id"],))
+    return fill(c["body"], name=(u["first_name"] if u and u["first_name"] else ""), ticket_id=tid)
+
+
 async def admin_message(bot: Bot, ctx: AppContext, user_id: int, category: str, msg: Message) -> int | None:
     """An admin writes to a user first (users panel): it becomes a personal-message conversation the user can answer."""
     tid = await create(ctx, user_id, "pm", category, "پیام مدیریت", status="answered")
@@ -359,20 +391,26 @@ async def admin_message(bot: Bot, ctx: AppContext, user_id: int, category: str, 
 
 
 async def close(bot: Bot, ctx: AppContext, tid: int, by: int | None, *, reason: str | None = None,
-                reject: bool = False, by_user: bool = False) -> bool:
+                reject: bool = False, by_user: bool = False, dup_of: int | None = None) -> bool:
+    """Close a conversation: solved (default), rejected with a reason, or a duplicate of another one."""
+    if dup_of:
+        reason = f"تکراری از #{dup_of}"
     n = await ctx.db.rowcount("UPDATE tickets SET status='closed', updated_at=?, closed_by=?, close_note=? "
                               "WHERE id=? AND status<>'closed'", (int(time.time()), by, reason, tid))
     if not n:
         return False
     row = await get(ctx, tid)
     await retire_cards(bot, ctx, tid)
-    await ctx.audit(by, "ticket_reject" if reject else "ticket_close", f"#{tid}" + (" (user)" if by_user else ""))
+    action = "ticket_duplicate" if dup_of else "ticket_reject" if reject else "ticket_close"
+    await ctx.audit(by, action, f"#{tid}" + (f" -> #{dup_of}" if dup_of else "") + (" (user)" if by_user else ""))
     if by_user:
         for admin_id in await ctx.admin_ids("support"):
             await send(bot, admin_id, f"🔒 کاربر {KIND_NAME[row['kind']]} #{tid} ({CAT_NAME[row['category']]}) را بست.",
                        kb([ab("💬 باز کردن", f"tka:v:{tid}:c")]), kind="notice", ttl=6 * 3600)
         return True
-    if reject:
+    if dup_of:
+        text = t(ctx, row["kind"], "duplicate", ticket_id=tid, dup_id=dup_of)
+    elif reject:
         text = t(ctx, row["kind"], "rejected", ticket_id=tid, reason=reason or "—")
     else:
         text = t(ctx, row["kind"], "closed", ticket_id=tid)

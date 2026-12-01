@@ -115,7 +115,7 @@ async def cat_screen(event, ctx: AppContext, role: str | None, cat: str) -> None
     rows = [[ab(label, cb)] for perm, label, cb in links if can(role, perm)]
     if can(role, "settings") and has_settings(cat):
         rows.append([ab("⚙️ تنظیمات", f"adm:ss:{cat}")])
-    rows.append([ab("🔙 بازگشت", "adm:home")])
+    rows.append([ab("🔙 بازگشت", "adm:set")])
     lines = [f"<b>{title}</b>", desc, "", *await summary(ctx, cat)]
     await show(event, "\n".join(lines).strip(), kb(*rows))
 

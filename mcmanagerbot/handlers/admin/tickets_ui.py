@@ -24,7 +24,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
-from ...core.htmlutil import esc, join_fit
+from ...core.htmlutil import esc, join_fit, plain
 from ...core.perms import can
 from ...services import payreq, tickets
 from ...services.tickets import CAT_NAME, KIND_ICON, KIND_NAME, STATUS_NAMES, ago, num
@@ -61,6 +61,8 @@ def back_of(origin: str, row) -> str:
         return origins.fit(f"usr:{first[1:]}:tk", rest)
     if first[:1] == "p" and first[1:].isdigit():
         return origins.fit(f"prq:v:{first[1:]}", rest or "c")
+    if first == "q":
+        return "adm:sr:last"
     return inbox_back(first) or "adm:in"
 
 
@@ -117,8 +119,8 @@ async def render(ctx: AppContext, row, viewer: int, role: str | None, origin: st
     if own:
         rows.append([ab("🗑 پس گرفتن پاسخ آخر", origins.fit(f"tka:u:{own['id']}", origin))])
     if live:
-        rows.append([ab("🔒 بستن", origins.fit(f"tka:c:{tid}", origin)), ab("🚫 رد", origins.fit(f"tka:x:{tid}", origin)),
-                     ab("⋯ بیشتر", origins.fit(f"tka:mo:{tid}", origin))])
+        rows.append([ab("⚡️ پاسخ آماده", origins.fit(f"tka:q:{tid}", origin)),
+                     ab("✅ بستن", origins.fit(f"tka:cl:{tid}", origin)), ab("⋯ بیشتر", origins.fit(f"tka:mo:{tid}", origin))])
     else:
         rows.append([ab("🔓 بازگشایی", origins.fit(f"tka:o:{tid}", origin)), ab("⋯ بیشتر", origins.fit(f"tka:mo:{tid}", origin))])
     lst = list_of(origin)
@@ -326,7 +328,88 @@ async def in_focus(msg: Message, ctx: AppContext, role: str | None, state: FSMCo
     await open_screen(msg, ctx, state, tid, role, origin)
 
 
+# ---- ready answers --------------------------------------------------------------------------------------------
+@router.callback_query(F.data.regexp(r"^tka:q:" + _ACTION))
+async def cb_ready(cb: CallbackQuery, ctx: AppContext) -> None:
+    """The ready answers: one tap sends one (it can be taken back for a few minutes, like any answer)."""
+    tid, origin = _tid(cb.data), origins.of(cb.data)
+    row = await tickets.get(ctx, tid)
+    if not row or row["status"] == "closed":
+        return await cb.answer("این گفتگو بسته شده است.", show_alert=True)
+    items = await tickets.canned_list(ctx)
+    lines = [f"⚡️ <b>پاسخ آماده برای {KIND_NAME[row['kind']]} #{tid}</b>",
+             "با زدن هرکدام، همان لحظه برای کاربر ارسال می‌شود (تا ۵ دقیقه قابل پس گرفتن است)."]
+    for c in items:
+        preview = esc(plain(c["body"]).replace("\n", " ")[:90])
+        lines.append(f"\n<b>{esc(c['title'])}</b>\n<i>{preview}</i>")
+    if not items:
+        lines.append("\n<i>هنوز پاسخ آماده‌ای ثبت نشده.</i>")
+    rows = [[ab(c["title"], origins.fit(f"tka:qs:{tid}:{c['id']}", origin))] for c in items]
+    rows.append([ab("✏️ ویرایش پاسخ‌های آماده", "adm:cn")])
+    rows.append([ab("🔙 بازگشت", view_cb(tid, origin))])
+    await show(cb, join_fit(lines), kb(*rows))
+
+
+@router.callback_query(F.data.regexp(r"^tka:qs:\d+:\d+(:\w+)?$"))
+async def cb_ready_send(cb: CallbackQuery, ctx: AppContext, role: str | None, state: FSMContext) -> None:
+    parts = cb.data.split(":")
+    tid, cid, origin = int(parts[2]), int(parts[3]), parts[4] if len(parts) > 4 else "c"
+    row = await tickets.get(ctx, tid)
+    html = await tickets.canned_text(ctx, cid, tid)
+    if not row or row["status"] == "closed":
+        await cb.answer("این گفتگو بسته شده است.", show_alert=True)
+    elif html is None:
+        await cb.answer("این پاسخ آماده دیگر وجود ندارد.", show_alert=True)
+    elif await tickets.admin_text(cb.bot, ctx, tid, html, cb.from_user.id):
+        await cb.answer("✅ برای کاربر ارسال شد.")
+    else:
+        await cb.answer("❌ ارسال نشد؛ کاربر ربات را بلاک کرده یا در دسترس نیست.", show_alert=True)
+    await open_screen(cb, ctx, state, tid, role, origin)
+
+
 # ---- closing ----------------------------------------------------------------------------------------------------
+@router.callback_query(F.data.regexp(r"^tka:cl:" + _ACTION))
+async def cb_close_menu(cb: CallbackQuery, ctx: AppContext) -> None:
+    """How to close: solved, a duplicate of another conversation, or rejected with a reason."""
+    tid, origin = _tid(cb.data), origins.of(cb.data)
+    row = await tickets.get(ctx, tid)
+    if not row or row["status"] == "closed":
+        return await cb.answer("این گفتگو قبلاً بسته شده است.", show_alert=True)
+    text = (f"✅ <b>بستن {KIND_NAME[row['kind']]} #{tid}</b> — چطور بسته شود؟\n\n"
+            "✅ <b>حل شد</b> — به کاربر خبر داده می‌شود که بسته شد.\n"
+            "🔁 <b>تکراری</b> — به کاربر گفته می‌شود در کدام مورد پیگیری می‌شود.\n"
+            "🚫 <b>رد</b> — با دلیلی که می‌نویسید.")
+    await show(cb, text, kb([ab("✅ حل شد", origins.fit(f"tka:c:{tid}", origin))],
+                            [ab("🔁 تکراری از …", origins.fit(f"tka:d:{tid}", origin)),
+                             ab("🚫 رد با دلیل", origins.fit(f"tka:x:{tid}", origin))],
+                            [ab("🔙 بازگشت", view_cb(tid, origin))]))
+
+
+@router.callback_query(F.data.regexp(r"^tka:d:" + _ACTION))
+async def cb_duplicate(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    tid, origin = _tid(cb.data), origins.of(cb.data)
+    row = await tickets.get(ctx, tid)
+    if not row or row["status"] == "closed":
+        return await cb.answer("این گفتگو قبلاً بسته شده است.", show_alert=True)
+    await ask(cb, state, "tk_dup", f"🔁 شماره‌ی موردی را که #{tid} تکراریِ آن است بفرستید (مثلاً <code>12</code>).",
+              view_cb(tid, origin), tid=tid, origin=origin)
+
+
+@on_input("tk_dup")
+async def in_duplicate(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    tid, origin = d["tid"], d.get("origin", "c")
+    raw = (msg.text or "").strip().lstrip("#")
+    target = await tickets.get(ctx, int(raw)) if raw.isdigit() else None
+    if not target or target["id"] == tid:
+        await flash(msg, "⚠️ این شماره پیدا نشد؛ شماره‌ی یک گفتگوی دیگر را بفرستید.")
+        return await ask(msg, state, "tk_dup", f"🔁 شماره‌ی موردی را که #{tid} تکراریِ آن است بفرستید.",
+                         view_cb(tid, origin), tid=tid, origin=origin)
+    if not await tickets.close(msg.bot, ctx, tid, msg.from_user.id, dup_of=target["id"]):
+        await flash(msg, "این گفتگو قبلاً بسته شده است.")
+    await open_screen(msg, ctx, state, tid, await ctx.role_of(msg.from_user.id), origin)
+
+
+
 @router.callback_query(F.data.regexp(r"^tka:c:" + _ACTION))
 async def cb_close(cb: CallbackQuery, ctx: AppContext, role: str | None, state: FSMContext) -> None:
     tid = _tid(cb.data)

@@ -9,13 +9,13 @@ from ...context import AppContext
 from ...core.perms import ROLE_NAMES, can
 from ...services import counters, force_join
 from ...services.counters import badge
+from ...services.tickets import ago
 from ...ui import ab, kb, show
 from .categories import CATEGORIES, visible
 from .guards import guard
 
 router = guard(Router(name="admin-panel"))
 
-QUEUES = (("feature", "💡 درخواست فیچر"), ("bug", "🐞 گزارش باگ"), ("pm", "✉️ پیام شخصی"))
 
 
 def queue_button(label: str, count: int, cb: str):
@@ -24,29 +24,61 @@ def queue_button(label: str, count: int, cb: str):
 
 
 async def panel_screen(event: Message | CallbackQuery, ctx: AppContext, role: str) -> None:
+    """Four doors: the inbox, search + payments, settings + stats. Everything else lives under ⚙️ settings."""
     p = await counters.pending(ctx, role)
     rows = []
-    if can(role, "support") or can(role, "payments"):
-        rows.append([queue_button("📥 صندوق", p.total, "adm:in")])          # every conversation, in one list
-    if can(role, "payments"):
-        rows.append([queue_button("💳 پرداخت‌ها", p.payments, "adm:pq:h")])
-    cats = [ab(CATEGORIES[c][0], f"adm:c:{c}") for c in CATEGORIES if visible(role, c)]
-    rows += [cats[i:i + 2] for i in range(0, len(cats), 2)]
-    rows.append(([ab("📊 آمار", "adm:stats")] if can(role, "stats") else []) + [ab("🏠 منوی کاربر", "menu:home")])
+    support, payments = can(role, "support"), can(role, "payments")
+    if support or payments:
+        rows.append([queue_button("📥 صندوق", p.total, "adm:in")])
+    row = ([ab("🔎 جستجو", "adm:sr")] if support else []) + (
+        [queue_button("💳 پرداخت‌ها", p.payments, "adm:pq:h")] if payments else [])
+    if row:
+        rows.append(row)
+    row = ([ab("⚙️ تنظیمات", "adm:set")] if settings_visible(role) else []) + (
+        [ab("📊 آمار", "adm:stats")] if can(role, "stats") else [])
+    if row:
+        rows.append(row)
+    rows.append([ab("🏠 منوی کاربر", "menu:home")])
 
-    lines = [f"🛠 <b>پنل مدیریت MrClock</b>  —  {ROLE_NAMES[role]}"]
-    waiting = [f"• {label}: {getattr(p, kind)}" for kind, label in QUEUES if getattr(p, kind)]
+    lines = [f"🛠 <b>پنل مدیریت MrClock</b>  —  {ROLE_NAMES[role]}", ""]
+    waiting = p.feature + p.bug + p.pm
+    if support and waiting:
+        oldest = await ctx.db.scalar("SELECT MIN(updated_at) FROM tickets WHERE status='open'")
+        lines.append(f"🔴 <b>{waiting}</b> گفتگو منتظر پاسخ · قدیمی‌ترین: {ago(oldest)} پیش")
     if p.payments:
-        waiting.append(f"• 💳 پرداخت منتظر تایید: {p.payments}")
-    if waiting:
-        lines += ["", "🔔 <b>منتظر شما:</b>"] + waiting
+        lines.append(f"💳 <b>{p.payments}</b> پرداخت منتظر تایید")
+    if (support and not waiting) and not p.payments:
+        lines.append("✅ چیزی منتظر شما نیست.")
     if can(role, "settings") and ctx.settings.get("force_join_enabled") and not force_join.channels(ctx):
         lines += ["", "⚠️ عضویت اجباری روشن است ولی هیچ کانال فعالی ثبت نشده."]
     broken = [c["chat"] for c in force_join.channels(ctx) if c["chat"] in force_join.errors]
     if can(role, "settings") and force_join.active(ctx) and broken:
         lines += ["", f"⚠️ <b>عضویت اجباری کار نمی‌کند:</b> ربات نمی‌تواند عضویت {', '.join(broken)} را بررسی کند؛ "
-                      "کاربران بدون بررسی وارد می‌شوند. «⚙️ سیستم ← 📣 عضویت اجباری» را ببینید."]
+                      "کاربران بدون بررسی وارد می‌شوند. «⚙️ تنظیمات ← ⚙️ سیستم ← 📣 عضویت اجباری» را ببینید."]
+    await show(event, "\n".join(lines).strip(), kb(*rows))
+
+
+def settings_visible(role: str | None) -> bool:
+    return can(role, "support") or any(visible(role, c) for c in CATEGORIES)
+
+
+async def settings_home(event, ctx: AppContext, role: str | None) -> None:
+    """⚙️ Settings: every part of the bot that is set up once and rarely touched."""
+    cats = [ab(CATEGORIES[c][0], f"adm:c:{c}") for c in CATEGORIES if visible(role, c)]
+    if can(role, "support"):
+        cats.append(ab("⚡️ پاسخ‌های آماده", "adm:cn"))
+    rows = [cats[i:i + 2] for i in range(0, len(cats), 2)]
+    rows.append([ab("🔙 بازگشت", "adm:home")])
+    lines = ["⚙️ <b>تنظیمات</b>", ""]
+    lines += [f"<b>{CATEGORIES[c][0]}</b> — {CATEGORIES[c][1].split(chr(10))[0]}" for c in CATEGORIES if visible(role, c)]
+    if can(role, "support"):
+        lines.append("<b>⚡️ پاسخ‌های آماده</b> — متن‌هایی که با یک کلیک در گفتگو ارسال می‌شوند.")
     await show(event, "\n".join(lines), kb(*rows))
+
+
+@router.callback_query(F.data == "adm:set")
+async def cb_settings(cb: CallbackQuery, ctx: AppContext, role: str | None) -> None:
+    await settings_home(cb, ctx, role)
 
 
 @router.message(Command("admin"))

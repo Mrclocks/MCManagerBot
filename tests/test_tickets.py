@@ -43,7 +43,7 @@ async def test_feature_request_is_stored_with_its_category_and_reaches_the_admin
     card = [d for d in sent_to(h, OWNER) if "درخواست فیچر #1" in d.get("text", "")][-1]
     assert "🗂 دسته: <b>🔄 مهاجرت</b>" in card["text"] and "JSON" in card["text"]
     cbs = {b["callback_data"] for row in card["reply_markup"]["inline_keyboard"] for b in row}
-    assert {"tka:v:1:c", "tka:c:1:c", "tka:x:1:c"} == cbs                 # open (and answer), close, reject
+    assert {"tka:v:1:c", "tka:q:1:c", "tka:cl:1:c"} == cbs              # open (and answer), ready answer, close
 
 
 async def test_follow_up_messages_join_the_same_item_and_a_new_request_opens_a_new_one(h):

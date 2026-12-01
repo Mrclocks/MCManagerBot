@@ -16,13 +16,15 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
+from ...core.htmlutil import esc
 from ...core.perms import can
 from ...core.utils import fmt_usd
 from ...services import payreq
 from ...services.counters import badge
 from ...services.tickets import CAT_NAME, KIND_ICON, ago
 from ...ui import ab, kb, show
-from .guards import guard
+from .guards import Perm, guard
+from .inputs import ask, on_input
 
 router = guard(Router(name="admin-inbox"))
 
@@ -160,6 +162,68 @@ async def cb_old_queue(cb: CallbackQuery, ctx: AppContext, role: str | None) -> 
 async def cb_old_list(cb: CallbackQuery, ctx: AppContext, role: str | None) -> None:
     parts = cb.data.split(":")
     await inbox_screen(cb, ctx, role, parts[4], KIND_CODE[parts[2]])
+
+
+# ---- 🔎 search ---------------------------------------------------------------------------------------------------
+SEARCH_LIMIT = 20
+_DOT = {"open": "🔴", "answered": "🟡", "closed": "⚪️"}
+LAST_SEARCH: dict[int, str] = {}           # admin -> their last query (the back button of a result returns to it)
+SEARCH_PROMPT = ("🔎 <b>جستجو در گفتگوها</b>\n"
+                 "یکی از این‌ها را بفرستید:\n"
+                 "• شماره‌ی گفتگو: <code>42</code> یا <code>#42</code>\n"
+                 "• کاربر: <code>@username</code>، آیدی عددی یا نام\n"
+                 "• هر کلمه‌ای از متن پیام‌ها")
+
+
+async def search(ctx: AppContext, query: str) -> list:
+    """Conversations matching a number, a user (@username, id or name) or a word of their messages; newest first."""
+    q = query.strip()
+    found: dict[int, object] = {}
+    base = "SELECT t.*, u.first_name FROM tickets t LEFT JOIN users u ON u.id=t.user_id "
+
+    def add(rows):
+        for r in rows:
+            found.setdefault(r["id"], r)
+    num = q.lstrip("#")
+    if num.isdigit():
+        add(await ctx.db.fetchall(base + "WHERE t.id=?", (int(num),)))
+        add(await ctx.db.fetchall(base + "WHERE t.user_id=? ORDER BY t.updated_at DESC LIMIT ?", (int(num), SEARCH_LIMIT)))
+    elif q.startswith("@") and len(q) > 1:
+        add(await ctx.db.fetchall(base + "WHERE lower(u.username)=lower(?) ORDER BY t.updated_at DESC LIMIT ?",
+                                  (q[1:], SEARCH_LIMIT)))
+    if not found and q and not q.startswith("@"):
+        like = f"%{q}%"
+        add(await ctx.db.fetchall(base + "WHERE u.first_name LIKE ? OR t.subject LIKE ? OR t.id IN "
+                                  "(SELECT ticket_id FROM ticket_msgs WHERE preview LIKE ? OR html LIKE ?) "
+                                  "ORDER BY t.updated_at DESC LIMIT ?", (like, like, like, like, SEARCH_LIMIT)))
+    return sorted(found.values(), key=lambda r: (r["updated_at"], r["id"]), reverse=True)[:SEARCH_LIMIT]
+
+
+async def results_screen(event, ctx: AppContext, query: str) -> None:
+    rows = await search(ctx, query)
+    buttons = [[ab(f"{_DOT[r['status']]} {KIND_ICON[r['kind']]} #{r['id']} · {(r['first_name'] or str(r['user_id']))[:18]}"
+                   + ("" if r["kind"] == "pm" else " · " + CAT_NAME[r["category"]].split(" ", 1)[0])
+                   + f" · {ago(r['updated_at'])}", f"tka:v:{r['id']}:q")] for r in rows]
+    buttons += [[ab("🔎 جستجوی دیگر", "adm:sr")], [ab("🔙 بازگشت", "adm:home")]]
+    head = f"🔎 نتیجه‌ی «{esc(query[:40])}»: {len(rows)} گفتگو"
+    await show(event, head + ("" if rows else "\n\n<i>چیزی پیدا نشد.</i>"), kb(*buttons))
+
+
+@router.callback_query(F.data.in_({"adm:sr", "adm:sr:last"}), Perm("support"))
+async def cb_search(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    last = LAST_SEARCH.get(cb.from_user.id)
+    if cb.data == "adm:sr:last" and last:
+        return await results_screen(cb, ctx, last)
+    await ask(cb, state, "tk_search", SEARCH_PROMPT, "adm:home")
+
+
+@on_input("tk_search")
+async def in_search(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    query = (msg.text or "").strip()[:100]
+    if not query:
+        return await ask(msg, state, "tk_search", SEARCH_PROMPT, "adm:home")
+    LAST_SEARCH[msg.from_user.id] = query
+    await results_screen(msg, ctx, query)
 
 
 @router.message(Command("inbox"))
