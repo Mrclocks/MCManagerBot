@@ -21,7 +21,7 @@ from ...core.perms import can
 from ...core.utils import fmt_usd
 from ...services import payreq
 from ...services.counters import badge
-from ...services.tickets import CAT_NAME, KIND_ICON, ago
+from ...services.tickets import CAT_NAME, KIND_ICON, STAGES, ago
 from ...ui import ab, kb, show
 from .guards import Perm, guard
 from .inputs import ask, on_input
@@ -85,6 +85,8 @@ async def items(ctx: AppContext, role: str | None, g: str = "o", k: str = "a") -
                                      f"WHERE {where}", params)
         for r in rows:
             cat = "" if r["kind"] == "pm" else " · " + CAT_NAME[r["category"]].split(" ", 1)[0]
+            if r["stage"]:
+                cat += " · " + STAGES[r["stage"]].split(" ", 1)[0]
             label = f"{KIND_ICON[r['kind']]} #{r['id']} · {(r['first_name'] or str(r['user_id']))[:18]}{cat} · {ago(r['updated_at'])}"
             out.append((r["updated_at"], label, f"tka:v:{r['id']}"))
     if can(role, "payments") and g == "o" and k == "a":

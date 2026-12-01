@@ -251,4 +251,11 @@ MIGRATIONS: list[str] = [
         ('✅ رفع شد', 'مشکل رفع شد ✅ لطفاً دوباره امتحان کنید و نتیجه را خبر دهید.', 30),
         ('💡 ثبت شد', 'ممنون از پیشنهادتان {name} عزیز! در فهرست کارها ثبت شد.', 40);
     """,
+    # ---- 7: bug stages, the conversation a duplicate belongs to, the reminder before an automatic close ---------------
+    """
+    ALTER TABLE tickets ADD COLUMN stage TEXT;
+    ALTER TABLE tickets ADD COLUMN dup_of INTEGER;
+    ALTER TABLE tickets ADD COLUMN reminded_at INTEGER;
+    CREATE INDEX idx_tickets_dup ON tickets(dup_of);
+    """,
 ]

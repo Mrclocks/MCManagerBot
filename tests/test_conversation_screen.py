@@ -214,3 +214,65 @@ async def test_search_finds_by_number_user_and_text(h):
     assert back_of(h) == "adm:sr:last"
     await h.press("adm:sr:last", uid=OWNER)                                      # back to the same results
     assert "tka:v:1:q" in callbacks(h) and "اتصال" in h.screen()[0]
+
+
+# ---- phase 3: bug stages, duplicates told about the fix, automatic close ---------------------------------------------
+async def test_bug_stages_tell_the_user_and_the_fix_reaches_every_duplicate(h):
+    await send_in(h, text="خطای اتصال")
+    await send_in(h, text="من هم همین خطا", uid=3003)
+    await send_in(h, text="باز هم همین", uid=3004)
+    for dup in (2, 3):
+        await h.press(f"tka:d:{dup}:c", uid=OWNER)
+        await h.say("1", uid=OWNER)
+    assert (await h.ctx.db.fetchone("SELECT dup_of FROM tickets WHERE id=2"))["dup_of"] == 1
+    await h.press("tka:v:1:c", uid=OWNER)
+    assert "🏷 مرحله: —" in h.screen()[0] and "🔁 2 گزارش تکراری: #2، #3" in h.screen()[0]
+    await h.press("tka:sg:1:c", uid=OWNER)
+    assert {"tka:ss:1:c:c", "tka:ss:1:f:c", "tka:ss:1:x:c"} <= set(callbacks(h)) and back_of(h) == "tka:v:1:c"
+    await h.press("tka:ss:1:f:c", uid=OWNER)
+    assert any("در حال رفع" in d.get("text", "") for d in sent_to(h, USER))
+    assert not any("در حال رفع" in d.get("text", "") for d in sent_to(h, 3003))   # duplicates wait for the fix
+    assert "🏷 مرحله: 🛠 در حال رفع" in h.screen()[0] and await status(h) == "answered"
+    await h.press("adm:in:aa0", uid=OWNER)
+    assert "🛠" in button(h, "tka:v:1:iaa0")[0]
+    await h.press("tka:ss:1:x:c", uid=OWNER)
+    assert any("رفع شد" in d.get("text", "") for d in sent_to(h, USER))
+    for uid, tid in ((3003, 2), (3004, 3)):
+        told = [d for d in sent_to(h, uid) if "رفع شد" in d.get("text", "")]
+        assert told and f"#{tid}" in told[-1]["text"]
+    await h.press("tka:ss:1:x:c", uid=OWNER)                                     # the same stage again: nothing sent
+    assert len([d for d in sent_to(h, 3003) if "رفع شد" in d.get("text", "")]) == 1
+
+
+async def test_a_conversation_left_by_the_user_is_reminded_then_closed(h):
+    await send_in(h, kind="feature", text="ایده")
+    await send_in(h, text="باگ در حال رفع", uid=3003)
+    await h.press("tka:v:1:c", uid=OWNER)
+    await h.say("چه نسخه‌ای؟", uid=OWNER)
+    await h.press("tka:ss:2:f:c", uid=OWNER)
+    now = int(time.time()) + 4 * 86400                                           # four days later
+    await tickets.autoclose(h.bot, h.ctx, now)
+    assert any("منتظر پاسخ شماست" in d.get("text", "") for d in sent_to(h, USER))
+    assert not any("منتظر پاسخ شماست" in d.get("text", "") for d in sent_to(h, 3003))   # a bug being fixed waits
+    await tickets.autoclose(h.bot, h.ctx, now + 3600)                            # not yet a day after the reminder
+    assert await status(h) == "answered"
+    await tickets.autoclose(h.bot, h.ctx, now + 86400)
+    assert await status(h) == "closed" and await status(h, 2) == "answered"
+    assert any("پاسخی نیامد بسته شد" in d.get("text", "") for d in sent_to(h, USER))
+
+
+async def test_an_answer_from_the_user_cancels_the_reminder_and_zero_switches_it_off(h):
+    await send_in(h, kind="feature", text="ایده")
+    await h.press("tka:v:1:c", uid=OWNER)
+    await h.say("چه نسخه‌ای؟", uid=OWNER)
+    now = int(time.time()) + 4 * 86400
+    await tickets.autoclose(h.bot, h.ctx, now)
+    await h.press("tk:reply:1")
+    await h.say("نسخه ۲")                                                        # the user answered
+    assert (await h.ctx.db.fetchone("SELECT reminded_at FROM tickets WHERE id=1"))["reminded_at"] is None
+    await tickets.autoclose(h.bot, h.ctx, now + 86400)
+    assert await status(h) == "open"
+    await h.ctx.settings.set("ticket_autoclose_days", 0)
+    await h.ctx.db.execute("UPDATE tickets SET status='answered', updated_at=0")
+    await tickets.autoclose(h.bot, h.ctx, now + 10 * 86400)
+    assert await status(h) == "answered"

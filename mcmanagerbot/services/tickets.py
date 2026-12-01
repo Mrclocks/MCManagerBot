@@ -139,7 +139,7 @@ async def add_msg(ctx: AppContext, tid: int, sender: str, chat_id: int, message_
             (tid, sender, admin_id, chat_id, message_id, preview, body, now, ctype, file_of(msg) if msg else None,
              html[:3000], ",".join(map(str, copies or []))))]
     if sender != "note":
-        ops.append(("UPDATE tickets SET status=?, updated_at=? WHERE id=? AND status<>'closed'",
+        ops.append(("UPDATE tickets SET status=?, updated_at=?, reminded_at=NULL WHERE id=? AND status<>'closed'",
                     ("open" if sender == "user" else "answered", now, tid)))
     await ctx.db.batch(ops)
 
@@ -391,17 +391,20 @@ async def admin_message(bot: Bot, ctx: AppContext, user_id: int, category: str, 
 
 
 async def close(bot: Bot, ctx: AppContext, tid: int, by: int | None, *, reason: str | None = None,
-                reject: bool = False, by_user: bool = False, dup_of: int | None = None) -> bool:
-    """Close a conversation: solved (default), rejected with a reason, or a duplicate of another one."""
+                reject: bool = False, by_user: bool = False, dup_of: int | None = None, auto: bool = False) -> bool:
+    """Close a conversation: solved (default), rejected with a reason, a duplicate of another one, or automatically
+    (`auto`: the user did not answer)."""
     if dup_of:
         reason = f"تکراری از #{dup_of}"
-    n = await ctx.db.rowcount("UPDATE tickets SET status='closed', updated_at=?, closed_by=?, close_note=? "
-                              "WHERE id=? AND status<>'closed'", (int(time.time()), by, reason, tid))
+    elif auto:
+        reason = "بسته شدن خودکار (پاسخی از کاربر نیامد)"
+    n = await ctx.db.rowcount("UPDATE tickets SET status='closed', updated_at=?, closed_by=?, close_note=?, dup_of=? "
+                              "WHERE id=? AND status<>'closed'", (int(time.time()), by, reason, dup_of, tid))
     if not n:
         return False
     row = await get(ctx, tid)
     await retire_cards(bot, ctx, tid)
-    action = "ticket_duplicate" if dup_of else "ticket_reject" if reject else "ticket_close"
+    action = "ticket_duplicate" if dup_of else "ticket_autoclose" if auto else "ticket_reject" if reject else "ticket_close"
     await ctx.audit(by, action, f"#{tid}" + (f" -> #{dup_of}" if dup_of else "") + (" (user)" if by_user else ""))
     if by_user:
         for admin_id in await ctx.admin_ids("support"):
@@ -410,6 +413,8 @@ async def close(bot: Bot, ctx: AppContext, tid: int, by: int | None, *, reason: 
         return True
     if dup_of:
         text = t(ctx, row["kind"], "duplicate", ticket_id=tid, dup_id=dup_of)
+    elif auto:
+        text = ctx.texts.get("ticket_autoclosed", ticket_id=tid)
     elif reject:
         text = t(ctx, row["kind"], "rejected", ticket_id=tid, reason=reason or "—")
     else:
@@ -632,3 +637,65 @@ async def retire_own_card(bot: Bot, ctx: AppContext, tid: int, admin_id: int) ->
     await ctx.db.execute("DELETE FROM ticket_notifs WHERE ticket_id=? AND admin_id=?", (tid, admin_id))
     if rows:
         await ctx.cleaner.delete_now(bot, admin_id, [r["message_id"] for r in rows])
+
+
+# ---- bug stages ---------------------------------------------------------------------------------------------------
+STAGES = {"confirmed": "✔️ تایید شد", "fixing": "🛠 در حال رفع", "fixed": "✅ رفع شد"}
+
+
+async def duplicates(ctx: AppContext, tid: int):
+    return await ctx.db.fetchall("SELECT * FROM tickets WHERE dup_of=? ORDER BY id", (tid,))
+
+
+async def _notice(bot: Bot, ctx: AppContext, row, html: str, admin_id: int | None) -> bool:
+    """Tell a conversation's user something (a stage, a fix); it is kept in the conversation as an answer."""
+    markup = user_markup(ctx, row["id"]) if row["status"] != "closed" else after_close_markup(ctx, row["kind"])
+    sent = await send(bot, row["user_id"], html, markup, kind="keep", ticket_id=row["id"])
+    if sent is None:
+        return False
+    await add_msg(ctx, row["id"], "admin", row["user_id"], sent.message_id, plain(html)[:200], admin_id=admin_id,
+                  html=html)
+    return True
+
+
+async def set_stage(bot: Bot, ctx: AppContext, tid: int, stage: str | None, admin_id: int) -> int:
+    """Set a bug report's stage and tell its user. When it is fixed, everyone whose report was closed as a duplicate of
+    it is told too. Returns how many duplicate reporters were told (-1 if nothing changed)."""
+    row = await get(ctx, tid)
+    if not row or row["kind"] != "bug" or (stage is not None and stage not in STAGES) or row["stage"] == stage:
+        return -1
+    await ctx.db.execute("UPDATE tickets SET stage=? WHERE id=?", (stage, tid))
+    await ctx.audit(admin_id, "bug_stage", f"#{tid} -> {stage or '-'}")
+    if stage is None:
+        return 0
+    if await _notice(bot, ctx, row, ctx.texts.get(f"bug_stage_{stage}", ticket_id=tid), admin_id):
+        await retire_cards(bot, ctx, tid)                             # the user was answered: the cards can go
+    told = 0
+    if stage == "fixed":
+        for d in await duplicates(ctx, tid):
+            if await _notice(bot, ctx, d, ctx.texts.get("bug_dup_fixed", ticket_id=d["id"]), admin_id):
+                told += 1
+    return told
+
+
+# ---- conversations waiting for the user: a reminder, then closed --------------------------------------------------
+REMIND_GRACE = 86400              # the conversation closes this long after the reminder
+
+
+async def autoclose(bot: Bot, ctx: AppContext, now: int | None = None) -> None:
+    days = ctx.settings.get("ticket_autoclose_days") or 0
+    if days <= 0:
+        return
+    now = now or int(time.time())
+    rows = await ctx.db.fetchall(
+        "SELECT * FROM tickets WHERE status='answered' AND updated_at<? "
+        "AND NOT (kind='bug' AND stage IN ('confirmed','fixing')) ORDER BY id LIMIT 100", (now - days * 86400,))
+    for row in rows:
+        if row["reminded_at"] is None:
+            sent = await send(bot, row["user_id"], ctx.texts.get("ticket_remind", ticket_id=row["id"]),
+                              user_markup(ctx, row["id"]), kind="notice", ttl=2 * 86400, ticket_id=row["id"])
+            await ctx.db.execute("UPDATE tickets SET reminded_at=? WHERE id=?", (now, row["id"]))
+            if sent is None:
+                log.info("ticket #%s: reminder not delivered", row["id"])
+        elif now - row["reminded_at"] >= REMIND_GRACE:
+            await close(bot, ctx, row["id"], None, auto=True)

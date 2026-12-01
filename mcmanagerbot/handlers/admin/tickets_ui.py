@@ -95,6 +95,11 @@ async def render(ctx: AppContext, row, viewer: int, role: str | None, origin: st
     head = [f"{KIND_ICON[row['kind']]} <b>{KIND_NAME[row['kind']]} #{tid}</b>{cat}",
             f"👤 {await tickets.who(ctx, row['user_id'])}",
             f"{STATUS_NAMES[row['status']]}{when}"]
+    if row["kind"] == "bug":
+        head.append(f"🏷 مرحله: {tickets.STAGES.get(row['stage'], '—')}")
+    dups = await tickets.duplicates(ctx, tid)
+    if dups:
+        head.append(f"🔁 {len(dups)} گزارش تکراری: " + "، ".join(f"#{d['id']}" for d in dups[:10]))
     if row["close_note"]:
         head.append(f"📝 دلیل بستن: {esc(row['close_note'])}")
     rule = "━━━━━━━━━━━━"
@@ -115,6 +120,8 @@ async def render(ctx: AppContext, row, viewer: int, role: str | None, origin: st
         if page > 0:
             pg.append(ab("⬇️ جدیدتر", origins.fit(f"tka:vp:{tid}:{page - 1}", origin)))
         rows.append(pg)
+    if row["kind"] == "bug":
+        rows.append([ab(f"🏷 مرحله: {tickets.STAGES.get(row['stage'], 'تعیین نشده')}", origins.fit(f"tka:sg:{tid}", origin))])
     own = await tickets.last_own_answer(ctx, tid, viewer)
     if own:
         rows.append([ab("🗑 پس گرفتن پاسخ آخر", origins.fit(f"tka:u:{own['id']}", origin))])
@@ -364,6 +371,43 @@ async def cb_ready_send(cb: CallbackQuery, ctx: AppContext, role: str | None, st
         await cb.answer("✅ برای کاربر ارسال شد.")
     else:
         await cb.answer("❌ ارسال نشد؛ کاربر ربات را بلاک کرده یا در دسترس نیست.", show_alert=True)
+    await open_screen(cb, ctx, state, tid, role, origin)
+
+
+# ---- bug stages ---------------------------------------------------------------------------------------------------
+_STAGE_CODE = {"c": "confirmed", "f": "fixing", "x": "fixed", "n": None}
+
+
+@router.callback_query(F.data.regexp(r"^tka:sg:" + _ACTION))
+async def cb_stage_menu(cb: CallbackQuery, ctx: AppContext) -> None:
+    tid, origin = _tid(cb.data), origins.of(cb.data)
+    row = await tickets.get(ctx, tid)
+    if not row or row["kind"] != "bug":
+        return await cb.answer("این گفتگو گزارش باگ نیست.", show_alert=True)
+    dups = await tickets.duplicates(ctx, tid)
+    text = (f"🏷 <b>مرحله‌ی گزارش باگ #{tid}</b>\n"
+            "با هر تغییر، به کاربر خبر داده می‌شود."
+            + (f"\nبا «✅ رفع شد» به {len(dups)} نفری که همین باگ را گزارش کرده بودند هم خبر داده می‌شود." if dups else "")
+            + "\n<i>باگ «تایید شد» یا «در حال رفع» خودکار بسته نمی‌شود.</i>")
+    rows = [[ab(("• " if row["stage"] == stage else "") + label, origins.fit(f"tka:ss:{tid}:{code}", origin))]
+            for code, stage in _STAGE_CODE.items() if stage for label in [tickets.STAGES[stage]]]
+    if row["stage"]:
+        rows.append([ab("➖ بدون مرحله", origins.fit(f"tka:ss:{tid}:n", origin))])
+    rows.append([ab("🔙 بازگشت", view_cb(tid, origin))])
+    await show(cb, text, kb(*rows))
+
+
+@router.callback_query(F.data.regexp(r"^tka:ss:\d+:[cfxn](:\w+)?$"))
+async def cb_stage_set(cb: CallbackQuery, ctx: AppContext, role: str | None, state: FSMContext) -> None:
+    parts = cb.data.split(":")
+    tid, stage, origin = int(parts[2]), _STAGE_CODE[parts[3]], parts[4] if len(parts) > 4 else "c"
+    told = await tickets.set_stage(cb.bot, ctx, tid, stage, cb.from_user.id)
+    if told < 0:
+        await cb.answer("تغییری نکرد.")
+    elif stage is None:
+        await cb.answer("مرحله برداشته شد.")
+    else:
+        await cb.answer("✅ به کاربر خبر داده شد." + (f" (و {told} گزارش تکراری)" if told else ""))
     await open_screen(cb, ctx, state, tid, role, origin)
 
 
