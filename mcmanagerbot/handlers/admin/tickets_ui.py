@@ -8,7 +8,6 @@ from __future__ import annotations
 import re
 
 from aiogram import F, Router
-from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
@@ -144,7 +143,7 @@ async def detail(event, ctx: AppContext, tid: int, role: str | None = None, orig
         rows.append([ab("💳 درخواست پرداخت", origins.fit(f"tka:p:{tid}", o), "primary")])
     else:
         rows.append([ab("🔓 بازگشایی", origins.fit(f"tka:o:{tid}", o))])
-    rows.append([ab("📨 نمایش کامل پیام‌ها", origins.fit(f"tka:m:{tid}", o))])
+    rows.append([ab("📨 نمایش کامل گفتگو", origins.fit(f"tka:m:{tid}", o))])
     if role is None or can(role, "users"):
         rows.append([ab("👤 پروفایل کاربر", origins.fit(f"usr:{row['user_id']}", origins.chain(f"t{tid}", origin)))])
     rows.append([ab("🔙 بازگشت", back_of(origin, row))])
@@ -159,21 +158,49 @@ async def cb_view(cb: CallbackQuery, ctx: AppContext, role: str | None) -> None:
     await detail(cb, ctx, int(cb.data.split(":")[2]), role, origins.of(cb.data))
 
 
+async def viewer(event, ctx: AppContext, tid: int, page: int | None, origin: str) -> None:
+    """The whole conversation as a readable transcript (page by page, newest page first)."""
+    row = await tickets.get(ctx, tid)
+    if not row:
+        return await show(event, "این گفتگو پیدا نشد.", kb([ab("🔙 بازگشت", back_of(origin, None))]))
+    pages = await tickets.transcript(ctx, tid, admin_view=True) or ["<i>پیامی ثبت نشده.</i>"]
+    page = len(pages) - 1 if page is None else max(0, min(page, len(pages) - 1))
+    media = await tickets.media_rows(ctx, tid)
+    head = (f"{KIND_ICON[row['kind']]} <b>{KIND_NAME[row['kind']]} #{tid}</b> · {CAT_NAME[row['category']]} · "
+            f"{STATUS_NAMES[row['status']]}\n👤 {await tickets.who(ctx, row['user_id'])}")
+    foot = f"📄 صفحه‌ی {page + 1} از {len(pages)}" + (f" · 🖼 {len(media)} فایل" if media else "")
+    rule = "━━━━━━━━━━━━"
+    nav = []
+    if page > 0:
+        nav.append(ab("◀️ قدیمی‌تر", origins.fit(f"tka:mp:{tid}:{page - 1}", origin)))
+    if page < len(pages) - 1:
+        nav.append(ab("جدیدتر ▶️", origins.fit(f"tka:mp:{tid}:{page + 1}", origin)))
+    rows = [nav] if nav else []
+    if media:
+        rows.append([ab(f"🖼 ارسال فایل‌ها ({len(media)})", origins.fit(f"tka:mf:{tid}", origin))])
+    rows.append([ab("🔙 بازگشت", origins.fit(f"tka:v:{tid}", origin))])
+    await show(event, f"{head}\n{rule}\n\n{pages[page]}\n\n{rule}\n{foot}", kb(*rows))
+
+
 @router.callback_query(F.data.regexp(r"^tka:m:" + _ACTION))
 async def cb_messages(cb: CallbackQuery, ctx: AppContext) -> None:
-    """Re-send the last messages of the conversation (user's and admins') to this admin."""
-    tid = int(cb.data.split(":")[2])
-    rows = await ctx.db.fetchall("SELECT * FROM (SELECT * FROM ticket_msgs WHERE ticket_id=? ORDER BY id DESC LIMIT 10) "
-                                 "ORDER BY id", (tid,))
-    if not rows:
-        return await cb.answer("پیامی ثبت نشده.", show_alert=True)
-    for r in rows:
-        try:
-            m = await cb.bot.copy_message(cb.from_user.id, r["chat_id"], r["message_id"])
-            await ctx.cleaner.track(cb.from_user.id, m.message_id, "notice", 3600)
-        except TelegramAPIError:
-            pass                                  # a deleted message is simply not shown again
-    await cb.answer("👆 پیام‌ها ارسال شد (پیام‌های پاک‌شده نمایش داده نمی‌شوند).")
+    """Open the conversation viewer; the files of the conversation are sent right away (below the transcript)."""
+    tid, origin = int(cb.data.split(":")[2]), origins.of(cb.data)
+    await viewer(cb, ctx, tid, None, origin)
+    await tickets.send_files(cb.bot, ctx, tid, cb.from_user.id)
+
+
+@router.callback_query(F.data.regexp(r"^tka:mp:\d+:\d+(:\w+)?$"))
+async def cb_messages_page(cb: CallbackQuery, ctx: AppContext) -> None:
+    parts = cb.data.split(":")
+    await viewer(cb, ctx, int(parts[2]), int(parts[3]), parts[4] if len(parts) > 4 else "c")
+
+
+@router.callback_query(F.data.regexp(r"^tka:mf:" + _ACTION))
+async def cb_files(cb: CallbackQuery, ctx: AppContext) -> None:
+    """Send the conversation's files again."""
+    n = await tickets.send_files(cb.bot, ctx, int(cb.data.split(":")[2]), cb.from_user.id)
+    await cb.answer("👇 فایل‌ها ارسال شد." if n else "فایلی برای نمایش نیست.")
 
 
 @router.callback_query(F.data.regexp(r"^tka:r:" + _ACTION))

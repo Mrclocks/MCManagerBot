@@ -183,4 +183,10 @@ MIGRATIONS: list[str] = [
     CREATE INDEX idx_menu_parent ON menu_items(parent_id, sort);
     ALTER TABLE ticket_msgs ADD COLUMN body TEXT NOT NULL DEFAULT '';
     """,
+    # ---- 3: what a conversation message was (type, file, formatted text) so it can be shown again without the chat copy --
+    """
+    ALTER TABLE ticket_msgs ADD COLUMN ctype TEXT;
+    ALTER TABLE ticket_msgs ADD COLUMN file_id TEXT;
+    ALTER TABLE ticket_msgs ADD COLUMN html TEXT NOT NULL DEFAULT '';
+    """,
 ]

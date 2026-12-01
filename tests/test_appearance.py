@@ -171,3 +171,39 @@ async def test_main_menu_wipes_everything_before_it_in_both_chats(h):
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM tracked WHERE chat_id=? AND kind='card'", (OWNER,), 0)
     await h.say("/start", uid=OWNER)
     assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM tracked WHERE chat_id=? AND kind='card'", (OWNER,), 0)
+
+
+async def test_conversation_viewer_shows_everything_including_files_after_the_chat_was_wiped(h):
+    from datetime import datetime
+    from aiogram.types import Chat, Message, PhotoSize, Update
+    await h.press("tk:new:bug")
+    await h.press("tk:cat:bug:bot")
+    msg = Message(message_id=70, date=datetime.now(), chat=Chat(id=USER, type="private"), from_user=h.user(),
+                  photo=[PhotoSize(file_id="PHOTO1", file_unique_id="u1", width=1, height=1)], caption="تاریخ‌ها شمسی باشه")
+    await h.dp.feed_update(h.bot, Update(update_id=950, message=msg))
+    await h.press("tka:r:1", uid=OWNER)
+    await h.say("موافقم", uid=OWNER)
+    await h.press("menu:home")                                  # the user's chat is wiped: no copies left anywhere
+    n_before = len([1 for n, _ in h.session.calls if n == "SendPhoto"])
+    await h.press("tka:m:1:c", uid=OWNER)
+    shown = [d for n, d in h.session.calls if n in ("SendMessage", "EditMessageText") and d.get("chat_id") == OWNER
+             and "نمایش" not in d.get("text", "") and "━━━" in d.get("text", "")][-1]["text"]
+    assert "کاربر" in shown and "🖼 عکس" in shown and "<blockquote>تاریخ‌ها شمسی باشه</blockquote>" in shown
+    assert "موافقم" in shown and "🛡" in shown
+    photos = [d for n, d in h.session.calls if n == "SendPhoto"][n_before:]
+    assert photos and photos[-1]["photo"] == "PHOTO1" and photos[-1]["chat_id"] == OWNER   # the picture is really sent
+    assert "tka:v:1:c" in callbacks(h) and "tka:mf:1:c" in callbacks(h)
+    await h.press("tka:v:1:c", uid=OWNER)
+    assert "tka:m:1:c" in callbacks(h)
+
+
+async def test_user_sees_the_same_transcript_with_paging(h):
+    await h.press("tk:new:pm")
+    await h.press("tk:cat:pm:bot")
+    for i in range(14):
+        await h.say(f"پیام شماره {i} " + "الف" * 400)
+    await h.press("tk:v:1")
+    text = h.screen()[0]
+    assert "صفحه‌ی" in text and "شما" in text and "tk:vp:1:1" in callbacks(h)
+    await h.press("tk:vp:1:0")
+    assert "پیام شماره 0 " in h.screen()[0] and "tk:vp:1:1" in callbacks(h) and "tk:vp:1:0" not in callbacks(h)

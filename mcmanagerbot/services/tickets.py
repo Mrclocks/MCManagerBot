@@ -101,13 +101,27 @@ async def create(ctx: AppContext, user_id: int, kind: str, category: str, subjec
                                 "VALUES(?,?,?,?,?,?,?)", (user_id, kind, category, status, subject[:120], now, now))
 
 
+def file_of(msg: Message) -> str | None:
+    """Telegram file id of the media in a message (largest photo size), None for text."""
+    ctype = content_type(msg)
+    if ctype in (None, "text"):
+        return None
+    obj = getattr(msg, ctype)
+    return (obj[-1] if ctype == "photo" else obj).file_id
+
+
 async def add_msg(ctx: AppContext, tid: int, sender: str, chat_id: int, message_id: int, preview: str,
-                  admin_id: int | None = None, body: str = "") -> None:
+                  admin_id: int | None = None, body: str = "", msg: Message | None = None) -> None:
+    """Store a conversation message. With `msg` its type, file and formatted text are kept as well, so the whole
+    conversation can be shown again (files included) even after the chat copies are gone."""
     now = int(time.time())
     status = "open" if sender == "user" else "answered"
+    ctype = content_type(msg) if msg else None
+    html = (msg.html_text if msg and (msg.text or msg.caption) else "")[:3000]
     await ctx.db.batch([
-        ("INSERT INTO ticket_msgs(ticket_id, sender, admin_id, chat_id, message_id, preview, body, created_at) "
-         "VALUES(?,?,?,?,?,?,?,?)", (tid, sender, admin_id, chat_id, message_id, preview, body, now)),
+        ("INSERT INTO ticket_msgs(ticket_id, sender, admin_id, chat_id, message_id, preview, body, created_at, "
+         "ctype, file_id, html) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+         (tid, sender, admin_id, chat_id, message_id, preview, body, now, ctype, file_of(msg) if msg else None, html)),
         ("UPDATE tickets SET status=?, updated_at=? WHERE id=? AND status<>'closed'", (status, now, tid)),
     ])
 
@@ -285,7 +299,7 @@ async def deliver_to_admins(bot: Bot, ctx: AppContext, tid: int, msg: Message) -
 
 async def user_message(bot: Bot, ctx: AppContext, tid: int, msg: Message) -> int:
     """Store a user's message in a ticket and bring it to the admins. Returns how many admins got it."""
-    await add_msg(ctx, tid, "user", msg.chat.id, msg.message_id, preview_of(msg), body=body_of(msg))
+    await add_msg(ctx, tid, "user", msg.chat.id, msg.message_id, preview_of(msg), body=body_of(msg), msg=msg)
     await ctx.cleaner.keep(msg.chat.id, msg.message_id, tid)          # the user's own copy stays in their chat
     n = await deliver_to_admins(bot, ctx, tid, msg)
     if not n:
@@ -308,7 +322,7 @@ async def admin_reply(bot: Bot, ctx: AppContext, tid: int, msg: Message, header:
         await ctx.cleaner.keep(row["user_id"], mid, tid)
     # the record of the answer is the copy the user got (the admin's typed message is tidied away)
     await add_msg(ctx, tid, "admin", row["user_id"], ids[0], preview_of(msg), admin_id=msg.from_user.id,
-                  body=body_of(msg))
+                  body=body_of(msg), msg=msg)
     await retire_cards(bot, ctx, tid)                                 # answered: the cards leave the admins' chats
     await ctx.audit(msg.from_user.id, "ticket_reply", f"#{tid}")
     return True
@@ -360,3 +374,84 @@ async def history(ctx: AppContext, tid: int, limit: int = 10) -> list[str]:
         icon = "👤" if r["sender"] == "user" else "🛡"
         out.append(f"{icon} <i>{jdate.fmt(r['created_at'], ctx.tz)}</i> — {esc(r['preview'])}")
     return out
+
+
+# ---- the conversation viewer: a readable transcript + the files ---------------------------------------------------
+PAGE_CHARS = 3300
+MEDIA_LIMIT = 10
+
+
+async def _names(ctx: AppContext, rows) -> dict[int, str]:
+    out: dict[int, str] = {}
+    for aid in {r["admin_id"] for r in rows if r["admin_id"]}:
+        u = await ctx.db.fetchone("SELECT first_name FROM users WHERE id=?", (aid,))
+        out[aid] = esc(u["first_name"]) if u and u["first_name"] else "مدیریت"
+    return out
+
+
+def _block(ctx: AppContext, r, who: str) -> str:
+    """One message of the transcript: who and when, what kind of file, then the text in a quote."""
+    head = f"{'👤' if r['sender'] == 'user' else '🛡'} <b>{who}</b> · <i>{jdate.fmt(r['created_at'], ctx.tz)}</i>"
+    parts = [head]
+    if r["ctype"] in LABELS:
+        parts.append(f"{LABELS[r['ctype']]}" + ("" if r["file_id"] else " <i>(فایل در دسترس نیست)</i>"))
+    text = r["html"] or ("" if r["ctype"] else esc(r["preview"]))
+    if text and len(text) > 1500:
+        text = esc(plain(text)[:1500]) + "…"
+    if text:
+        parts.append(f"<blockquote>{text}</blockquote>")
+    return "\n".join(parts)
+
+
+async def transcript(ctx: AppContext, tid: int, *, admin_view: bool) -> list[str]:
+    """The whole conversation as pages of text (oldest first)."""
+    rows = await ctx.db.fetchall("SELECT * FROM ticket_msgs WHERE ticket_id=? ORDER BY id", (tid,))
+    names = await _names(ctx, rows)
+    blocks = []
+    for r in rows:
+        if r["sender"] == "user":
+            who = "کاربر" if admin_view else "شما"
+        else:
+            who = names.get(r["admin_id"], "مدیریت") if admin_view else "پشتیبانی"
+        blocks.append(_block(ctx, r, who))
+    pages, cur = [], ""
+    for b in blocks:
+        if cur and len(cur) + len(b) + 2 > PAGE_CHARS:
+            pages.append(cur)
+            cur = ""
+        cur += ("\n\n" if cur else "") + b
+    if cur:
+        pages.append(cur)
+    return pages
+
+
+async def media_rows(ctx: AppContext, tid: int):
+    return await ctx.db.fetchall(
+        "SELECT * FROM (SELECT * FROM ticket_msgs WHERE ticket_id=? AND ctype IS NOT NULL AND ctype<>'text' "
+        "ORDER BY id DESC LIMIT ?) ORDER BY id", (tid, MEDIA_LIMIT))
+
+
+async def send_files(bot: Bot, ctx: AppContext, tid: int, chat_id: int) -> int:
+    """Send the conversation's files (newest ones, in order) to `chat_id`, each captioned with who sent it and when.
+    Sent from the stored file id, so it works even after the original chat messages were removed."""
+    rows = await media_rows(ctx, tid)
+    names = await _names(ctx, rows)
+    sender_of = {"photo": bot.send_photo, "video": bot.send_video, "document": bot.send_document,
+                 "animation": bot.send_animation, "audio": bot.send_audio, "voice": bot.send_voice,
+                 "sticker": bot.send_sticker, "video_note": bot.send_video_note}
+    sent = 0
+    for r in rows:
+        who = "👤 کاربر" if r["sender"] == "user" else f"🛡 {names.get(r['admin_id'], 'مدیریت')}"
+        caption = f"{who} · {jdate.fmt(r['created_at'], ctx.tz)}" + (f"\n{r['html']}" if r["html"] else "")
+        try:
+            if r["file_id"]:
+                kw = {} if r["ctype"] in ("sticker", "video_note") else {"caption": caption[:1000]}
+                m = await sender_of[r["ctype"]](chat_id, r["file_id"], **kw)
+            else:                                                    # a conversation from before files were stored
+                m = await bot.copy_message(chat_id, r["chat_id"], r["message_id"])
+        except TelegramAPIError as e:
+            log.info("ticket #%s: cannot show a file to %s: %s", tid, chat_id, e)
+            continue
+        await ctx.cleaner.track(chat_id, m.message_id, "notice", 3600)
+        sent += 1
+    return sent
