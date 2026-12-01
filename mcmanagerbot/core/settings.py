@@ -22,6 +22,7 @@ DEFAULTS: dict[str, Any] = {
     "manual_wallet_admins": False,  # may admins type a wallet address by hand in a payment request?
     "ticket_max_pending": 5,     # user messages allowed in a conversation before an admin answers
     "ticket_max_open": 3,        # open feature requests / bug reports per user (each)
+    "ticket_autoclose_days": 3,  # a conversation waiting for the user this long gets a reminder, a day later it closes (0 = off)
     # forced channel membership: users must join every enabled channel before using the bot
     "force_join_enabled": True,
     "force_join_channels": [{"chat": "@MrClockHub", "url": "https://t.me/MrClockHub", "title": "MrClock Hub",

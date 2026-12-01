@@ -210,4 +210,52 @@ MIGRATIONS: list[str] = [
     ALTER TABLE ticket_msgs ADD COLUMN file_id TEXT;
     ALTER TABLE ticket_msgs ADD COLUMN html TEXT NOT NULL DEFAULT '';
     """,
+    # ---- 5: internal notes in a conversation ('note'), and the ids of every copy of an answer in the user's chat --------
+    """
+    CREATE TABLE ticket_msgs_new (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        ticket_id   INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        sender      TEXT NOT NULL CHECK (sender IN ('user','admin','note')),
+        admin_id    INTEGER,
+        chat_id     INTEGER NOT NULL,
+        message_id  INTEGER NOT NULL,
+        preview     TEXT NOT NULL DEFAULT '',
+        created_at  INTEGER NOT NULL,
+        body        TEXT NOT NULL DEFAULT '',
+        ctype       TEXT,
+        file_id     TEXT,
+        html        TEXT NOT NULL DEFAULT '',
+        copies      TEXT NOT NULL DEFAULT ''
+    );
+    INSERT INTO ticket_msgs_new(id, ticket_id, sender, admin_id, chat_id, message_id, preview, created_at, body, ctype,
+        file_id, html) SELECT id, ticket_id, sender, admin_id, chat_id, message_id, preview, created_at, body, ctype,
+        file_id, html FROM ticket_msgs;
+    DROP TABLE ticket_msgs;
+    ALTER TABLE ticket_msgs_new RENAME TO ticket_msgs;
+    CREATE INDEX idx_tmsg_ticket ON ticket_msgs(ticket_id, id);
+    """,
+    # ---- 6: ready answers (⚡️) an admin sends to a conversation with one tap -------------------------------------------
+    """
+    CREATE TABLE canned (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        title   TEXT NOT NULL,
+        body    TEXT NOT NULL,
+        sort    INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO canned(title, body, sort) VALUES
+        ('🙏 دریافت شد', 'سلام {name} عزیز، پیامتان رسید. بررسی می‌کنیم و نتیجه را همین‌جا خبر می‌دهیم.', 10),
+        ('🔍 جزئیات بیشتر', 'برای بررسی دقیق‌تر لطفاً این‌ها را بفرستید:
+• نسخه‌ای که استفاده می‌کنید
+• مراحلی که به خطا رسید
+• اسکرین‌شات یا متن خطا', 20),
+        ('✅ رفع شد', 'مشکل رفع شد ✅ لطفاً دوباره امتحان کنید و نتیجه را خبر دهید.', 30),
+        ('💡 ثبت شد', 'ممنون از پیشنهادتان {name} عزیز! در فهرست کارها ثبت شد.', 40);
+    """,
+    # ---- 7: bug stages, the conversation a duplicate belongs to, the reminder before an automatic close ---------------
+    """
+    ALTER TABLE tickets ADD COLUMN stage TEXT;
+    ALTER TABLE tickets ADD COLUMN dup_of INTEGER;
+    ALTER TABLE tickets ADD COLUMN reminded_at INTEGER;
+    CREATE INDEX idx_tickets_dup ON tickets(dup_of);
+    """,
 ]

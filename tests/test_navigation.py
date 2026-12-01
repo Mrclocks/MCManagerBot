@@ -104,9 +104,10 @@ async def test_back_returns_to_the_screen_it_came_from(h):
                 if child and child not in seen and child not in parents:
                     parents[child] = cb
                     queue.append(child)
-        # pagination / tabs, editor actions that redraw a related screen and toasts (tka:m) are not "children"; a donation amount
+        # pagination / tabs, editor actions that redraw a related screen, toasts (tka:m) and sending a ready answer (it
+        # returns to the conversation), and setting a bug stage are not "children"; a donation amount
         # creates a new invoice on every press (its own back chain is checked in test_donate)
-        wrong = [w for w in wrong if not w[0].startswith("pay:amt:") and not re.match(r"^(tka:l:|tka:m:|prq:l:|adm:mi:\d+:(up|down|join|style|noemoji)"
+        wrong = [w for w in wrong if not w[0].startswith("pay:amt:") and not re.match(r"^(tka:l:|tka:m:|tka:qs:|tka:ss:|adm:cn:\d+:up|prq:l:|adm:mi:\d+:(up|down|join|style|noemoji)"
                                                   r"|adm:wl:\d+:(up|down)|adm:ub:\w+:(style|noemoji|reset)"
                                                   r"|adm:tx:\w+:reset$)", w[1])]
         assert not wrong, wrong[:10]
@@ -123,12 +124,14 @@ async def test_sub_menu_back_goes_to_its_parent_menu_not_home(h):
 
 async def test_input_prompts_cancel_back_to_where_they_were_opened(h):
     await build_world(h)
-    await h.press("tka:v:1:Lfboh0", uid=OWNER)
-    await h.press("tka:r:1:Lfboh0", uid=OWNER)
+    await h.press("tka:v:1:iof0", uid=OWNER)
+    await h.press("tka:x:1:iof0", uid=OWNER)
     cancel = flat(h.screen()[1])[0]
-    assert cancel[0].startswith("✖️") and cancel[1] == "tka:v:1:Lfboh0" and cancel[2] == "danger"
+    assert cancel[0].startswith("✖️") and cancel[1] == "tka:v:1:iof0" and cancel[2] == "danger"
     await h.press(cancel[1], uid=OWNER)
-    assert [b[1] for b in flat(h.screen()[1]) if b[0].startswith("🔙")] == ["tka:l:feature:bot:o:0:h"]
+    assert [b[1] for b in flat(h.screen()[1]) if b[0].startswith("🔙")] == ["adm:in:of0"]
+    await h.press("tka:v:1:Lfboh0", uid=OWNER)                    # a screen opened from an older version's list
+    assert [b[1] for b in flat(h.screen()[1]) if b[0].startswith("🔙")] == ["adm:in:of0"]
 
 
 async def test_a_profile_opened_from_a_conversation_returns_to_it(h):

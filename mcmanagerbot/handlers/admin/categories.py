@@ -17,6 +17,7 @@ router = guard(Router(name="admin-categories"))
 SETTINGS: dict[str, tuple] = {
     "ticket_max_open": ("sys", "num", "📦 حداکثر درخواست فیچر / گزارش باگ باز هر کاربر", (1, 50)),
     "ticket_max_pending": ("sys", "num", "✉️ حداکثر پیام کاربر قبل از پاسخ مدیریت", (1, 50)),
+    "ticket_autoclose_days": ("sys", "num", "⏳ بستن خودکار گفتگوهای منتظر کاربر (روز؛ ۰ = خاموش)", (0, 60)),
     "pay_min_amount": ("pay", "num", "💲 حداقل مبلغ دونیت (دلار)", (1, 1000)),
     "pay_ttl_hours": ("pay", "num", "⏳ مهلت پرداخت دونیت / درخواست پرداخت (ساعت)", (1, 720)),
     "manual_wallet_admins": ("pay", "toggle", "✍️ اجازه‌ی وارد کردن آدرس ولت دستی به ادمین‌ها (درخواست پرداخت)", None),
@@ -33,6 +34,8 @@ SETTINGS: dict[str, tuple] = {
 SETTING_META: dict[str, tuple[str, str, str]] = {
     "ticket_max_open": ("limits", "📦 باز همزمان", "هر کاربر هم‌زمان حداکثر این تعداد درخواست فیچر و این تعداد گزارش باگ باز دارد."),
     "ticket_max_pending": ("limits", "✉️ پیام بی‌پاسخ", "کاربر تا قبل از پاسخ مدیریت حداکثر این تعداد پیام در یک گفتگو می‌فرستد."),
+    "ticket_autoclose_days": ("limits", "⏳ بستن خودکار", "گفتگویی که این تعداد روز منتظر جواب کاربر بماند یادآوری می‌گیرد و "
+                              "یک روز بعد خودکار بسته می‌شود؛ باگِ «تایید شد» یا «در حال رفع» بسته نمی‌شود. ۰ = خاموش."),
     "pay_min_amount": ("amount", "💲 حداقل مبلغ", "کمترین مبلغ مجاز دونیت به دلار."),
     "pay_ttl_hours": ("amount", "⏳ مهلت پرداخت", "دونیت یا درخواست پرداختِ بی‌پرداخت بعد از این مدت (ساعت) لغو می‌شود."),
     "manual_wallet_admins": ("wallet", "✍️ ولت دستی", "اجازه به ادمین‌ها برای تایپ آدرس ولت هنگام ساخت درخواست پرداخت (مالک همیشه مجاز است)."),
@@ -115,7 +118,7 @@ async def cat_screen(event, ctx: AppContext, role: str | None, cat: str) -> None
     rows = [[ab(label, cb)] for perm, label, cb in links if can(role, perm)]
     if can(role, "settings") and has_settings(cat):
         rows.append([ab("⚙️ تنظیمات", f"adm:ss:{cat}")])
-    rows.append([ab("🔙 بازگشت", "adm:home")])
+    rows.append([ab("🔙 بازگشت", "adm:set")])
     lines = [f"<b>{title}</b>", desc, "", *await summary(ctx, cat)]
     await show(event, "\n".join(lines).strip(), kb(*rows))
 

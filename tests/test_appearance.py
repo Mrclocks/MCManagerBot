@@ -3,7 +3,9 @@ grouped settings, custom donation amount and the thank-you / report flow."""
 import re
 
 from conftest import OWNER, USER
-from helpers import buttons, callbacks, crawl, deleted, prompt_text, sent_to
+from helpers import button, buttons, calls, callbacks, crawl, deleted, prompt_text, sent_to
+
+deleted_ids = deleted
 from mcmanagerbot.handlers.admin.stats_ui import stats_text
 
 EMOJI = [{"type": "custom_emoji", "offset": 0, "length": 2, "custom_emoji_id": "5368324170671202286"}]
@@ -153,18 +155,20 @@ async def test_several_messages_of_one_conversation_share_one_admin_card(h):
     assert [n for n, _ in cards] == ["SendMessage", "EditMessageText", "EditMessageText"]       # one card, edited twice
     last = cards[-1][1]["text"]
     assert "اولی" in last and "دومی" in last and "سومی" in last and "پیام 3 کاربر" in last
-    assert cards[-1][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "tka:r:1"
+    assert cards[-1][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "tka:v:1:c"
+    assert "ریپلای" in last                                     # answering by replying to the card is explained
 
 
 async def test_answering_removes_the_card_and_the_next_message_starts_a_fresh_one(h):
     await h.press("tk:new:feature")
     await h.press("tk:cat:feature:bot")
     await h.say("پیام قبلی")
-    await h.press("tka:r:1", uid=OWNER)
-    await h.say("پاسخ", uid=OWNER)
+    await h.press("tka:v:1:c", uid=OWNER)                          # opening it takes the card away
     deleted = [d for n, d in h.session.calls if n == "DeleteMessages" and d.get("chat_id") == OWNER]
     assert deleted                                                                 # the card left the admin's chat
+    await h.say("پاسخ", uid=OWNER)
     assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM ticket_notifs", default=0)
+    await h.press("adm:home", uid=OWNER)                           # the admin left the conversation
     await h.say("پیام جدید")
     n, d = (await _cards(h))[-1]
     assert n == "SendMessage" and "پیام جدید" in d["text"] and "پیام قبلی" not in d["text"]
@@ -251,7 +255,7 @@ async def test_premium_icon_is_cut_at_its_own_position(h):
     assert h.screen()[0] == '<tg-emoji emoji-id="777">⭐️</tg-emoji> ⭐ خانه'
 
 
-async def test_conversation_viewer_shows_everything_including_files_after_the_chat_was_wiped(h):
+async def test_conversation_screen_shows_everything_including_files_after_the_chat_was_wiped(h):
     from datetime import datetime
     from aiogram.types import Chat, Message, PhotoSize, Update
     await h.press("tk:new:bug")
@@ -259,29 +263,40 @@ async def test_conversation_viewer_shows_everything_including_files_after_the_ch
     msg = Message(message_id=70, date=datetime.now(), chat=Chat(id=USER, type="private"), from_user=h.user(),
                   photo=[PhotoSize(file_id="PHOTO1", file_unique_id="u1", width=1, height=1)], caption="تاریخ‌ها شمسی باشه")
     await h.dp.feed_update(h.bot, Update(update_id=950, message=msg))
-    await h.press("tka:r:1", uid=OWNER)
+    await h.press("tka:v:1:c", uid=OWNER)
     await h.say("موافقم", uid=OWNER)
     await h.press("menu:home")                                  # the user's chat is wiped: no copies left anywhere
-    n_before = len([1 for n, _ in h.session.calls if n == "SendPhoto"])
-    await h.press("tka:m:1:c", uid=OWNER)
-    shown = [d for n, d in h.session.calls if n in ("SendMessage", "EditMessageText") and d.get("chat_id") == OWNER
-             and "نمایش" not in d.get("text", "") and "━━━" in d.get("text", "")][-1]["text"]
-    assert "کاربر" in shown and "🖼 عکس" in shown and "<blockquote>تاریخ‌ها شمسی باشه</blockquote>" in shown
-    assert "موافقم" in shown and "🛡" in shown
-    photos = [d for n, d in h.session.calls if n == "SendPhoto"][n_before:]
-    assert photos and photos[-1]["photo"] == "PHOTO1" and photos[-1]["chat_id"] == OWNER   # the picture is really sent
-    assert "tka:v:1:c" in callbacks(h) and "tka:mf:1:c" in callbacks(h)
     await h.press("tka:v:1:c", uid=OWNER)
-    assert "tka:m:1:c" in callbacks(h)
+    shown = h.screen()[0]
+    assert "🖼 عکس ①" in shown and "<blockquote>تاریخ‌ها شمسی باشه</blockquote>" in shown
+    assert "موافقم" in shown and "🛡" in shown and "👤" in shown
+    file_cb = [c for c in callbacks(h) if c.startswith("tka:f:")]
+    assert len(file_cb) == 1 and button(h, file_cb[0])[0] == "🖼 ①"
+    n_before = len(calls(h, "SendPhoto"))
+    await h.press(file_cb[0], uid=OWNER)                        # the picture opens under the screen ...
+    photos = calls(h, "SendPhoto")[n_before:]
+    assert photos and photos[-1]["photo"] == "PHOTO1" and photos[-1]["chat_id"] == OWNER
+    assert photos[-1]["reply_parameters"]["message_id"] == 7
+    peek = await h.ctx.db.scalar("SELECT message_id FROM tracked WHERE kind='peek' AND chat_id=?", (OWNER,))
+    assert peek
+    await h.press(file_cb[0], uid=OWNER)                        # ... one at a time
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM tracked WHERE kind='peek' AND chat_id=?", (OWNER,)) == 1
+    assert peek in deleted_ids(h)
+    await h.press("adm:in", uid=OWNER)                          # leaving the conversation takes the file away
+    assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM tracked WHERE kind='peek' AND chat_id=?", (OWNER,), 0)
 
 
 async def test_user_sees_the_same_transcript_with_paging(h):
+    await h.ctx.settings.set("ticket_max_pending", 20)
     await h.press("tk:new:pm")
     await h.press("tk:cat:pm:bot")
     for i in range(14):
         await h.say(f"پیام شماره {i} " + "الف" * 400)
     await h.press("tk:v:1")
     text = h.screen()[0]
-    assert "صفحه‌ی" in text and "شما" in text and "tk:vp:1:1" in callbacks(h)
-    await h.press("tk:vp:1:0")
-    assert "پیام شماره 0 " in h.screen()[0] and "tk:vp:1:1" in callbacks(h) and "tk:vp:1:0" not in callbacks(h)
+    assert "صفحه‌ی" in text and "شما" in text and "tk:vp:1:1" in callbacks(h)   # the newest page, ⬆️ for older ones
+    assert "پیام شماره 13 " in text and "پیام شماره 0 " not in text
+    pages = int(text.rsplit("از ", 1)[1])
+    await h.press(f"tk:vp:1:{pages - 1}")
+    assert "پیام شماره 0 " in h.screen()[0] and f"tk:vp:1:{pages - 2}" in callbacks(h)
+    assert f"tk:vp:1:{pages}" not in callbacks(h)

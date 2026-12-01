@@ -1,4 +1,5 @@
-"""Background loop: expiry of unpaid payments, chat clean-up and the daily backup.
+"""Background loop: expiry of unpaid payments, chat clean-up, re-sending waiting conversation cards before they
+become too old to delete, reminding / closing conversations the user left, and the daily backup.
 
 Every step runs on its own: a failure in one (network, a user who deleted their account...) is logged and the
 other steps still run."""
@@ -14,7 +15,7 @@ from aiogram.types import BufferedInputFile
 
 from ..context import AppContext
 from ..ui import kb, send
-from . import payreq
+from . import payreq, tickets
 from .backup import make_backup_bytes
 
 log = logging.getLogger("mcmanagerbot.scheduler")
@@ -37,6 +38,14 @@ async def cleanup(bot: Bot, ctx: AppContext, now: int) -> None:
     await ctx.cleaner.sweep(bot, now)
 
 
+async def refresh_cards(bot: Bot, ctx: AppContext, now: int) -> None:
+    await tickets.refresh_cards(bot, ctx, now)
+
+
+async def autoclose(bot: Bot, ctx: AppContext, now: int) -> None:
+    await tickets.autoclose(bot, ctx, now)
+
+
 async def daily_backup(bot: Bot, ctx: AppContext, now: int) -> None:
     if not ctx.settings.get("backup_daily") or now - ctx.settings.get("last_backup_ts", 0) < 86400:
         return
@@ -52,6 +61,8 @@ async def daily_backup(bot: Bot, ctx: AppContext, now: int) -> None:
 STEPS = (
     ("expire_payreqs", expire_payreqs),
     ("cleanup", cleanup),
+    ("refresh_cards", refresh_cards),
+    ("autoclose", autoclose),
     ("backup", daily_backup),
 )
 

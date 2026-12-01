@@ -10,6 +10,8 @@ Every message the bot tracks has a kind:
   * keep    - important records that are NEVER removed or overwritten: replies, receipts, the user's own
               messages in a conversation, error reports, broadcast reports...
   * hold    - a user/admin message that must survive input clean-up for a while (e.g. a broadcast draft).
+  * peek    - a file of a conversation opened under the conversation's screen. Only one at a time; it goes as soon
+              as the chat shows a screen of something else (another conversation, a list, the menu...).
 Messages the user types are removed once handled unless they are protected (hold / keep).
 
 Telegram lets a bot delete messages in a private chat only during the first 48 hours. Older messages
@@ -30,13 +32,15 @@ log = logging.getLogger("mcmanagerbot.cleaner")
 
 MAX_ATTEMPTS = 5
 DELETE_WINDOW = 47 * 3600          # a little under Telegram's 48h limit for private chats
-KINDS = ("screen", "notice", "action", "card", "keep", "hold")
+KINDS = ("screen", "notice", "action", "card", "keep", "hold", "peek")
 
 
 class Cleaner:
     def __init__(self, db: Database, settings):
         self.db = db
         self.settings = settings
+        self.showing: dict[int, int | None] = {}     # chat -> conversation its current screen belongs to (None: other)
+        self.watch: dict[int, tuple] = {}            # admin -> the conversation screen open in their chat (tickets_ui)
 
     @property
     def enabled(self) -> bool:
@@ -77,11 +81,14 @@ class Cleaner:
             return True
         return not (row["kind"] == "keep" or (row["kind"] == "card" and row["ticket_id"]))
 
-    async def screen(self, bot: Bot, chat_id: int, message_id: int) -> None:
+    async def screen(self, bot: Bot, chat_id: int, message_id: int, ticket: int | None = None) -> None:
         """`message_id` is now the chat's active screen: remove every OLDER screen.
 
         Ordering is by row id (re-inserted each time), so two screens created at the same moment
-        can never delete each other - the newest one always survives."""
+        can never delete each other - the newest one always survives.
+        `ticket`: the conversation this screen shows; files opened under another conversation's screen go."""
+        self.showing[chat_id] = ticket
+        await self.drop_peeks(bot, chat_id, keep_ticket=ticket)
         now = int(time.time())
         old = await self.db.fetchone("SELECT created_at FROM tracked WHERE chat_id=? AND message_id=?",
                                      (chat_id, message_id))
@@ -112,13 +119,20 @@ class Cleaner:
         now = int(time.time())
         rows = await self.db.fetchall(
             "SELECT message_id, created_at FROM tracked WHERE chat_id=? AND message_id<>? AND kind IN "
-            "('screen','notice','card','keep')", (chat_id, current_id))
+            "('screen','notice','card','keep','peek')", (chat_id, current_id))
         fresh = [r["message_id"] for r in rows if not self._too_old(chat_id, r["created_at"], now)]
         stale = [r["message_id"] for r in rows if self._too_old(chat_id, r["created_at"], now)]
         if fresh:
             await self._delete(bot, chat_id, fresh)
         if stale:
             await self._strip(bot, chat_id, stale)
+
+    async def drop_peeks(self, bot: Bot, chat_id: int, keep_ticket: int | None = None) -> None:
+        """Remove the opened conversation files of a chat (except those of `keep_ticket`)."""
+        rows = await self.db.fetchall("SELECT message_id, ticket_id FROM tracked WHERE chat_id=? AND kind='peek'", (chat_id,))
+        ids = [r["message_id"] for r in rows if keep_ticket is None or r["ticket_id"] != keep_ticket]
+        if ids:
+            await self._delete(bot, chat_id, ids)
 
     async def hold(self, chat_id: int, message_id: int, ttl: int = 6 * 3600) -> None:
         """Protect a user/admin message from input clean-up; it is deleted after `ttl` seconds."""

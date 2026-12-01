@@ -85,7 +85,7 @@ async def look_screen(event, ctx: AppContext) -> None:
     secs = [ab(spec[0], f"adm:lk:{s}") for s, spec in SECTIONS.items()]
     rows = [[ab("🧩 منوی اصلی و زیرمنوها", "adm:menu:0")]]
     rows += [secs[i:i + 2] for i in range(0, len(secs), 2)]
-    rows += [[ab("🤖 پروفایل ربات", "adm:bp")], [ab("🔙 بازگشت", "adm:home")]]
+    rows += [[ab("🤖 پروفایل ربات", "adm:bp")], [ab("🔙 بازگشت", "adm:set")]]
     await show(event, "🎨 <b>ظاهر ربات</b>\n"
                       "هر بخش، دکمه‌ی منو، متن‌ها و دکمه‌های همان بخش را یک‌جا دارد.\n"
                       "ایموجی پریمیوم در همه‌ی متن‌ها و دکمه‌ها پشتیبانی می‌شود.\n\n"

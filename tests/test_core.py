@@ -1,6 +1,6 @@
 """Main menu, admin panel, roles, editors (menu, texts, buttons) and premium-emoji / colour fallbacks."""
 from conftest import OWNER, USER
-from helpers import buttons, callbacks, flat
+from helpers import back_of, buttons, callbacks, flat
 
 
 async def test_start_shows_exactly_the_four_main_sections(h):
@@ -22,9 +22,12 @@ async def test_admin_sees_panel_button_and_panel(h):
     text, rows = h.screen()
     assert "پنل مدیریت" in text
     cbs = set(callbacks(h))
-    assert {"adm:in", "tka:k:feature", "tka:k:bug", "tka:k:pm", "adm:pq:h", "adm:stats", "adm:c:pay",
-            "adm:c:look", "adm:c:people", "adm:c:sys"} <= cbs
-    assert not {"adm:c:tickets", "adm:c:join"} & cbs              # merged: queues are on the panel, forced join in sys
+    assert [[b[1] for b in r] for r in rows] == [["adm:in"], ["adm:sr", "adm:pq:h"], ["adm:set", "adm:stats"],
+                                                 ["menu:home"]]                  # four doors
+    await h.press("adm:set", uid=OWNER)                          # everything set up once lives under ⚙️
+    assert {"adm:c:pay", "adm:c:look", "adm:c:people", "adm:c:sys", "adm:cn"} <= set(callbacks(h))
+    await h.press("adm:c:sys", uid=OWNER)
+    assert back_of(h) == "adm:set"
 
 
 async def test_normal_user_cannot_open_admin(h):
