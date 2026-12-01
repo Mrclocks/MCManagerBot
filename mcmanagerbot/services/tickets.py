@@ -298,9 +298,17 @@ async def unread_total(ctx: AppContext, user_id: int) -> int:
                                "WHERE m.ticket_id=t.id AND m.sender='admin' AND m.id>t.user_seen)", (user_id,), 0)
 
 
+async def _still_notif(ctx: AppContext, chat_id: int, message_id: int | None) -> bool:
+    """Is this message still a notification? (A button pressed on it may have turned it into another screen.)"""
+    if not message_id:
+        return False
+    r = await ctx.cleaner.kind_of(chat_id, message_id)
+    return r is not None and r["kind"] == "notif"
+
+
 async def drop_user_notif(bot: Bot, ctx: AppContext, row, keep: int | None = None) -> None:
     """Take a conversation's notification out of the user's chat (`keep`: it is being turned into the screen)."""
-    if row["user_notif"] and row["user_notif"] != keep:
+    if row["user_notif"] and row["user_notif"] != keep and await _still_notif(ctx, row["user_id"], row["user_notif"]):
         await ctx.cleaner.remove(bot, row["user_id"], [row["user_notif"]])
     if row["user_notif"]:
         await ctx.db.execute("UPDATE tickets SET user_notif=NULL WHERE id=?", (row["id"],))
@@ -314,7 +322,7 @@ async def _user_notice(bot: Bot, ctx: AppContext, row, text: str, markup: Inline
                       **({"disable_notification": True} if silent else {}))
     if sent is None:
         return False
-    if row["user_notif"]:
+    if await _still_notif(ctx, row["user_id"], row["user_notif"]):
         await ctx.cleaner.remove(bot, row["user_id"], [row["user_notif"]])
     await ctx.db.execute("UPDATE tickets SET user_notif=? WHERE id=?", (sent.message_id, row["id"]))
     return True

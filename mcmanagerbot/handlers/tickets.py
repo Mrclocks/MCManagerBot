@@ -168,6 +168,12 @@ async def got_message(msg: Message, ctx: AppContext, state: FSMContext, role: st
     if not await menu.is_enabled(ctx, kind):
         await state.clear()
         return await show(msg, t(ctx, kind, "off"), kb([home_btn(ctx)]))
+    if d.get("tid"):                             # the conversation on the screen was closed meanwhile: don't start
+        old = await tickets.get(ctx, d["tid"])   # a new one silently - say so (and keep what was typed for a while)
+        if old and old["user_id"] == msg.from_user.id and old["status"] == "closed":
+            await state.clear()
+            await ctx.cleaner.hold(msg.chat.id, msg.message_id, 600)
+            return await show(msg, ctx.texts.get("ticket_gone"), tickets.after_close_markup(ctx, kind, old["id"]))
     tid, problem = await target_ticket(msg, ctx, d)
     if problem == "ticket_wait":
         await ctx.cleaner.hold(msg.chat.id, msg.message_id, 600)         # not sent: keep what was typed for a while

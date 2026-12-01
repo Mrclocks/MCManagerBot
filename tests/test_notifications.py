@@ -130,3 +130,28 @@ async def test_a_waiting_notification_is_renewed_silently(h):
     assert new and new[0] != old and old in deleted(h)
     last = [d for n, d in h.session.calls if n == "SendMessage" and d.get("chat_id") == USER][-1]
     assert last["disable_notification"] is True and "پاسخ" in last["text"]
+
+
+async def test_a_notification_turned_into_another_screen_is_never_deleted_later(h):
+    await h.press("tk:new:pm")
+    await h.say("سلام")
+    await h.press("menu:home")
+    await h.press("tka:cl:1:c", uid=OWNER)
+    await h.press("tka:c:1:c", uid=OWNER)                          # closed: the notification says so
+    nid = await h.ctx.db.scalar("SELECT user_notif FROM tickets WHERE id=1")
+    await press_on(h, "tk:new:pm", nid)                           # its "new message" button: it becomes that screen
+    await h.press("tka:o:1:c", uid=OWNER)                          # reopened and answered: a new notification ...
+    await h.press("tka:v:1:c", uid=OWNER)
+    await h.say("باز شد", uid=OWNER)
+    assert nid not in deleted(h)                                   # ... and the user's current screen stays
+
+
+async def test_typing_on_a_conversation_closed_meanwhile_does_not_start_a_new_one(h):
+    await h.press("tk:new:bug")
+    await h.press("tk:cat:bug:bot")
+    await h.say("اول")                                             # the user stays on the screen
+    await h.press("tka:cl:1:c", uid=OWNER)
+    await h.press("tka:c:1:c", uid=OWNER)
+    await h.say("بعدی")
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM tickets") == 1
+    assert h.ctx.texts.get("ticket_gone") in h.screen()[0] and "tk:new:bug" in callbacks(h)
