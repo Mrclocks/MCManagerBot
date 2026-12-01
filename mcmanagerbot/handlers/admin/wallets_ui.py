@@ -6,7 +6,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
-from ...core.htmlutil import esc
+from ...core.htmlutil import admin_html, as_html, esc, plain
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
@@ -33,7 +33,7 @@ async def screen(event, ctx: AppContext) -> None:
              "روی هر مورد بزنید تا ویرایش کنید."]
     if not any(w["enabled"] for w in rows):
         lines.append("\n⚠️ <i>هیچ ولت فعالی نیست؛ تا ولت اضافه نکنید دونیت ممکن نیست.</i>")
-    buttons = [[ab(f"{'' if w['enabled'] else '🚫 '}{w['network']} — {short(w['address'])}", f"adm:wl:{w['id']}")]
+    buttons = [[ab(f"{'' if w['enabled'] else '🚫 '}{plain(as_html(w['network']))} — {short(w['address'])}", f"adm:wl:{w['id']}")]
                for w in rows]
     buttons += [[ab("➕ افزودن ولت", "adm:wlnew")], [ab("🔙 بازگشت", "adm:c:pay")]]
     await show(event, "\n".join(lines), kb(*buttons))
@@ -48,8 +48,8 @@ async def item_screen(event, ctx: AppContext, wid: int) -> None:
     w = await ctx.db.fetchone("SELECT * FROM wallets WHERE id=?", (wid,))
     if not w:
         return await screen(event, ctx)
-    text = (f"👛 <b>{esc(w['network'])}</b>\n\nآدرس:\n<code>{esc(w['address'])}</code>\n"
-            + (f"توضیح: {esc(w['label'])}\n" if w["label"] else "")
+    text = (f"👛 <b>{as_html(w['network'])}</b>\n\nآدرس:\n<code>{esc(w['address'])}</code>\n"
+            + (f"توضیح: {as_html(w['label'])}\n" if w["label"] else "")
             + f"\nوضعیت: {'✅ فعال' if w['enabled'] else '🚫 غیرفعال'}")
     await show(event, text, kb(
         [ab("✏️ شبکه", f"adm:wl:{wid}:net"), ab("✏️ آدرس", f"adm:wl:{wid}:addr")],
@@ -98,11 +98,13 @@ async def in_edit(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> 
     field = d["field"]
     if field == "label" and val == ".":
         val = ""
+    elif field in ("net", "label") and val:
+        val = admin_html(msg, 100)            # formatting and premium emoji are kept
     if (field == "addr" and not valid_address(val)) or (field == "net" and not val):
         await flash(msg, "⚠️ مقدار نامعتبر.")
     else:
         # the column comes from the fixed FIELDS table, never from the message
-        await ctx.db.execute(f"UPDATE wallets SET {FIELDS[field]}=? WHERE id=?", (val[:200], d["id"]))
+        await ctx.db.execute(f"UPDATE wallets SET {FIELDS[field]}=? WHERE id=?", (val[:1000], d["id"]))
         await ctx.audit(msg.from_user.id, "wallet_edit", f"{d['id']}.{FIELDS[field]}")
     await item_screen(msg, ctx, d["id"])
 
@@ -127,11 +129,11 @@ async def cb_kind(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
 
 @on_input("wl_new_net")
 async def in_new_net(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    net = (msg.text or "").strip()[:40]
-    if not net:
+    if not (msg.text or "").strip():
         await flash(msg, "⚠️ نام خالی است.")
         return await screen(msg, ctx)
-    await ask(msg, state, "wl_new_addr", f"👛 آدرس ولت <b>{esc(net)}</b> را بفرستید.", "adm:wlnew", network=net)
+    net = admin_html(msg, 40)
+    await ask(msg, state, "wl_new_addr", f"👛 آدرس ولت <b>{net}</b> را بفرستید.", "adm:wlnew", network=net)
 
 
 @on_input("wl_new_addr")

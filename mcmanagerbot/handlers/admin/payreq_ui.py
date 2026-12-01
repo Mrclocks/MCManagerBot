@@ -8,7 +8,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
-from ...core.htmlutil import esc
+from ...core.htmlutil import Html, admin_html, as_html, esc
 from ...core.perms import can
 from ...core.utils import fmt_usd, parse_number
 from ...services import payreq, tickets
@@ -168,15 +168,15 @@ async def cb_no(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
 @on_input("pq_reject")
 async def in_reject(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     rid, origin = d["rid"], d.get("origin", "c")
-    reason = (msg.text or "").strip()
-    reason = "پرداخت پیدا نشد یا رسید معتبر نیست." if reason in (".", "") else reason[:300]
+    typed = (msg.text or "").strip()
+    reason = "پرداخت پیدا نشد یا رسید معتبر نیست." if typed in (".", "") else admin_html(msg)
     if not await payreq.transition(ctx, rid, ("pending_review",), "rejected", reject_reason=reason,
                                    decided_by=msg.from_user.id, decided_at=int(time.time())):
         await flash(msg, "این پرداخت قبلاً بررسی شده است.")
         return await detail(msg, ctx, rid, origin)
     r = await payreq.get(ctx, rid)
     await ctx.audit(msg.from_user.id, "payreq_reject", f"#{rid}: {reason}")
-    text = payreq.t(ctx, r["kind"], "rejected", req_id=rid, reason=reason)
+    text = payreq.t(ctx, r["kind"], "rejected", req_id=rid, reason=Html(as_html(reason)))
     markup = kb([payreq.btn(ctx, r["kind"], "resend", f"pay:paid:{rid}")],
                 [payreq.btn(ctx, r["kind"], "cancel", f"pay:cancel:{rid}")])
     await send(msg.bot, r["user_id"], text, markup, kind="action")
@@ -296,8 +296,8 @@ async def in_man_addr(msg: Message, ctx: AppContext, d: dict, state: FSMContext)
 
 @on_input("pq_note")
 async def in_note(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    note = (msg.text or "").strip()
-    note = "" if note in (".", "") else note[:200]
+    typed = (msg.text or "").strip()
+    note = "" if typed in (".", "") else admin_html(msg, 200)
     tid = d["tid"]
     row = await tickets.get(ctx, tid)
     if not row or row["status"] == "closed":

@@ -13,10 +13,10 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from .. import menu
 from ..context import AppContext
 from ..core import jdate
-from ..core.htmlutil import join_fit, plain
+from ..core.htmlutil import join_fit
 from ..core.ticket_defaults import CATEGORIES, KINDS, PM_CATEGORY, has_categories
 from ..services import tickets
-from ..services.tickets import category_label, t
+from ..services.tickets import category_html, category_label, t
 from ..ui import flash, kb, show
 
 router = Router(name="tickets")
@@ -75,7 +75,7 @@ async def write_step(event, ctx: AppContext, state: FSMContext, kind: str, cat: 
         nav = [back, home_btn(ctx)]
     else:
         nav = [home_btn(ctx)]
-    label = category_label(ctx, cat)
+    label = category_html(ctx, cat)
     await state.set_state(Conversation.wait)
     if kind in CONTINUES:
         row = await tickets.open_ticket(ctx, event.from_user.id, kind, cat if has_categories(kind) else None)
@@ -169,7 +169,7 @@ async def got_message(msg: Message, ctx: AppContext, state: FSMContext, role: st
         return await show(msg, t(ctx, kind, "too_many", count=n), kb([mine_btn(ctx)], [home_btn(ctx)]))
     await tickets.user_message(msg.bot, ctx, tid, msg)
     await state.update_data(tid=tid)              # follow-up messages join the same conversation
-    await show(msg, t(ctx, kind, "sent", ticket_id=tid, category=category_label(ctx, d["cat"])),
+    await show(msg, t(ctx, kind, "sent", ticket_id=tid, category=category_html(ctx, d["cat"])),
                kb([close_btn(ctx, tid)], [mine_btn(ctx), home_btn(ctx)]))
 
 
@@ -178,7 +178,7 @@ PAGE = 8
 
 
 def ticket_line(ctx: AppContext, row) -> str:
-    cat = f"{category_label(ctx, row['category'])} • " if has_categories(row["kind"]) else ""
+    cat = f"{category_html(ctx, row['category'])} • " if has_categories(row["kind"]) else ""
     return (f"#{row['id']} • {tickets.KIND_ICON[row['kind']]} {tickets.KIND_NAME[row['kind']]} • "
             f"{cat}{tickets.USER_STATUS[row['status']]}")
 
@@ -226,6 +226,7 @@ async def cb_mine_kind(cb: CallbackQuery, ctx: AppContext, state: FSMContext) ->
         live = await ctx.db.scalar("SELECT COUNT(*) FROM tickets WHERE user_id=? AND kind=? AND category=? AND status<>'closed'",
                                    (uid, kind, cat), 0)
         rows.append(InlineKeyboardButton(text=f"{category_label(ctx, cat)}{f' ({n})' if n else ''}",
+                                         icon_custom_emoji_id=ctx.buttons.emoji(f"cat_{cat}"),
                                          callback_data=f"tk:ml:{kind}:{cat}:0", style="primary" if live else None))
     await show(cb, ctx.texts.get("mine_kind", kind=f"{tickets.KIND_ICON[kind]} {tickets.KIND_NAME[kind]}"),
                kb(rows, [ctx.buttons.make("back", "tk:mine"), home_btn(ctx)]))
@@ -267,7 +268,7 @@ async def mine_list(cb: CallbackQuery, ctx: AppContext, kind: str, cat: str, pag
         buttons.append(nav)
     buttons.append([ctx.buttons.make("back", mine_back(kind)), home_btn(ctx)])
     text = ctx.texts.get("mine_list", kind=f"{tickets.KIND_ICON[kind]} {tickets.KIND_NAME[kind]}",
-                         category="📋 همه" if cat == "all" else category_label(ctx, cat), count=total)
+                         category="📋 همه" if cat == "all" else category_html(ctx, cat), count=total)
     if not rows:
         text += "\n\n" + ctx.texts.get("mine_list_empty")
     await show(cb, text, kb(*buttons))
@@ -304,7 +305,7 @@ async def cb_file(cb: CallbackQuery, ctx: AppContext) -> None:
     r = await tickets.file_row(ctx, int(cb.data.split(":")[2]))
     row = await tickets.get(ctx, r["ticket_id"]) if r and r["sender"] != "note" else None
     if not row or row["user_id"] != cb.from_user.id:
-        return await cb.answer(plain(ctx.texts.get("ticket_gone")), show_alert=True)
+        return await flash(cb.message, ctx.texts.get("ticket_gone")) if cb.message else None
     ok = await tickets.peek(cb.bot, ctx, r, cb.from_user.id, cb.message.message_id if cb.message else None, False)
     if not ok:
         await cb.answer("این فایل دیگر در دسترس نیست.", show_alert=True)

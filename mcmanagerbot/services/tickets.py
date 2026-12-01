@@ -28,7 +28,7 @@ from aiogram.types import InlineKeyboardMarkup, Message, ReplyParameters
 
 from ..context import AppContext
 from ..core import jdate
-from ..core.htmlutil import esc, fill, plain, strip_icons, strip_premium
+from ..core.htmlutil import Html, as_html, esc, fill, icon_html, plain, strip_icons, strip_premium
 from ..core.ticket_defaults import CATEGORIES, KINDS, PM_CATEGORY, text_key
 from ..ui import ab, kb, send
 
@@ -51,10 +51,17 @@ def t(ctx: AppContext, kind: str, stage: str, **values) -> str:
 
 
 def category_label(ctx: AppContext, category: str) -> str:
-    """The category as the user sees it: its (editable) button label."""
+    """The category as the user sees it on a button: its (editable) button label, as plain text."""
     if category not in CATEGORIES:
         return plain(CAT_NAME.get(category, category))
     return plain(ctx.buttons.label(f"cat_{category}"))
+
+
+def category_html(ctx: AppContext, category: str) -> Html:
+    """The category inside a message: its button label with the button's premium icon in front."""
+    if category not in CATEGORIES:
+        return Html(esc(category_label(ctx, category)))
+    return Html(icon_html(category_label(ctx, category), ctx.buttons.emoji(f"cat_{category}")))
 
 
 def valid(kind: str, category: str | None = None) -> bool:
@@ -333,7 +340,7 @@ async def admin_reply(bot: Bot, ctx: AppContext, tid: int, msg: Message, header:
     if not row:
         return False
     if header is None:
-        header = t(ctx, row["kind"], "reply", ticket_id=tid, category=category_label(ctx, row["category"]))
+        header = t(ctx, row["kind"], "reply", ticket_id=tid, category=category_html(ctx, row["category"]))
     markup = user_markup(ctx, tid)
     ids, carrier, _ = await copy_with_header(bot, row["user_id"], msg, header, markup)
     if not carrier:
@@ -353,7 +360,7 @@ async def admin_text(bot: Bot, ctx: AppContext, tid: int, html: str, admin_id: i
     row = await get(ctx, tid)
     if not row:
         return False
-    header = t(ctx, row["kind"], "reply", ticket_id=tid, category=category_label(ctx, row["category"]))
+    header = t(ctx, row["kind"], "reply", ticket_id=tid, category=category_html(ctx, row["category"]))
     sent = await send(bot, row["user_id"], f"{header}\n\n{html}", user_markup(ctx, tid), kind="keep", ticket_id=tid)
     if sent is None:
         return False
@@ -416,7 +423,7 @@ async def close(bot: Bot, ctx: AppContext, tid: int, by: int | None, *, reason: 
     elif auto:
         text = ctx.texts.get("ticket_autoclosed", ticket_id=tid)
     elif reject:
-        text = t(ctx, row["kind"], "rejected", ticket_id=tid, reason=reason or "—")
+        text = t(ctx, row["kind"], "rejected", ticket_id=tid, reason=Html(as_html(reason) or "—"))
     else:
         text = t(ctx, row["kind"], "closed", ticket_id=tid)
     markup = after_close_markup(ctx, row["kind"])
@@ -469,7 +476,7 @@ async def _names(ctx: AppContext, rows) -> dict[int, str]:
 
 
 def _quote(text: str) -> str:
-    if len(text) > LONG_TEXT:
+    if len(plain(text)) > LONG_TEXT:          # (premium emoji tags make the HTML much longer than what is seen)
         text = esc(plain(text)[:LONG_TEXT]) + "…"
     tag = "blockquote expandable" if len(plain(text)) > FOLD_TEXT or text.count("\n") > 4 else "blockquote"
     return f"<{tag}>{text}</blockquote>"

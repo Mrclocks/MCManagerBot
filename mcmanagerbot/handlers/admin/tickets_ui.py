@@ -24,7 +24,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
-from ...core.htmlutil import esc, join_fit, plain
+from ...core.htmlutil import admin_html, as_html, esc, join_fit, plain
 from ...core.perms import can
 from ...services import payreq, tickets
 from ...services.tickets import CAT_NAME, KIND_ICON, KIND_NAME, STATUS_NAMES, ago, num
@@ -101,7 +101,7 @@ async def render(ctx: AppContext, row, viewer: int, role: str | None, origin: st
     if dups:
         head.append(f"🔁 {len(dups)} گزارش تکراری: " + "، ".join(f"#{d['id']}" for d in dups[:10]))
     if row["close_note"]:
-        head.append(f"📝 دلیل بستن: {esc(row['close_note'])}")
+        head.append(f"📝 دلیل بستن: {as_html(row['close_note'])}")
     rule = "━━━━━━━━━━━━"
     foot = []
     if pages > 1:
@@ -284,8 +284,10 @@ async def deliver(msg: Message, ctx: AppContext, tid: int) -> bool:
         note = msg.text[1:].strip()
         if not note:
             return False
+        html = msg.html_text
+        html = html[1:].strip() if html.startswith("!") else esc(note)        # formatting / premium emoji kept
         await tickets.add_msg(ctx, tid, "note", msg.chat.id, msg.message_id, note[:200], admin_id=msg.from_user.id,
-                              html=esc(note))
+                              html=html)
         return True
     if not await tickets.admin_reply(msg.bot, ctx, tid, msg):
         await flash(msg, "❌ ارسال نشد؛ کاربر ربات را بلاک کرده یا در دسترس نیست.")
@@ -474,8 +476,8 @@ async def cb_reject(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> No
 
 @on_input("tk_reject")
 async def in_reject(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    reason = (msg.text or "").strip()
-    reason = "درخواست شما قابل پیگیری نیست." if reason in ("", ".") else reason[:300]
+    typed = (msg.text or "").strip()
+    reason = "درخواست شما قابل پیگیری نیست." if typed in ("", ".") else admin_html(msg)
     if not await tickets.close(msg.bot, ctx, d["tid"], msg.from_user.id, reason=reason, reject=True):
         await flash(msg, "این گفتگو قبلاً بسته شده است.")
     await open_screen(msg, ctx, state, d["tid"], await ctx.role_of(msg.from_user.id), d.get("origin", "c"))
