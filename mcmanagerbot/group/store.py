@@ -6,11 +6,18 @@ import json
 import time
 from typing import Any
 
-from ..context import AppContext
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..context import AppContext
 
 # every group setting and its default
+DEFAULT_BLOCKLIST = ("کیر", "کیری", "تخمی", "کس کش", "کص کش", "حرومزاده", "حرومی", "جنده", "مادر", "مادرجنده", "جاکش",
+                     "کونکش", "کون", "کسشر", "کسشعر", "تبلیغ")
+
 DEFAULT_CONF: dict[str, Any] = {
-    "welcome_on": True,
+    "welcome_on": False,
+    "welcome_rich": False,        # send the welcome as a rich message
     "welcome": "سلام {mention} 👋\nبه <b>{chatname}</b> خوش آمدی!",
     "goodbye_on": False,
     "goodbye": "{first} از گروه رفت. 👋",
@@ -18,16 +25,24 @@ DEFAULT_CONF: dict[str, Any] = {
     "last_welcome": None,         # message id of the latest welcome
     "clean_service": False,       # delete "X joined / left" service messages
     "rules": "",
-    "warn_limit": 3,
+    "rules_rich": False,
+    "help_rich": False,
+    "private_notices": True,      # errors / hints only the sender sees (ephemeral); off = a reply that disappears
+    "warn_limit": 4,
     "warn_mode": "ban",           # ban | mute | kick
     "warn_time": 0,               # seconds; 0 = forever (for ban / mute)
     "flood_limit": 0,             # messages in FLOOD_WINDOW seconds; 0 = off
     "flood_mode": "mute",         # ban | mute | kick
+    "flood_time": 3600,           # seconds of the flood mute / ban; 0 = forever
     "locks": [],
     "captcha_on": False,
-    "captcha_time": 300,          # seconds to press the button before being removed
+    "captcha_time": 180,          # seconds to press the button before being removed
     "blocklist_mode": "delete",   # delete | warn | mute | ban
 }
+
+
+# every table that belongs to one group (a group's quick replies with chat_id NULL belong to all groups)
+TABLES = ("groups", "group_members", "group_warns", "group_replies", "group_blocklist", "group_captcha")
 
 
 class Groups:
@@ -43,31 +58,49 @@ class Groups:
         return self.ctx.db
 
     async def known(self, chat_id: int) -> bool:
+        """The bot manages this group (it is registered and the bot is in it)."""
         if chat_id in self._known:
             return True
-        if await self.db.scalar("SELECT 1 FROM groups WHERE chat_id=?", (chat_id,)):
+        if await self.db.scalar("SELECT 1 FROM groups WHERE chat_id=? AND active=1", (chat_id,)):
             self._known.add(chat_id)
             return True
         return False
 
-    async def register(self, chat_id: int, title: str, added_by: int | None) -> None:
+    async def register(self, chat_id: int, title: str, added_by: int | None) -> bool:
+        """The bot manages this group (again). A group seen for the first time gets the default blocklist; a group the
+        bot comes back to keeps everything it had. Returns True for a new group."""
+        new = await self.db.scalar("SELECT 1 FROM groups WHERE chat_id=?", (chat_id,)) is None
         await self.db.execute(
-            "INSERT INTO groups(chat_id, title, added_by, added_at) VALUES(?,?,?,?) "
-            "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title",
+            "INSERT INTO groups(chat_id, title, added_by, added_at, active) VALUES(?,?,?,?,1) "
+            "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, active=1",
             (chat_id, title or "", added_by, int(time.time())))
+        if new:
+            await self.db.batch([("INSERT OR IGNORE INTO group_blocklist(chat_id, word) VALUES(?,?)", (chat_id, w))
+                                 for w in DEFAULT_BLOCKLIST])
         self._known.add(chat_id)
+        return new
+
+    async def deactivate(self, chat_id: int) -> None:
+        """The bot left / was removed: the group's settings stay for when it comes back."""
+        await self.db.execute("UPDATE groups SET active=0 WHERE chat_id=?", (chat_id,))
+        await self.db.execute("DELETE FROM group_captcha WHERE chat_id=?", (chat_id,))
+        self._known.discard(chat_id)
+
+    async def reset_blocklist(self, chat_id: int) -> None:
+        await self.db.execute("DELETE FROM group_blocklist WHERE chat_id=?", (chat_id,))
+        await self.db.batch([("INSERT OR IGNORE INTO group_blocklist(chat_id, word) VALUES(?,?)", (chat_id, w))
+                             for w in DEFAULT_BLOCKLIST])
 
     async def forget(self, chat_id: int) -> None:
-        for table in ("groups", "group_members", "group_warns", "group_notes", "group_filters", "group_blocklist",
-                      "group_captcha"):
+        """Remove a group and everything it had, for good."""
+        for table in TABLES:
             await self.db.execute(f"DELETE FROM {table} WHERE chat_id=?", (chat_id,))
         self._known.discard(chat_id)
         self._conf.pop(chat_id, None)
 
     async def migrate(self, old: int, new: int) -> None:
         """A group became a supergroup (new id): everything moves with it."""
-        for table in ("groups", "group_members", "group_warns", "group_notes", "group_filters", "group_blocklist",
-                      "group_captcha"):
+        for table in TABLES:
             await self.db.execute(f"UPDATE OR REPLACE {table} SET chat_id=? WHERE chat_id=?", (new, old))
         self._known.discard(old)
         self._conf.pop(old, None)
@@ -82,6 +115,9 @@ class Groups:
         return (await self.conf(chat_id))[key]
 
     async def set(self, chat_id: int, **values: Any) -> None:
+        unknown = set(values) - set(DEFAULT_CONF)
+        if unknown:
+            raise KeyError(f"unknown group settings: {sorted(unknown)}")
         conf = await self.conf(chat_id)
         conf.update(values)
         stored = {k: v for k, v in conf.items() if DEFAULT_CONF.get(k, object()) != v}

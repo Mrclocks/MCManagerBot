@@ -4,17 +4,19 @@ from __future__ import annotations
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
-from aiogram.types import Message
+from aiogram.types import InlineKeyboardMarkup, Message
 
 from ..context import AppContext
 from ..core.htmlutil import esc
-from .common import (MODE_FA, PREFIX, forget_admins, groups, human_duration, mention, reply, require,
-                     sender_is_admin, target)
+from .common import (MODE_FA, PREFIX, forget_admins, groups, human_duration, mention, notice, reply, require,
+                     sender_is_admin, target, text)
+from .render import Content, deliver
+from .texts import html
 
 router = Router(name="group-misc")
 
-HELP = """🛡 <b>راهنمای مدیریت گروه</b>
-دستورها با <code>/</code> یا <code>!</code> کار می‌کنند. «کاربر» = ریپلای روی پیامش، یا @یوزرنیم، یا آیدی عددی.
+HELP_TITLE = "🛡 راهنمای مدیریت گروه"
+HELP = """دستورها با <code>/</code> یا <code>!</code> کار می‌کنند. «کاربر» = ریپلای روی پیامش، یا @یوزرنیم، یا آیدی عددی.
 
 👮 <b>مدیریت اعضا</b>
 <code>/ban</code> · <code>/tban کاربر 1d</code> · <code>/unban</code> · <code>/kick</code>
@@ -33,10 +35,10 @@ HELP = """🛡 <b>راهنمای مدیریت گروه</b>
 <code>/goodbye on|off</code> · <code>/setgoodbye متن</code> · <code>/cleanservice on|off</code>
 <code>/captcha on|off</code> · <code>/captcha 5m</code>
 
-📜 <b>قوانین، یادداشت، فیلتر</b>
+📜 <b>قوانین و پاسخ سریع</b>
 <code>/rules</code> · <code>/setrules متن</code> · <code>/clearrules</code>
-<code>/save نام متن</code> · <code>#نام</code> · <code>/get نام</code> · <code>/notes</code> · <code>/clear نام</code>
-<code>/filter کلمه پاسخ</code> · <code>/filters</code> · <code>/stop کلمه</code> · <code>/stopall</code>
+<code>/save نام متن</code> ← با <code>#نام</code> نمایش داده می‌شود · <code>/filter کلمه پاسخ</code> · <code>/notes</code> · <code>/clear نام</code> · <code>/stop کلمه</code>
+دکمه‌ها، حالت ریچ و بقیه‌ی تنظیمات پاسخ‌های سریع از پنل ربات (<code>/admin</code>).
 
 🔐 <b>محافظت</b>
 <code>/lock نوع</code> · <code>/unlock نوع</code> · <code>/locks</code>
@@ -50,7 +52,10 @@ HELP = """🛡 <b>راهنمای مدیریت گروه</b>
 
 @router.message(Command("help", "start", prefix=PREFIX))
 async def cmd_help(msg: Message, ctx: AppContext) -> None:
-    await reply(msg, HELP)
+    rich = await groups(ctx).get(msg.chat.id, "help_rich")
+    content = Content(html=HELP, title=HELP_TITLE, rich=True) if rich else Content(html=f"<b>{HELP_TITLE}</b>\n{HELP}")
+    await deliver(msg.bot, ctx, msg.chat.id, content, reply_to=msg.message_id,
+                  thread_id=msg.message_thread_id if msg.is_topic_message else None)
 
 
 @router.message(Command("id", prefix=PREFIX))
@@ -97,7 +102,7 @@ async def cmd_admins(msg: Message, ctx: AppContext) -> None:
     try:
         admins = await msg.bot.get_chat_administrators(msg.chat.id)
     except TelegramAPIError:
-        await reply(msg, "⚠️ نتوانستم فهرست مدیران را بگیرم.")
+        await notice(msg, "⚠️ نتوانستم فهرست مدیران را بگیرم.")
         return
     lines = ["🛡 <b>مدیران گروه</b>"]
     for a in admins:
@@ -118,10 +123,10 @@ async def cmd_admincache(msg: Message, ctx: AppContext) -> None:
         await reply(msg, "✅ فهرست مدیران به‌روز شد.")
 
 
-async def _report(msg: Message) -> None:
+async def _report(msg: Message, ctx: AppContext) -> None:
     r = msg.reply_to_message
     if r is None or r.forum_topic_created:
-        await reply(msg, "⚠️ روی پیامی که می‌خواهید گزارش کنید ریپلای کنید.")
+        await notice(msg, "⚠️ روی پیامی که می‌خواهید گزارش کنید ریپلای کنید.")
         return
     if await sender_is_admin(msg):
         return
@@ -131,18 +136,35 @@ async def _report(msg: Message) -> None:
         admins = []
     tags = "".join(f'<a href="tg://user?id={a.user.id}">​</a>' for a in admins
                    if not a.user.is_bot and not getattr(a, "is_anonymous", False))
-    who = esc(r.from_user.full_name) if r.from_user else "این پیام"
-    await reply(r, f"🚨 پیام {who} به مدیران گزارش شد.{tags}")
+    who = mention(r.from_user.id, r.from_user.full_name) if r.from_user and r.sender_chat is None else "این پیام"
+    await reply(r, text("g_report", user=html(who)) + tags)
 
 
 @router.message(Command("report", prefix=PREFIX))
 async def cmd_report(msg: Message, ctx: AppContext) -> None:
-    await _report(msg)
+    await _report(msg, ctx)
 
 
 @router.message(F.text.regexp(r"^@admins?\b", flags=2))
 async def at_admin(msg: Message, ctx: AppContext) -> None:
-    await _report(msg)
+    await _report(msg, ctx)
+
+
+async def settings_link(msg: Message, ctx: AppContext) -> bool:
+    """A bot admin gets a button that opens this group's settings in the bot's private chat."""
+    if msg.from_user is None or msg.sender_chat is not None or await ctx.role_of(msg.from_user.id) not in ("owner", "admin"):
+        return False
+    me = await msg.bot.me()
+    url = f"https://t.me/{me.username}?start=gs{msg.chat.id}"
+    await reply(msg, text("g_settings_link"),
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[ctx.buttons.make("g_settings", url=url)]]))
+    return True
+
+
+@router.message(Command("admin", prefix=PREFIX))
+async def cmd_admin(msg: Message, ctx: AppContext) -> None:
+    if not await settings_link(msg, ctx):
+        await cmd_settings(msg, ctx)
 
 
 @router.message(Command("settings", prefix=PREFIX))
@@ -152,8 +174,8 @@ async def cmd_settings(msg: Message, ctx: AppContext) -> None:
     from .protect import FLOOD_WINDOW, LOCKS
     c = await groups(ctx).conf(msg.chat.id)
     onoff = lambda v: "✅ روشن" if v else "❌ خاموش"  # noqa: E731
-    notes = await ctx.db.scalar("SELECT COUNT(*) FROM group_notes WHERE chat_id=?", (msg.chat.id,), 0)
-    filters = await ctx.db.scalar("SELECT COUNT(*) FROM group_filters WHERE chat_id=?", (msg.chat.id,), 0)
+    quick = await ctx.db.scalar("SELECT COUNT(*) FROM group_replies WHERE enabled=1 AND (chat_id=? OR chat_id IS NULL)",
+                                (msg.chat.id,), 0)
     words = await ctx.db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=?", (msg.chat.id,), 0)
     warn_time = f" ({human_duration(c['warn_time'])})" if c["warn_time"] else ""
     flood = f"{c['flood_limit']} پیام در {FLOOD_WINDOW} ثانیه ← {MODE_FA[c['flood_mode']]}" if c["flood_limit"] else "❌ خاموش"
@@ -166,5 +188,5 @@ async def cmd_settings(msg: Message, ctx: AppContext) -> None:
         f"🌊 ضد فلود: {flood}",
         f"🔐 قفل‌ها: {'، '.join(LOCKS[k] for k in c['locks'] if k in LOCKS) or 'هیچ'}",
         f"🚫 کلمات ممنوع: {words} ({MODE_FA[c['blocklist_mode']]})",
-        f"📝 یادداشت: {notes} · 🔁 فیلتر: {filters} · 📜 قوانین: {'دارد' if c['rules'] else 'ندارد'}",
+        f"⚡️ پاسخ سریع: {quick} · 📜 قوانین: {'دارد' if c['rules'] else 'ندارد'}",
         "", "راهنما: /help"]))

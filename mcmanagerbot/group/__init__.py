@@ -8,7 +8,7 @@ from typing import Any, Awaitable, Callable
 from aiogram import BaseMiddleware, Router
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
-from .common import GROUP_TYPES, groups
+from .common import GROUP_TYPES, bind, groups
 
 
 def chat_type(event: TelegramObject) -> str | None:
@@ -34,6 +34,7 @@ class GroupGate(BaseMiddleware):
     async def __call__(self, handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
                        event: TelegramObject, data: dict[str, Any]) -> Any:
         ctx = data["ctx"]
+        bind(ctx)
         if isinstance(event, Message):
             if event.new_chat_members or event.left_chat_member or event.migrate_to_chat_id:
                 return await handler(event, data)            # joining / leaving decide for themselves
@@ -54,14 +55,14 @@ class GroupGate(BaseMiddleware):
 
 
 def build_group_router() -> Router:
-    from . import content, greet, misc, moderation, protect
+    from . import content, greet, misc, moderation, protect, replies
     root = Router(name="group")
     root.message.filter(in_group)
     root.callback_query.filter(in_group)
     gate = GroupGate()
     root.message.middleware(gate)
     root.callback_query.middleware(gate)
-    for mod in (greet, moderation, content, protect, misc):
+    for mod in (greet, moderation, content, replies, protect, misc):
         root.include_router(mod.router)
     root.include_router(protect.watch)              # last: every message no command took
     return root

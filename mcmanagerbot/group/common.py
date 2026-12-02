@@ -10,7 +10,10 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import ChatPermissions, Message, User
 
-from ..context import AppContext
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..context import AppContext
 from ..core.htmlutil import esc
 from ..core.utils import ascii_digits
 from .store import Groups
@@ -95,18 +98,44 @@ async def sender_is_admin(msg: Message, right: str | None = None) -> bool:
     return await is_admin(msg.bot, msg.chat.id, msg.from_user.id, right)
 
 
+_CTX: list = []                                  # the running AppContext (set by the group gate for each update)
+
+
+def bind(ctx: "AppContext") -> None:
+    if not _CTX or _CTX[0] is not ctx:
+        _CTX[:] = [ctx]
+
+
+def text(key: str, **values) -> str:
+    from .texts import gtext
+    return gtext(_CTX[0], key, **values)
+
+
+async def notice(msg: Message, body: str) -> None:
+    """An error or hint for the person who wrote `msg`: only they see it (ephemeral) when the group allows that,
+    otherwise an ordinary reply that disappears after a minute."""
+    from .render import Content, deliver
+    ctx = _CTX[0]
+    private = await groups(ctx).get(msg.chat.id, "private_notices") if await groups(ctx).known(msg.chat.id) else True
+    uid = msg.from_user.id if (msg.from_user and msg.sender_chat is None) else None
+    sent = await deliver(msg.bot, ctx, msg.chat.id, Content(html=body), reply_to=msg.message_id,
+                         thread_id=msg.message_thread_id if msg.is_topic_message else None,
+                         only_user=uid if private else None)
+    if sent is not None and not (private and uid):
+        await ctx.cleaner.track(msg.chat.id, sent.message_id, "notice", 60)
+
+
 async def require(msg: Message, right: str | None = None) -> bool:
     """The command may only be used by a group admin (with this right). Tells the sender if not."""
     if await sender_is_admin(msg, right):
         if right and not await is_admin(msg.bot, msg.chat.id, msg.bot.id, right):
-            await reply(msg, f"⚠️ ربات دسترسی «{RIGHTS_FA.get(right, right)}» را ندارد. "
-                             "لطفاً آن را در تنظیمات مدیران گروه به ربات بدهید.")
+            await notice(msg, text("g_bot_right", right=RIGHTS_FA.get(right, right)))
             return False
         return True
     if await sender_is_admin(msg):
-        await reply(msg, f"⛔️ برای این کار به دسترسی «{RIGHTS_FA.get(right, right)}» نیاز دارید.")
+        await notice(msg, text("g_need_right", right=RIGHTS_FA.get(right, right)))
     else:
-        await reply(msg, "⛔️ این دستور فقط برای مدیران گروه است.")
+        await notice(msg, text("g_admins_only"))
     return False
 
 
@@ -159,6 +188,26 @@ def command_html(msg: Message) -> str:
     """The formatted text after the command."""
     html_text = msg.html_text if (msg.text or msg.caption) else ""
     return re.sub(r"^\s*[/!]\S+[ \t]*\n?", "", html_text, count=1).strip()
+
+
+# ---- matching (quick replies, blocklist) -----------------------------------------------------------------------------
+_FA = str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک", "ة": "ه", "ۀ": "ه", "أ": "ا", "إ": "ا", "ٱ": "ا", "ـ": None,
+                     "\u200c": " ", "\u200d": None, "\u200e": None, "\u200f": None,
+                     "\u064b": None, "\u064c": None, "\u064d": None, "\u064e": None, "\u064f": None,
+                     "\u0650": None, "\u0651": None, "\u0652": None})
+
+
+def normalize(text: str) -> str:
+    """For matching: Arabic letters as Persian, no tatweel / diacritics / zero-width marks (a half-space counts as a
+    space), Persian digits as ASCII, lower case, single spaces."""
+    return " ".join(ascii_digits((text or "").translate(_FA)).lower().split())
+
+
+def contains_word(needle: str, text: str) -> bool:
+    """`needle` (normalized) is in `text` (normalized) as a whole word / phrase."""
+    if not needle:
+        return False
+    return re.search(rf"(?<!\w){re.escape(needle)}(?!\w)", text) is not None
 
 
 # ---- durations -------------------------------------------------------------------------------------------
@@ -219,7 +268,7 @@ async def target(msg: Message, ctx: AppContext, args: str | None) -> tuple[Targe
         found = await groups(ctx).by_username(msg.chat.id, first)
         if found:
             return Target(found[0], found[1]), rest
-        await reply(msg, f"⚠️ کاربر {esc(first)} را نمی‌شناسم. روی پیامش ریپلای کنید یا آیدی عددی‌اش را بفرستید.")
+        await notice(msg, f"⚠️ کاربر {esc(first)} را نمی‌شناسم. روی پیامش ریپلای کنید یا آیدی عددی‌اش را بفرستید.")
         return None, rest
     num = ascii_digits(first)
     if num.isdigit() and len(num) >= 5:
@@ -229,20 +278,21 @@ async def target(msg: Message, ctx: AppContext, args: str | None) -> tuple[Targe
     # in a forum every message "replies" to its topic's first service message: that is not a real reply
     if r is not None and r.from_user is not None and r.sender_chat is None and not r.forum_topic_created:
         return Target(r.from_user.id, r.from_user.full_name, r.from_user.is_bot), (args or "").strip()
-    await reply(msg, "⚠️ روی پیام کاربر ریپلای کنید یا یوزرنیم / آیدی عددی‌اش را بعد از دستور بنویسید.")
+    await notice(msg, "⚠️ روی پیام کاربر ریپلای کنید یا یوزرنیم / آیدی عددی‌اش را بعد از دستور بنویسید.")
     return None, (args or "").strip()
 
 
 async def protected(msg: Message, t: Target) -> bool:
     """Admins, the bot itself and the sender can't be punished. Tells the sender."""
     if t.id == msg.bot.id:
-        await reply(msg, "😅 نمی‌توانم با خودم این کار را بکنم.")
+        await notice(msg, "😅 نمی‌توانم با خودم این کار را بکنم.")
         return True
     if msg.from_user and t.id == msg.from_user.id and not anonymous_admin(msg):
-        await reply(msg, "🤔 نمی‌توانید این کار را روی خودتان انجام دهید.")
+        await notice(msg, "🤔 نمی‌توانید این کار را روی خودتان انجام دهید.")
         return True
     if t.id == ANON_ADMIN or await is_admin(msg.bot, msg.chat.id, t.id):
-        await reply(msg, "🛡 این کاربر مدیر گروه است و نمی‌توان او را محدود کرد.")
+        from .texts import html
+        await notice(msg, text("g_protected", user=html(t.mention)))
         return True
     return False
 

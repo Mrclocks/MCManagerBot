@@ -333,4 +333,48 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX idx_gcaptcha_due ON group_captcha(deadline);
     """,
+    # ---- 11: quick replies (they replace notes and filters), groups stay known after the bot leaves, default blocklist --
+    """
+    CREATE TABLE group_replies (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id       INTEGER,                         -- NULL = every group
+        triggers      TEXT NOT NULL,                   -- one per line, normalized
+        match         TEXT NOT NULL DEFAULT 'start' CHECK (match IN ('exact','start','contains')),
+        html          TEXT NOT NULL DEFAULT '',
+        ctype         TEXT,
+        file_id       TEXT,
+        buttons       TEXT NOT NULL DEFAULT '[]',      -- JSON list of {text, emoji, style, kind, value, join}
+        rich          INTEGER NOT NULL DEFAULT 0,
+        title         TEXT NOT NULL DEFAULT '',        -- rich: heading
+        footer        TEXT NOT NULL DEFAULT '',        -- rich: footer
+        align         TEXT NOT NULL DEFAULT 'center',  -- rich: buttons alignment
+        who           TEXT NOT NULL DEFAULT 'all' CHECK (who IN ('all','admins')),
+        to_reply      INTEGER NOT NULL DEFAULT 1,      -- answer the message the trigger replied to
+        del_trigger   INTEGER NOT NULL DEFAULT 0,
+        only_sender   INTEGER NOT NULL DEFAULT 0,      -- ephemeral: only the person who wrote the trigger sees it
+        autodel       INTEGER NOT NULL DEFAULT 0,      -- seconds; 0 = keep
+        cooldown      INTEGER NOT NULL DEFAULT 30,     -- seconds between two answers of this reply in one group
+        enabled       INTEGER NOT NULL DEFAULT 1,
+        sort          INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX idx_greplies_chat ON group_replies(chat_id, enabled);
+    INSERT INTO group_replies(chat_id, triggers, match, html, ctype, file_id, sort)
+        SELECT chat_id, '#' || name, 'start', html, ctype, file_id, 100 FROM group_notes;
+    INSERT INTO group_replies(chat_id, triggers, match, html, ctype, file_id, sort)
+        SELECT chat_id, keyword, 'contains', html, ctype, file_id, 200 FROM group_filters;
+    DROP TABLE group_notes;
+    DROP TABLE group_filters;
+    INSERT INTO group_replies(chat_id, triggers, match, html, buttons, sort) VALUES
+        (NULL, '#باگ', 'start', '🐞 برای <b>گزارش باگ</b> از ربات اقدام کنید 👇',
+         '[{"text": "🐞 گزارش باگ", "emoji": null, "style": "danger", "kind": "url", "value": "https://t.me/mrclocksupportbot?start=bug", "join": false}]', 10),
+        (NULL, '#درخواست', 'start', '💡 برای <b>درخواست فیچر جدید</b> از ربات اقدام کنید 👇',
+         '[{"text": "💡 درخواست فیچر", "emoji": null, "style": "success", "kind": "url", "value": "https://t.me/mrclocksupportbot?start=feature", "join": false}]', 20),
+        (NULL, '#شخصی', 'start', '✉️ برای <b>پیام شخصی</b> از ربات اقدام کنید 👇',
+         '[{"text": "✉️ پیام شخصی", "emoji": null, "style": "primary", "kind": "url", "value": "https://t.me/mrclocksupportbot?start=pm", "join": false}]', 30),
+        (NULL, '#قوانین', 'start', '📜 <b>قوانین گروه:</b>',
+         '[{"text": "📜 مشاهده‌ی قوانین", "emoji": null, "style": "danger", "kind": "url", "value": "https://t.me/MrClock_Chat/150", "join": false}]', 40);
+    ALTER TABLE groups ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
+    INSERT OR IGNORE INTO group_blocklist(chat_id, word) SELECT g.chat_id, w.column1 FROM groups g,
+        (VALUES ('کیر'), ('کیری'), ('تخمی'), ('کس کش'), ('کص کش'), ('حرومزاده'), ('حرومی'), ('جنده'), ('مادر'), ('مادرجنده'), ('جاکش'), ('کونکش'), ('کون'), ('کسشر'), ('کسشعر'), ('تبلیغ')) w;
+    """,
 ]

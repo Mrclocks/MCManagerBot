@@ -13,9 +13,11 @@ from aiogram.types import Message
 from ..context import AppContext
 from ..core.htmlutil import esc
 from ..core.utils import ascii_digits
-from .common import (MODE_DONE, MODE_FA, PREFIX, Target, delete, groups, human_duration, log, punish, reply, require,
-                     sender_is_admin, telegram_error)
-from .content import blocked_word, run_filters, show_note
+from .common import (MODE_FA, PREFIX, Target, delete, groups, human_duration, log, notice, punish, reply, require,
+                     sender_is_admin, text)
+from .content import blocked_word
+from .replies import run as run_replies
+from .texts import ACTION, html
 
 router = Router(name="group-protect")      # commands
 watch = Router(name="group-watch")         # every other message (must be the last group router)
@@ -78,7 +80,7 @@ async def cmd_lock(msg: Message, ctx: AppContext, command: CommandObject) -> Non
         return
     good, bad = _parse_locks(command.args)
     if not good:
-        await reply(msg, "⚠️ مثال: <code>/lock link sticker forward</code>\nقفل‌ها: " + _lock_list())
+        await notice(msg, "⚠️ مثال: <code>/lock link sticker forward</code>\nقفل‌ها: " + _lock_list())
         return
     g = groups(ctx)
     locks = list(dict.fromkeys(await g.get(msg.chat.id, "locks") + good))
@@ -95,7 +97,7 @@ async def cmd_unlock(msg: Message, ctx: AppContext, command: CommandObject) -> N
         return
     good, _ = _parse_locks(command.args)
     if not good:
-        await reply(msg, "⚠️ مثال: <code>/unlock link</code>\nقفل‌ها: " + _lock_list())
+        await notice(msg, "⚠️ مثال: <code>/unlock link</code>\nقفل‌ها: " + _lock_list())
         return
     g = groups(ctx)
     await g.set(msg.chat.id, locks=[k for k in await g.get(msg.chat.id, "locks") if k not in good])
@@ -128,7 +130,7 @@ async def cmd_setflood(msg: Message, ctx: AppContext, command: CommandObject) ->
         await reply(msg, "✅ ضد فلود خاموش شد.")
         return
     if not arg.isdigit() or not 3 <= int(arg) <= 50:
-        await reply(msg, "⚠️ یک عدد بین ۳ تا ۵۰ بفرستید یا <code>off</code>.")
+        await notice(msg, "⚠️ یک عدد بین ۳ تا ۵۰ بفرستید یا <code>off</code>.")
         return
     await g.set(msg.chat.id, flood_limit=int(arg))
     await reply(msg, f"✅ ضد فلود: بیش از <b>{arg}</b> پیام در {FLOOD_WINDOW} ثانیه ← "
@@ -141,7 +143,7 @@ async def cmd_floodmode(msg: Message, ctx: AppContext, command: CommandObject) -
         return
     mode = (command.args or "").strip().lower()
     if mode not in ("ban", "mute", "kick"):
-        await reply(msg, "⚠️ <code>/setfloodmode mute</code> یا <code>kick</code> یا <code>ban</code>")
+        await notice(msg, "⚠️ <code>/setfloodmode mute</code> یا <code>kick</code> یا <code>ban</code>")
         return
     await groups(ctx).set(msg.chat.id, flood_mode=mode)
     await reply(msg, f"✅ برخورد با فلود: <b>{MODE_FA[mode]}</b>")
@@ -206,7 +208,7 @@ async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, mode: str) ->
         return
     try:
         await punish(msg.bot, msg.chat.id, user.id, mode)
-        await msg.bot.send_message(msg.chat.id, f"{t.mention} {MODE_DONE[mode]} (کلمه‌ی ممنوع).")
+        await msg.bot.send_message(msg.chat.id, text("g_blocklist", user=html(t.mention), action=ACTION[mode]))
     except TelegramAPIError as e:
         log.info("blocklist action failed: %s", e)
 
@@ -220,31 +222,35 @@ async def on_message(msg: Message, ctx: AppContext) -> None:
     if msg.is_automatic_forward:                 # a post of the linked channel
         return
     conf = await g.conf(chat_id)
-    text = msg.text or msg.caption or ""
-    admin = await sender_is_admin(msg)
-    if not admin:
-        lock = broken_lock(msg, conf["locks"])
-        if lock:
+    body = msg.text or msg.caption or ""
+    if not await sender_is_admin(msg):
+        if broken_lock(msg, conf["locks"]):
             await delete(msg.bot, chat_id, msg.message_id)
             return
-        if text and (word := await blocked_word(ctx, chat_id, text)):
+        if body and (word := await blocked_word(ctx, chat_id, body)):
             await _blocklist_hit(msg, ctx, word, conf["blocklist_mode"])
             return
-        if conf["flood_limit"] and msg.from_user and msg.sender_chat is None and \
+        if conf["flood_limit"] and msg.from_user and msg.sender_chat is None and msg.media_group_id is None and \
                 flooding(chat_id, msg.from_user.id, conf["flood_limit"]):
-            user = msg.from_user
-            mode = conf["flood_mode"]
-            try:
-                await punish(msg.bot, chat_id, user.id, mode, 3600 if mode == "mute" else 0)
-                extra = f" برای {human_duration(3600)}" if mode == "mute" else ""
-                await msg.bot.send_message(chat_id, f"🌊 {Target(user.id, user.full_name).mention} به خاطر ارسال پشت‌سرهم "
-                                                    f"{MODE_DONE[mode]}{extra}.")
-            except TelegramAPIError as e:
-                await reply(msg, telegram_error(e))
+            await _flood_hit(msg, conf)
             return
-    if not text:
+    if body:
+        await run_replies(msg, ctx, body)
+
+
+async def _flood_hit(msg: Message, conf: dict) -> None:
+    user = msg.from_user
+    mode = conf["flood_mode"]
+    seconds = conf["flood_time"] if mode != "kick" else 0
+    try:
+        await punish(msg.bot, msg.chat.id, user.id, mode, seconds)
+    except TelegramAPIError as e:
+        log.info("flood action failed in %s: %s", msg.chat.id, e)
         return
-    m = re.match(r"^#([\w\-]{1,40})", text)
-    if m and await show_note(msg, ctx, m.group(1)):
-        return
-    await run_filters(msg, ctx, text)
+    await delete(msg.bot, msg.chat.id, msg.message_id)
+    try:
+        await msg.bot.send_message(msg.chat.id, text("g_flood", user=html(Target(user.id, user.full_name).mention),
+                                                     action=ACTION[mode],
+                                                     duration=human_duration(seconds) if seconds else ""))
+    except TelegramAPIError:
+        pass

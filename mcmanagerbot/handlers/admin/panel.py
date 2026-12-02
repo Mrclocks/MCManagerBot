@@ -67,12 +67,16 @@ async def settings_home(event, ctx: AppContext, role: str | None) -> None:
     cats = [ab(CATEGORIES[c][0], f"adm:c:{c}") for c in CATEGORIES if visible(role, c)]
     if can(role, "support"):
         cats.append(ab("⚡️ پاسخ‌های آماده", "adm:cn"))
+    if can(role, "settings"):
+        cats.append(ab("👥 گروه", "adm:gr"))
     rows = [cats[i:i + 2] for i in range(0, len(cats), 2)]
     rows.append([ab("🔙 بازگشت", "adm:home")])
     lines = ["⚙️ <b>تنظیمات</b>", ""]
     lines += [f"<b>{CATEGORIES[c][0]}</b> — {CATEGORIES[c][1].split(chr(10))[0]}" for c in CATEGORIES if visible(role, c)]
     if can(role, "support"):
         lines.append("<b>⚡️ پاسخ‌های آماده</b> — متن‌هایی که با یک کلیک در گفتگو ارسال می‌شوند.")
+    if can(role, "settings"):
+        lines.append("<b>👥 گروه</b> — مدیریت گروه‌ها: اخطار، قفل‌ها، کلمات ممنوع، خوش‌آمد، کپچا و پاسخ‌های سریع.")
     await show(event, "\n".join(lines), kb(*rows))
 
 

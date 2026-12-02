@@ -26,9 +26,10 @@ SECTIONS: dict[str, tuple] = {
     "donate": ("💝 دونیت", "donate", ("pay_dn",), (), ("pay_dn",)),
     "payreq": ("🧾 درخواست پرداخت", None, ("pay_rq",), (), ("pay_rq",)),
     "join": ("📣 عضویت اجباری", None, ("join",), (), ("join",)),
+    "group": ("👥 مدیریت گروه", None, ("group",), (), ("group",)),
 }
 _SYSTEM_STAGES = ("_off", "_too_many", "_gone", "_receipt_bad", "_bad_amount", "_cancelled", "_expired")
-_SYSTEM_KEYS = {"maintenance", "banned", "menu_gone", "unknown", "ticket_bad", "ticket_gone", "ticket_wait",
+_SYSTEM_KEYS = {"g_admins_only", "g_need_right", "g_bot_right", "g_protected", "g_no_rules", "g_bots_locked", "maintenance", "banned", "menu_gone", "unknown", "ticket_bad", "ticket_gone", "ticket_wait",
                 "my_tickets_empty", "force_join_missing"}
 
 

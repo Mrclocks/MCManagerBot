@@ -6,18 +6,15 @@ import time
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from ..context import AppContext
-from ..core.htmlutil import esc
 from .common import (MUTED, PREFIX, command_html, delete, fill, group_permissions, groups, human_duration, is_admin,
-                     log, parse_duration, punish, reply, require)
+                     log, notice, parse_duration, punish, reply, require, text, user_mention)
+from .render import Content, deliver
+from .texts import html
 
 router = Router(name="group-greet")
-
-INTRO = ("👋 سلام! من از این به بعد این گروه را مدیریت می‌کنم.\n\n"
-         "برای کار کامل، مرا <b>مدیر گروه</b> کنید (حذف پیام، محدود کردن اعضا، سنجاق).\n"
-         "فهرست دستورها: /help")
 
 
 def allowed_to_add(ctx: AppContext, role: str | None) -> bool:
@@ -36,7 +33,10 @@ async def bot_added(msg: Message, ctx: AppContext) -> None:
         return
     await groups(ctx).register(msg.chat.id, msg.chat.title or "", adder.id if adder else None)
     await ctx.audit(adder.id if adder else None, "group_add", f"{msg.chat.id} {msg.chat.title}")
-    await msg.bot.send_message(msg.chat.id, INTRO)
+    try:
+        await msg.bot.send_message(msg.chat.id, text("g_intro"))
+    except TelegramAPIError as e:
+        log.warning("intro in %s failed: %s", msg.chat.id, e)
 
 
 async def _welcome(msg: Message, ctx: AppContext, user, captcha: bool) -> None:
@@ -44,23 +44,27 @@ async def _welcome(msg: Message, ctx: AppContext, user, captcha: bool) -> None:
     conf = await g.conf(msg.chat.id)
     if not conf["welcome_on"] and not captcha:
         return
-    try:
-        count = await msg.bot.get_chat_member_count(msg.chat.id)
-    except TelegramAPIError:
-        count = None
-    text = fill(conf["welcome"], user, msg.chat.title or "", count) if conf["welcome_on"] else \
-        f"سلام {fill('{mention}', user, '')} 👋"
-    markup = None
-    if captcha:
-        text += (f"\n\n🤖 برای اینکه بتوانی پیام بدهی، تا {human_duration(conf['captcha_time'])} دیگر دکمه‌ی زیر را "
-                 "بزن؛ وگرنه از گروه حذف می‌شوی.")
-        markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-            text="✅ من ربات نیستم", callback_data=f"gcap:{user.id}", style="success")]])
-    try:
-        sent = await msg.bot.send_message(msg.chat.id, text, reply_markup=markup)
-    except TelegramAPIError as e:
-        log.warning("welcome in %s failed: %s", msg.chat.id, e)
-        return
+    count = None
+    if conf["welcome_on"] and "{count}" in conf["welcome"]:
+        try:
+            count = await msg.bot.get_chat_member_count(msg.chat.id)
+        except TelegramAPIError:
+            pass
+    body = fill(conf["welcome"], user, msg.chat.title or "", count) if conf["welcome_on"] else ""
+    thread = msg.message_thread_id if msg.is_topic_message else None
+    if captcha:                          # the captcha button is answered and edited: always a simple message
+        line = text("g_captcha", user=html(user_mention(user)), duration=human_duration(conf["captcha_time"]))
+        markup = InlineKeyboardMarkup(inline_keyboard=[[ctx.buttons.make("g_captcha", f"gcap:{user.id}")]])
+        try:
+            sent = await msg.bot.send_message(msg.chat.id, "\n\n".join(x for x in (body, line) if x), reply_markup=markup,
+                                              message_thread_id=thread)
+        except TelegramAPIError as e:
+            log.warning("captcha in %s failed: %s", msg.chat.id, e)
+            return
+    else:
+        sent = await deliver(msg.bot, ctx, msg.chat.id, Content(html=body, rich=conf["welcome_rich"]), thread_id=thread)
+        if sent is None:
+            return
     if conf["clean_welcome"]:
         await delete(msg.bot, msg.chat.id, conf["last_welcome"])
         await g.set(msg.chat.id, last_welcome=sent.message_id)
@@ -88,7 +92,7 @@ async def on_join(msg: Message, ctx: AppContext) -> None:
             if "bots" in conf["locks"] and not adder_admin:
                 try:
                     await punish(msg.bot, msg.chat.id, user.id, "kick")
-                    await msg.bot.send_message(msg.chat.id, "🤖 افزودن ربات در این گروه قفل است؛ ربات حذف شد.")
+                    await msg.bot.send_message(msg.chat.id, text("g_bots_locked"))
                 except TelegramAPIError:
                     pass
             continue
@@ -106,7 +110,7 @@ async def on_join(msg: Message, ctx: AppContext) -> None:
 async def on_leave(msg: Message, ctx: AppContext) -> None:
     g = groups(ctx)
     if msg.left_chat_member.id == msg.bot.id:
-        await g.forget(msg.chat.id)
+        await g.deactivate(msg.chat.id)
         return
     if not await g.known(msg.chat.id):
         return
@@ -203,7 +207,7 @@ async def cmd_setwelcome(msg: Message, ctx: AppContext) -> None:
         return
     text = command_html(msg) or (msg.reply_to_message.html_text if msg.reply_to_message and msg.reply_to_message.text else "")
     if not text:
-        await reply(msg, "⚠️ متن خوش‌آمد را بعد از دستور بنویسید (یا روی یک پیام ریپلای کنید)." + SHORTCODES)
+        await notice(msg, "⚠️ متن خوش‌آمد را بعد از دستور بنویسید (یا روی یک پیام ریپلای کنید)." + SHORTCODES)
         return
     await groups(ctx).set(msg.chat.id, welcome=text, welcome_on=True)
     await reply(msg, "✅ متن خوش‌آمد ذخیره شد و خوش‌آمدگویی روشن است.")
@@ -237,7 +241,7 @@ async def cmd_setgoodbye(msg: Message, ctx: AppContext) -> None:
         return
     text = command_html(msg)
     if not text:
-        await reply(msg, "⚠️ متن خداحافظی را بعد از دستور بنویسید." + SHORTCODES)
+        await notice(msg, "⚠️ متن خداحافظی را بعد از دستور بنویسید." + SHORTCODES)
         return
     await groups(ctx).set(msg.chat.id, goodbye=text, goodbye_on=True)
     await reply(msg, "✅ متن خداحافظی ذخیره شد و روشن است.")
@@ -262,7 +266,7 @@ async def cmd_captcha(msg: Message, ctx: AppContext, command: CommandObject) -> 
     parts = (command.args or "").split()
     if parts and (secs := parse_duration(parts[0])):
         if not 30 <= secs <= 86400:
-            await reply(msg, "⚠️ مهلت کپچا باید بین ۳۰ ثانیه و ۱ روز باشد.")
+            await notice(msg, "⚠️ مهلت کپچا باید بین ۳۰ ثانیه و ۱ روز باشد.")
             return
         await groups(ctx).set(msg.chat.id, captcha_time=secs)
         await reply(msg, f"✅ مهلت کپچا: <b>{human_duration(secs)}</b>")
@@ -280,12 +284,21 @@ async def cmd_captcha(msg: Message, ctx: AppContext, command: CommandObject) -> 
 # ---- rules -------------------------------------------------------------------------------------------------
 @router.message(Command("rules", prefix=PREFIX))
 async def cmd_rules(msg: Message, ctx: AppContext) -> None:
-    rules = await groups(ctx).get(msg.chat.id, "rules")
-    if not rules:
-        await reply(msg, "ℹ️ هنوز قانونی برای این گروه ثبت نشده. مدیران با <code>/setrules متن</code> ثبت می‌کنند.")
+    await send_rules(msg, ctx)
+
+
+async def send_rules(msg: Message, ctx: AppContext) -> None:
+    conf = await groups(ctx).conf(msg.chat.id)
+    if not conf["rules"]:
+        await notice(msg, text("g_no_rules"))
         return
-    target = msg.reply_to_message or msg
-    await reply(target, f"📜 <b>قوانین {esc(msg.chat.title or 'گروه')}</b>\n\n{rules}")
+    head = text("g_rules_head", chatname=msg.chat.title or "")
+    r = msg.reply_to_message
+    to = r.message_id if r is not None and not r.forum_topic_created else msg.message_id
+    content = Content(html=conf["rules"], title=head, rich=True) if conf["rules_rich"] else \
+        Content(html=f"{head}\n\n{conf['rules']}")
+    await deliver(msg.bot, ctx, msg.chat.id, content, reply_to=to,
+                  thread_id=msg.message_thread_id if msg.is_topic_message else None)
 
 
 @router.message(Command("setrules", prefix=PREFIX))
@@ -294,7 +307,7 @@ async def cmd_setrules(msg: Message, ctx: AppContext) -> None:
         return
     text = command_html(msg) or (msg.reply_to_message.html_text if msg.reply_to_message and msg.reply_to_message.text else "")
     if not text:
-        await reply(msg, "⚠️ متن قوانین را بعد از دستور بنویسید یا روی پیام قوانین ریپلای کنید.")
+        await notice(msg, "⚠️ متن قوانین را بعد از دستور بنویسید یا روی پیام قوانین ریپلای کنید.")
         return
     await groups(ctx).set(msg.chat.id, rules=text)
     await reply(msg, "✅ قوانین ذخیره شد. همه با /rules می‌بینند.")

@@ -4,22 +4,19 @@ from __future__ import annotations
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from ..context import AppContext
 from ..core.htmlutil import esc
-from .common import (MODE_DONE, MODE_FA, PREFIX, delete, group_permissions, groups, human_duration, is_admin,
-                     parse_duration, protected, punish, reply, require, target, telegram_error, Target)
+from .common import (MODE_FA, PREFIX, delete, group_permissions, groups, human_duration, is_admin, notice,
+                     parse_duration, protected, punish, reply, require, target, telegram_error, text, Target)
+from .texts import ACTION, html
 
 router = Router(name="group-moderation")
 
 
-def _reason(text: str) -> str:
-    return f"\n📝 دلیل: {esc(text)}" if text else ""
-
-
-def _by(msg: Message) -> str:
-    return "" if msg.from_user is None or msg.sender_chat else f"\n👮 توسط: {esc(msg.from_user.full_name)}"
+def admin_name(msg: Message) -> str:
+    return "" if msg.from_user is None or msg.sender_chat else msg.from_user.full_name
 
 
 async def _act(msg: Message, ctx: AppContext, command: CommandObject, mode: str, timed: bool) -> None:
@@ -33,7 +30,7 @@ async def _act(msg: Message, ctx: AppContext, command: CommandObject, mode: str,
         parts = rest.split(maxsplit=1)
         seconds = parse_duration(parts[0] if parts else None) or 0
         if not seconds:
-            await reply(msg, "⚠️ مدت را بنویسید، مثلاً <code>30m</code>، <code>2h</code>، <code>1d</code> یا <code>1w</code>.")
+            await notice(msg, "⚠️ مدت را بنویسید، مثلاً <code>30m</code>، <code>2h</code>، <code>1d</code> یا <code>1w</code>.")
             return
         rest = parts[1] if len(parts) > 1 else ""
     if command.command.startswith("d") and msg.reply_to_message:        # dban / dmute / dkick: delete their message too
@@ -41,13 +38,13 @@ async def _act(msg: Message, ctx: AppContext, command: CommandObject, mode: str,
     try:
         await punish(msg.bot, msg.chat.id, t.id, mode, seconds)
     except TelegramAPIError as e:
-        await reply(msg, telegram_error(e))
+        await notice(msg, telegram_error(e))
         return
     if command.command.startswith("s"):                                 # sban / smute / skick: silently
         await delete(msg.bot, msg.chat.id, msg.message_id)
         return
-    when = f"\n⏳ مدت: {human_duration(seconds)}" if seconds else ""
-    await reply(msg, f"{t.mention} {MODE_DONE[mode]}.{when}{_reason(rest)}{_by(msg)}")
+    await reply(msg, text(f"g_{mode}", user=html(t.mention), duration=human_duration(seconds) if seconds else "",
+                          reason=rest, admin=admin_name(msg)))
 
 
 @router.message(Command("ban", "dban", "sban", prefix=PREFIX))
@@ -80,13 +77,13 @@ async def cmd_kickme(msg: Message, ctx: AppContext) -> None:
     if msg.from_user is None or msg.sender_chat is not None:
         return
     if await is_admin(msg.bot, msg.chat.id, msg.from_user.id):
-        await reply(msg, "🛡 مدیرها نمی‌توانند خودشان را اخراج کنند.")
+        await notice(msg, "🛡 مدیرها نمی‌توانند خودشان را اخراج کنند.")
         return
     try:
         await punish(msg.bot, msg.chat.id, msg.from_user.id, "kick")
-        await reply(msg, "👋 به سلامت!")
+        await reply(msg, text("g_kickme", user=html(Target(msg.from_user.id, msg.from_user.full_name).mention)))
     except TelegramAPIError as e:
-        await reply(msg, telegram_error(e))
+        await notice(msg, telegram_error(e))
 
 
 @router.message(Command("unban", prefix=PREFIX))
@@ -99,9 +96,9 @@ async def cmd_unban(msg: Message, ctx: AppContext, command: CommandObject) -> No
     try:
         await msg.bot.unban_chat_member(msg.chat.id, t.id, only_if_banned=True)
     except TelegramAPIError as e:
-        await reply(msg, telegram_error(e))
+        await notice(msg, telegram_error(e))
         return
-    await reply(msg, f"✅ {t.mention} از مسدودی خارج شد و می‌تواند دوباره به گروه بیاید.")
+    await reply(msg, text("g_unban", user=html(t.mention)))
 
 
 @router.message(Command("unmute", prefix=PREFIX))
@@ -115,15 +112,14 @@ async def cmd_unmute(msg: Message, ctx: AppContext, command: CommandObject) -> N
         await msg.bot.restrict_chat_member(msg.chat.id, t.id, await group_permissions(msg.bot, msg.chat.id),
                                            use_independent_chat_permissions=True)
     except TelegramAPIError as e:
-        await reply(msg, telegram_error(e))
+        await notice(msg, telegram_error(e))
         return
-    await reply(msg, f"🔊 {t.mention} دوباره می‌تواند پیام بدهد.")
+    await reply(msg, text("g_unmute", user=html(t.mention)))
 
 
 # ---- warnings ------------------------------------------------------------------------------------------
-def _unwarn_kb(warn_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-        text="❌ حذف اخطار (مدیران)", callback_data=f"gw:rm:{warn_id}", style="danger")]])
+def _unwarn_kb(ctx: AppContext, warn_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[ctx.buttons.make("g_unwarn", f"gw:rm:{warn_id}")]])
 
 
 async def give_warn(msg: Message, ctx: AppContext, t: Target, reason: str, by_id: int | None) -> None:
@@ -138,12 +134,13 @@ async def give_warn(msg: Message, ctx: AppContext, t: Target, reason: str, by_id
         try:
             await punish(msg.bot, msg.chat.id, t.id, mode, seconds if mode != "kick" else 0)
         except TelegramAPIError as e:
-            await reply(msg, f"⚠️ {t.mention} به {limit} اخطار رسید ولی: {telegram_error(e)}")
+            await notice(msg, f"⚠️ {t.mention} به سقف {limit} اخطار رسید ولی: {telegram_error(e)}")
             return
-        when = f" ({human_duration(seconds)})" if seconds and mode != "kick" else ""
-        await reply(msg, f"⛔️ {t.mention} به سقف {limit} اخطار رسید و {MODE_DONE[mode]}{when}.{_reason(reason)}")
+        await reply(msg, text("g_warn_limit", user=html(t.mention), limit=limit, action=ACTION[mode],
+                              duration=human_duration(seconds) if seconds and mode != "kick" else "", reason=reason))
         return
-    await reply(msg, f"⚠️ {t.mention} اخطار گرفت ({count}/{limit}).{_reason(reason)}", reply_markup=_unwarn_kb(wid))
+    await reply(msg, text("g_warn", user=html(t.mention), count=count, limit=limit, reason=reason),
+                reply_markup=_unwarn_kb(ctx, wid))
 
 
 @router.message(Command("warn", "dwarn", "swarn", prefix=PREFIX))
@@ -170,7 +167,7 @@ async def cb_unwarn(cb: CallbackQuery, ctx: AppContext) -> None:
     await cb.answer("✅ اخطار حذف شد." if uid else "این اخطار قبلاً حذف شده است.")
     if uid is not None:
         try:
-            await cb.message.edit_text(f"{cb.message.html_text}\n\n✅ اخطار توسط {esc(cb.from_user.full_name)} حذف شد.")
+            await cb.message.edit_text(f"{cb.message.html_text}\n\n" + text("g_warn_removed", admin=cb.from_user.full_name))
         except TelegramAPIError:
             pass
 
@@ -184,10 +181,10 @@ async def cmd_unwarn(msg: Message, ctx: AppContext, command: CommandObject) -> N
         return
     g = groups(ctx)
     if await g.unwarn_last(msg.chat.id, t.id):
-        await reply(msg, f"✅ آخرین اخطار {t.mention} حذف شد ({await g.warn_count(msg.chat.id, t.id)}/"
-                         f"{await g.get(msg.chat.id, 'warn_limit')}).")
+        await reply(msg, text("g_unwarn", user=html(t.mention), count=await g.warn_count(msg.chat.id, t.id),
+                              limit=await g.get(msg.chat.id, "warn_limit")))
     else:
-        await reply(msg, f"ℹ️ {t.mention} اخطاری ندارد.")
+        await reply(msg, text("g_no_warns", user=html(t.mention)))
 
 
 @router.message(Command("resetwarns", "resetwarn", prefix=PREFIX))
@@ -198,7 +195,7 @@ async def cmd_resetwarns(msg: Message, ctx: AppContext, command: CommandObject) 
     if t is None:
         return
     n = await groups(ctx).reset_warns(msg.chat.id, t.id)
-    await reply(msg, f"✅ همه‌ی اخطارهای {t.mention} پاک شد ({n})." if n else f"ℹ️ {t.mention} اخطاری ندارد.")
+    await reply(msg, text("g_resetwarns" if n else "g_no_warns", user=html(t.mention)))
 
 
 @router.message(Command("warns", prefix=PREFIX))
@@ -215,7 +212,7 @@ async def cmd_warns(msg: Message, ctx: AppContext, command: CommandObject) -> No
     rows = await g.warns(msg.chat.id, t.id)
     limit = await g.get(msg.chat.id, "warn_limit")
     if not rows:
-        await reply(msg, f"✅ {t.mention} هیچ اخطاری ندارد.")
+        await reply(msg, text("g_no_warns", user=html(t.mention)))
         return
     lines = [f"⚠️ اخطارهای {t.mention}: {len(rows)}/{limit}"]
     lines += [f"{i}. {esc(r['reason']) or '<i>بدون دلیل</i>'}" for i, r in enumerate(rows, 1)]
@@ -253,7 +250,7 @@ async def cmd_warnmode(msg: Message, ctx: AppContext, command: CommandObject) ->
     if mode.startswith("t"):
         seconds = parse_duration(parts[1] if len(parts) > 1 else None) or 0
         if not seconds:
-            await reply(msg, "⚠️ مدت را هم بنویسید، مثلاً <code>/setwarnmode tmute 2h</code>")
+            await notice(msg, "⚠️ مدت را هم بنویسید، مثلاً <code>/setwarnmode tmute 2h</code>")
             return
         mode = mode[1:]
     await groups(ctx).set(msg.chat.id, warn_mode=mode, warn_time=seconds)
@@ -267,7 +264,7 @@ async def cmd_del(msg: Message, ctx: AppContext) -> None:
     if not await require(msg, "can_delete_messages"):
         return
     if msg.reply_to_message is None:
-        await reply(msg, "⚠️ روی پیامی که باید حذف شود ریپلای کنید.")
+        await notice(msg, "⚠️ روی پیامی که باید حذف شود ریپلای کنید.")
         return
     await delete(msg.bot, msg.chat.id, msg.reply_to_message.message_id)
     await delete(msg.bot, msg.chat.id, msg.message_id)
@@ -279,11 +276,11 @@ async def cmd_purge(msg: Message, ctx: AppContext) -> None:
     if not await require(msg, "can_delete_messages"):
         return
     if msg.reply_to_message is None:
-        await reply(msg, "⚠️ روی اولین پیامی که باید پاک شود ریپلای کنید؛ همه‌ی پیام‌ها از آن تا این دستور حذف می‌شوند.")
+        await notice(msg, "⚠️ روی اولین پیامی که باید پاک شود ریپلای کنید؛ همه‌ی پیام‌ها از آن تا این دستور حذف می‌شوند.")
         return
     first, last = msg.reply_to_message.message_id, msg.message_id
     if last - first > 1000:
-        await reply(msg, "⚠️ حداکثر ۱۰۰۰ پیام را می‌توان یک‌جا پاک کرد.")
+        await notice(msg, "⚠️ حداکثر ۱۰۰۰ پیام را می‌توان یک‌جا پاک کرد.")
         return
     ids = list(range(first, last + 1))
     done = 0
@@ -293,9 +290,13 @@ async def cmd_purge(msg: Message, ctx: AppContext) -> None:
             await msg.bot.delete_messages(msg.chat.id, chunk)
             done += len(chunk)
         except TelegramAPIError as e:
-            await reply(msg, telegram_error(e))
+            await notice(msg, telegram_error(e))
             return
-    await msg.bot.send_message(msg.chat.id, f"🧹 پاکسازی انجام شد ({done - 1} پیام).")
+    try:
+        sent = await msg.bot.send_message(msg.chat.id, text("g_purged", count=max(done - 1, 0)))
+        await ctx.cleaner.track(msg.chat.id, sent.message_id, "notice", 30)
+    except TelegramAPIError:
+        pass
 
 
 @router.message(Command("pin", prefix=PREFIX))
@@ -303,13 +304,13 @@ async def cmd_pin(msg: Message, ctx: AppContext, command: CommandObject) -> None
     if not await require(msg, "can_pin_messages"):
         return
     if msg.reply_to_message is None:
-        await reply(msg, "⚠️ روی پیامی که باید سنجاق شود ریپلای کنید.")
+        await notice(msg, "⚠️ روی پیامی که باید سنجاق شود ریپلای کنید.")
         return
     loud = (command.args or "").strip().lower() in ("loud", "notify", "اعلان")
     try:
         await msg.bot.pin_chat_message(msg.chat.id, msg.reply_to_message.message_id, disable_notification=not loud)
     except TelegramAPIError as e:
-        await reply(msg, telegram_error(e))
+        await notice(msg, telegram_error(e))
 
 
 @router.message(Command("unpin", prefix=PREFIX))
@@ -323,7 +324,7 @@ async def cmd_unpin(msg: Message, ctx: AppContext) -> None:
             await msg.bot.unpin_chat_message(msg.chat.id)
         await reply(msg, "📌 سنجاق برداشته شد.")
     except TelegramAPIError as e:
-        await reply(msg, telegram_error(e))
+        await notice(msg, telegram_error(e))
 
 
 @router.message(Command("unpinall", prefix=PREFIX))
@@ -334,4 +335,4 @@ async def cmd_unpinall(msg: Message, ctx: AppContext) -> None:
         await msg.bot.unpin_all_chat_messages(msg.chat.id)
         await reply(msg, "📌 همه‌ی سنجاق‌ها برداشته شد.")
     except TelegramAPIError as e:
-        await reply(msg, telegram_error(e))
+        await notice(msg, telegram_error(e))

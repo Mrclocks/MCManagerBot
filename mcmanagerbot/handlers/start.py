@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hmac
+import re
 import time
 
 from aiogram import F, Router
@@ -10,6 +11,7 @@ from aiogram.types import CallbackQuery, Message
 
 from .. import menu
 from ..context import AppContext
+from ..core.perms import can
 from ..services import force_join
 from ..ui import ab, flash, kb, show
 from . import pay, tickets
@@ -27,8 +29,15 @@ async def send_home(event: Message | CallbackQuery, ctx: AppContext, role: str |
 
 
 @router.message(Command("start"))
-async def cmd_start(msg: Message, ctx: AppContext, role: str | None, state: FSMContext) -> None:
+async def cmd_start(msg: Message, ctx: AppContext, role: str | None, state: FSMContext,
+                    command: CommandObject) -> None:
     await state.clear()
+    arg = (command.args or "").strip()
+    if arg in ("feature", "bug", "pm"):              # deep links, e.g. from a group's quick reply buttons
+        return await tickets.section(msg, ctx, state, arg)
+    if re.fullmatch(r"gs-?\d+", arg) and can(role, "settings"):   # "⚙️ group settings" from /admin in a group
+        from .admin.groups_ui import group_screen
+        return await group_screen(msg, ctx, int(arg[2:]))
     await send_home(msg, ctx, role)
 
 
