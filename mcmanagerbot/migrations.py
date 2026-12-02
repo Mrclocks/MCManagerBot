@@ -272,4 +272,8 @@ MIGRATIONS: list[str] = [
         ELSE 'solved' END
         WHERE status = 'closed';
     """,
+    # ---- 9: a payment request is part of its conversation (its line shows the request and its live status) ------------
+    """
+    ALTER TABLE ticket_msgs ADD COLUMN req_id INTEGER;
+    """,
 ]

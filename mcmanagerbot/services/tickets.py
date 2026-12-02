@@ -31,7 +31,9 @@ from ..context import AppContext
 from ..core import jdate
 from ..core.htmlutil import Html, as_html, esc, fill, icon_html, plain
 from ..core.ticket_defaults import CATEGORIES, KINDS, PM_CATEGORY, text_key
+from ..core.utils import fmt_usd
 from ..ui import ab, kb, send
+from . import payreq
 
 log = logging.getLogger("mcmanagerbot.tickets")
 
@@ -133,7 +135,7 @@ def file_of(msg: Message) -> str | None:
 
 async def add_msg(ctx: AppContext, tid: int, sender: str, chat_id: int, message_id: int, preview: str,
                   admin_id: int | None = None, body: str = "", msg: Message | None = None,
-                  copies: list[int] | None = None, html: str | None = None) -> None:
+                  copies: list[int] | None = None, html: str | None = None, req_id: int | None = None) -> None:
     """Store a conversation message. With `msg` its type, file and formatted text are kept as well, so the whole
     conversation can be shown again (files included) even after the chat copies are gone.
     sender 'note' = an internal note of an admin: never sent, does not change the status."""
@@ -142,9 +144,9 @@ async def add_msg(ctx: AppContext, tid: int, sender: str, chat_id: int, message_
     if html is None:
         html = msg.html_text if msg and (msg.text or msg.caption) else ""
     ops = [("INSERT INTO ticket_msgs(ticket_id, sender, admin_id, chat_id, message_id, preview, body, created_at, "
-            "ctype, file_id, html, copies) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            "ctype, file_id, html, copies, req_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (tid, sender, admin_id, chat_id, message_id, preview, body, now, ctype, file_of(msg) if msg else None,
-             html[:3000], ",".join(map(str, copies or []))))]
+             html[:3000], ",".join(map(str, copies or [])), req_id))]
     if sender != "note":
         ops.append(("UPDATE tickets SET status=?, updated_at=?, reminded_at=NULL WHERE id=? AND status<>'closed'",
                     ("open" if sender == "user" else "answered", now, tid)))
@@ -510,8 +512,16 @@ async def _names(ctx: AppContext, rows) -> dict[int, str]:
     return out
 
 
-def _line(r, file_no: int | None) -> str:
+def pay_line(p) -> str:
+    """A payment request inside its conversation: number, amount, live status, and the admin's note."""
+    line = f"💳 <b>درخواست پرداخت #{p['id']}</b> · {fmt_usd(p['amount'])} · {payreq.STATUS_FA[p['status']]}"
+    return line + (f"\n{as_html(p['note'])}" if p["note"] else "")
+
+
+def _line(r, file_no: int | None, pays: dict | None = None) -> str:
     """One message inside its group: its file (with its number), then its text."""
+    if pays and r["req_id"] in pays:
+        return pay_line(pays[r["req_id"]])
     parts = []
     if r["ctype"] in LABELS:
         parts.append(f"{LABELS[r['ctype']]} {num(file_no)}" if file_no else
@@ -536,6 +546,7 @@ async def conversation(ctx: AppContext, tid: int, *, admin_view: bool, page: int
         return "<i>پیامی ثبت نشده.</i>", [], 0, 1
     names = await _names(ctx, rows)
     now = int(time.time())
+    pays = {p["id"]: p for p in await ctx.db.fetchall("SELECT * FROM pay_requests WHERE ticket_id=?", (tid,))}
     items = []                                   # (row, its line, its file or None)
     n_files = 0
     for r in rows:
@@ -543,7 +554,8 @@ async def conversation(ctx: AppContext, tid: int, *, admin_view: bool, page: int
         if r["ctype"] in LABELS and (r["file_id"] or r["message_id"]):
             n_files += 1
             file_no = n_files
-        items.append((r, _line(r, file_no), (file_no, r["id"], LABELS[r["ctype"]].split(" ")[0]) if file_no else None))
+        items.append((r, _line(r, file_no, pays),
+                      (file_no, r["id"], LABELS[r["ctype"]].split(" ")[0]) if file_no else None))
     pages: list[list] = []                       # newest page first
     cur: list = []
     size = 0

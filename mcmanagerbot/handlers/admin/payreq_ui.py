@@ -12,7 +12,7 @@ from ...core.htmlutil import Html, admin_html, as_html, esc
 from ...core.perms import can
 from ...core.utils import fmt_usd, parse_number
 from ...services import payreq, tickets
-from ...ui import ab, flash, kb, send, show
+from ...ui import ab, flash, kb, show
 from . import origins
 from .inbox_ui import back_cb as inbox_back
 from .guards import guard
@@ -145,8 +145,7 @@ async def cb_ok(cb: CallbackQuery, ctx: AppContext) -> None:
     r = await payreq.get(ctx, rid)
     await ctx.audit(cb.from_user.id, "payreq_approve", f"#{rid} {r['kind']} {r['amount']}")
     text = payreq.t(ctx, r["kind"], "approved", req_id=rid, amount=fmt_usd(r["amount"]))
-    markup = kb([ctx.buttons.make("home", "menu:home")])
-    await send(cb.bot, r["user_id"], text, markup, kind="keep")        # thank-you message to the user
+    await payreq.tell(cb.bot, ctx, r, text)                             # thank-you message to the user
     # the approved amount is now part of the bot's report (📊 آمار)
     total = await ctx.db.scalar("SELECT COALESCE(SUM(amount),0) FROM pay_requests WHERE status='paid' AND kind=?",
                                 (r["kind"],), 0)
@@ -177,9 +176,8 @@ async def in_reject(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -
     r = await payreq.get(ctx, rid)
     await ctx.audit(msg.from_user.id, "payreq_reject", f"#{rid}: {reason}")
     text = payreq.t(ctx, r["kind"], "rejected", req_id=rid, reason=Html(as_html(reason)))
-    markup = kb([payreq.btn(ctx, r["kind"], "resend", f"pay:paid:{rid}")],
-                [payreq.btn(ctx, r["kind"], "cancel", f"pay:cancel:{rid}")])
-    await send(msg.bot, r["user_id"], text, markup, kind="action")
+    await payreq.tell(msg.bot, ctx, r, text, [payreq.btn(ctx, r["kind"], "resend", f"pay:paid:{rid}")],
+                      [payreq.btn(ctx, r["kind"], "cancel", f"pay:cancel:{rid}")], kind="action")
     await payreq.refresh_cards(msg.bot, ctx, rid, f"❌ رد شد — {by(msg)}", final=True)
     await detail(msg, ctx, rid, origin)
 
@@ -199,7 +197,7 @@ async def cb_cancel_ok(cb: CallbackQuery, ctx: AppContext) -> None:
         r = await payreq.get(ctx, rid)
         await ctx.audit(cb.from_user.id, "payreq_cancel", f"#{rid}")
         text = payreq.t(ctx, r["kind"], "cancelled", req_id=rid)
-        await send(cb.bot, r["user_id"], text, kind="notice", ttl=86400)
+        await payreq.tell(cb.bot, ctx, r, text, kind="notice", ttl=86400)
         await payreq.refresh_cards(cb.bot, ctx, rid, f"🚫 لغو شد — {by(cb)}", final=True)
     await detail(cb, ctx, rid, origin)
 
@@ -311,13 +309,16 @@ async def send_request(msg: Message, ctx: AppContext, row, d: dict, note: str) -
     tid, amount = row["id"], d["cents"] / 100
     rid = await payreq.create(ctx, "support", row["user_id"], amount, ticket_id=tid, note=note,
                               network=d["network"], address=d["address"], created_by=msg.from_user.id)
-    r = await payreq.get(ctx, rid)
-    text, markup = await payreq.request_text(ctx, r), payreq.user_markup(ctx, r)
-    sent = await send(msg.bot, row["user_id"], text, markup, kind="action", ticket_id=tid, req_id=rid)
-    if sent is None:
+    # the request is part of the conversation (its line shows it with its live status) and reaches the user as the
+    # conversation's notification, with a "pay" button (also under the conversation's screen while it is unpaid)
+    await tickets.add_msg(ctx, tid, "admin", msg.chat.id, 0, f"💳 درخواست پرداخت {fmt_usd(amount)}",
+                          admin_id=msg.from_user.id, req_id=rid)
+    if not await payreq.notify_request(msg.bot, ctx, await payreq.get(ctx, rid)):
         await payreq.transition(ctx, rid, ("awaiting_payment",), "cancelled")
+        await ctx.db.batch([("DELETE FROM ticket_msgs WHERE req_id=?", (rid,)),
+                            ("UPDATE tickets SET status=?, updated_at=? WHERE id=?",
+                             (row["status"], row["updated_at"], tid))])
         return await flash(msg, "❌ ارسال نشد؛ کاربر ربات را بلاک کرده یا در دسترس نیست.")
-    await tickets.add_msg(ctx, tid, "admin", row["user_id"], sent.message_id, f"💳 درخواست پرداخت {fmt_usd(amount)}",
-                          admin_id=msg.from_user.id)
+    await tickets.retire_cards(msg.bot, ctx, tid)                    # answered: the cards leave the admins' chats
     await ctx.audit(msg.from_user.id, "payreq_create", f"#{rid} ticket #{tid} {amount}$")
     await flash(msg, f"✅ درخواست پرداخت #{rid} برای کاربر ارسال شد.", seconds=8)

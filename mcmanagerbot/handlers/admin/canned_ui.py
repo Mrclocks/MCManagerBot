@@ -7,7 +7,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
-from ...core.htmlutil import esc, plain, var_lines
+from ...core.htmlutil import esc, normalize_vars, plain, var_lines
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
@@ -62,7 +62,7 @@ async def in_new_body(msg: Message, ctx: AppContext, d: dict, state: FSMContext)
         return await ask(msg, state, "cn_new_body", "⚠️ متن پاسخ را بفرستید.", "adm:cn", title=d["title"])
     top = await ctx.db.scalar("SELECT MAX(sort) FROM canned", default=0) or 0
     cid = await ctx.db.execute("INSERT INTO canned(title, body, sort) VALUES(?,?,?)",
-                               (d["title"], msg.html_text[:3000], top + 10))
+                               (d["title"], normalize_vars(msg.html_text)[:3000], top + 10))
     await ctx.audit(msg.from_user.id, "canned_add", d["title"])
     await flash(msg, "✅ پاسخ آماده اضافه شد.", seconds=6)
     await item_screen(msg, ctx, cid)
@@ -112,5 +112,5 @@ async def in_title(msg: Message, ctx: AppContext, d: dict, state: FSMContext) ->
 @on_input("cn_body")
 async def in_body(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     if msg.text:
-        await ctx.db.execute("UPDATE canned SET body=? WHERE id=?", (msg.html_text[:3000], d["id"]))
+        await ctx.db.execute("UPDATE canned SET body=? WHERE id=?", (normalize_vars(msg.html_text)[:3000], d["id"]))
     await item_screen(msg, ctx, d["id"])

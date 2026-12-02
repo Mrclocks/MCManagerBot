@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
 from ...core.texts import TEXT_DEFS
-from ...core.htmlutil import esc, typed_html, var_lines
+from ...core.htmlutil import esc, normalize_vars, typed_html, unknown_vars, var_lines
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
@@ -93,11 +93,16 @@ async def in_edit(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> 
         await flash(msg, "⚠️ فقط متن (بدون عکس) بفرستید.")
     else:
         part = d.get("part", "all")
+        value = normalize_vars(typed_html(msg))            # (‹x› copied from the preview -> {x})
         if part == "all":
-            await ctx.texts.set(d["key"], typed_html(msg))
+            await ctx.texts.set(d["key"], value)
         else:
-            await ctx.texts.set_part(d["key"], part, typed_html(msg))
+            await ctx.texts.set_part(d["key"], part, value)
         await ctx.audit(msg.from_user.id, "text_edit", d["key"])
+        wrong = unknown_vars(value, TEXT_DEFS[d["key"]].variables)
+        if wrong:
+            await flash(msg, "⚠️ این شورت‌کدها برای این متن تعریف نشده‌اند و همان‌طور برای کاربر نمایش داده می‌شوند: "
+                        + "، ".join(f"<code>{{{esc(w)}}}</code>" for w in wrong), seconds=60)
     if d.get("ret"):                              # opened from the menu editor: go back there
         from .menu_editor import list_screen
         return await list_screen(msg, ctx, int(d["ret"]) or None)

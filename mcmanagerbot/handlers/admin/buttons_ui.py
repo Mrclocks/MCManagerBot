@@ -7,7 +7,7 @@ from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
 from ...core.buttons import BTN_DEFS, STYLE_ICON, STYLE_NAME, next_style
-from ...core.htmlutil import esc, icon_html, split_icon, var_lines
+from ...core.htmlutil import esc, icon_html, normalize_vars, split_icon, var_lines
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
@@ -73,7 +73,7 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
 async def in_label(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     text, emoji_id = split_icon(msg)
     if text:
-        await ctx.buttons.set_label(d["key"], text[:60])
+        await ctx.buttons.set_label(d["key"], normalize_vars(text)[:60])
         await ctx.buttons.set_emoji(d["key"], emoji_id)
     else:
         await flash(msg, "⚠️ متن خالی است.")

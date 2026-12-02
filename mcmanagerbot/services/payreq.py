@@ -21,11 +21,12 @@ from ..core import jdate
 from ..core.pay_defaults import PREFIX
 from ..core.htmlutil import as_html, esc
 from ..core.utils import fmt_usd
-from ..ui import ab, kb
+from ..ui import ab, kb, send
 
 log = logging.getLogger("mcmanagerbot.payreq")
 
 OPEN = ("awaiting_payment", "awaiting_receipt", "pending_review", "rejected")
+TO_PAY = ("awaiting_payment", "awaiting_receipt", "rejected")          # the payer still has something to do
 KIND_ICON = {"support": "💳", "donate": "💝"}
 KIND_FA = {"support": "درخواست پرداخت", "donate": "دونیت"}
 STATUS_FA = {"awaiting_payment": "⏳ منتظر پرداخت", "awaiting_receipt": "📎 منتظر رسید", "pending_review": "🔎 در انتظار تایید",
@@ -97,8 +98,7 @@ async def wallets_html(ctx: AppContext, r) -> str:
 # ---- user-facing request message --------------------------------------------------------
 async def request_text(ctx: AppContext, r) -> str:
     """The message the payer sees."""
-    note = f"\n📝 بابت: {as_html(r['note'])}" if r["note"] else ""
-    return t(ctx, r["kind"], "request", req_id=r["id"], amount=fmt_usd(r["amount"]), note_line_html=note,
+    return t(ctx, r["kind"], "request", req_id=r["id"], amount=fmt_usd(r["amount"]), note_line_html=note_line(r),
              wallets_html=await wallets_html(ctx, r))
 
 
@@ -107,7 +107,58 @@ def user_markup(ctx: AppContext, r) -> InlineKeyboardMarkup:
     last = [ctx.buttons.make("home", "menu:home")]
     if kind == "donate":             # a donation the user just started: back = choose another amount
         last.insert(0, ctx.buttons.make("back", f"pay:back:{rid}"))
+    elif r["ticket_id"]:             # a request under a conversation: back = that conversation
+        last.insert(0, ctx.buttons.make("back", f"tk:v:{r['ticket_id']}"))
     return kb([btn(ctx, kind, "paid", f"pay:paid:{rid}")], [btn(ctx, kind, "cancel", f"pay:cancel:{rid}")], last)
+
+
+def after_markup(ctx: AppContext, r, *rows) -> InlineKeyboardMarkup:
+    """Buttons under a payment message: `rows`, then the conversation it belongs to (if any) and the main menu."""
+    last = [ctx.buttons.make("home", "menu:home")]
+    if r["ticket_id"]:
+        last.insert(0, ctx.buttons.make("ticket_view", f"tk:v:{r['ticket_id']}"))
+    return kb(*rows, last)
+
+
+def note_line(r) -> str:
+    return f"\n📝 بابت: {as_html(r['note'])}" if r["note"] else ""
+
+
+def pay_button(ctx: AppContext, r):
+    return btn(ctx, r["kind"], "pay", f"pay:inv:{r['id']}", amount=fmt_usd(r["amount"]), req_id=r["id"])
+
+
+async def tell(bot: Bot, ctx: AppContext, r, text: str, *rows, kind: str = "keep", ttl: int | None = None) -> bool:
+    """Tell the payer something about a payment. A request under a conversation goes through the conversation: its
+    open screen is drawn again (the request's line shows the new status), or it becomes the conversation's ONE
+    notification. A donation is a message of its own (`kind`)."""
+    from . import tickets                                  # (tickets imports this module)
+    row = await tickets.get(ctx, r["ticket_id"]) if r["ticket_id"] else None
+    if row is None:
+        return await send(bot, r["user_id"], text, after_markup(ctx, r, *rows), kind=kind, ttl=ttl) is not None
+    if tickets.USER_LIVE is not None and await tickets.USER_LIVE(bot, ctx, row["id"], r["user_id"]):
+        return True
+    markup = kb(*rows, [ctx.buttons.make("ticket_view", f"tk:v:{row['id']}"),
+                        ctx.buttons.make("ticket_later", f"tk:later:{row['id']}")])
+    return await tickets._user_notice(bot, ctx, row, text, markup)
+
+
+async def notify_request(bot: Bot, ctx: AppContext, r) -> bool:
+    """A new request under a conversation: the conversation's notification, with the "pay" button."""
+    text = t(ctx, r["kind"], "notify", ticket_id=r["ticket_id"], req_id=r["id"], amount=fmt_usd(r["amount"]),
+             note_line_html=note_line(r))
+    return await tell(bot, ctx, r, text, [pay_button(ctx, r)])
+
+
+def status_text(ctx: AppContext, r) -> str:
+    """What a payment that can't be paid any more is at (opened from an old button)."""
+    if r["status"] == "pending_review":
+        return t(ctx, r["kind"], "receipt_received", req_id=r["id"])
+    if r["status"] == "paid":
+        return t(ctx, r["kind"], "approved", req_id=r["id"], amount=fmt_usd(r["amount"]))
+    if r["status"] in ("cancelled", "expired"):
+        return t(ctx, r["kind"], r["status"], req_id=r["id"])
+    return t(ctx, r["kind"], "gone")
 
 
 # ---- receipts ---------------------------------------------------------------------------

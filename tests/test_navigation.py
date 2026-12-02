@@ -107,7 +107,7 @@ async def test_back_returns_to_the_screen_it_came_from(h):
         # pagination / tabs, editor actions that redraw a related screen, toasts (tka:m) and sending a ready answer (it
         # returns to the conversation), and setting a bug stage are not "children"; a donation amount
         # creates a new invoice on every press (its own back chain is checked in test_donate)
-        wrong = [w for w in wrong if not w[0].startswith("pay:amt:") and not re.match(r"^(tka:l:|tka:m:|tka:qs:|tka:ss:|adm:cn:\d+:up|prq:l:|adm:mi:\d+:(up|down|join|style|noemoji)"
+        wrong = [w for w in wrong if not w[0].startswith("pay:amt:") and not re.match(r"^(tka:l:|tka:m:|tka:qs:|tka:ss:|pay:back:|adm:cn:\d+:up|prq:l:|adm:mi:\d+:(up|down|join|style|noemoji)"
                                                   r"|adm:wl:\d+:(up|down)|adm:ub:\w+:(style|noemoji|reset)"
                                                   r"|adm:tx:\w+:reset$)", w[1])]
         assert not wrong, wrong[:10]
