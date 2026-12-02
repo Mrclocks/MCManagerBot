@@ -28,6 +28,8 @@ STAGES = {
     "ask_amount": ("درخواست مبلغ دلخواه", V_MM),
     "bad_amount": ("مبلغ نامعتبر", V_MM),
     "request": ("فاکتور و آدرس پرداخت", V_REQ),
+    "notify": ("اعلان درخواست پرداخت در گفتگو (دکمه‌ی «پرداخت» زیرش می‌آید)",
+               {"ticket_id": "شماره‌ی گفتگو", **V_ID, "amount": "مبلغ", "note_line_html": "سطر توضیح (در صورت وجود)"}),
     "ask_receipt": ("درخواست رسید", {}),
     "receipt_bad": ("رسید نامعتبر", {}),
     "receipt_received": ("رسید دریافت شد", V_ID),
@@ -76,6 +78,7 @@ def _build() -> dict[str, dict[str, str]]:
     })
     rq = _common("درخواست پرداخت", "✅ پرداخت شما تایید شد (درخواست پرداخت #{req_id}). ممنون از شما 🙏")
     rq["request"] = "💳 <b>درخواست پرداخت</b> — #{req_id}\n\n💰 مبلغ: <b>{amount}</b>{note_line_html}\n\n" + _PAY
+    rq["notify"] = "💳 <b>درخواست پرداخت</b> برای گفتگوی #{ticket_id}\n💰 مبلغ: <b>{amount}</b>{note_line_html}"
     return {"dn": dn, "rq": rq}
 
 
@@ -89,9 +92,15 @@ def _register() -> None:
         btns = [BtnDef(f"{p}_paid", group, f"دکمه‌ی «پرداخت کردم» — {name}", "✅ پرداخت کردم", "success"),
                 BtnDef(f"{p}_cancel", group, f"دکمه‌ی «لغو» — {name}", "✖️ لغو", "danger"),
                 BtnDef(f"{p}_resend", group, f"دکمه‌ی «ارسال رسید جدید» — {name}", "📤 ارسال رسید جدید", "primary")]
+        if p == "rq":
+            btns.append(BtnDef("rq_pay", group, "دکمه‌ی «پرداخت» زیر اعلان و صفحه‌ی گفتگو", "💳 پرداخت {amount}",
+                               "primary", variables={"amount": "مبلغ (مثل $10)", "req_id": "شماره‌ی درخواست"}))
         if p == "dn":
             btns.append(BtnDef("dn_amount", group, "مبلغ پیشنهادی دونیت", "💲 {amount}",
                                variables={"amount": "مبلغ (مثل $5)"}))
+            btns.append(BtnDef("dn_continue", group, "ادامه‌ی دونیتِ پرداخت‌نشده (در صفحه‌ی دونیت)",
+                               "⏳ ادامه‌ی دونیت #{req_id} · {amount}", "primary",
+                               variables={"req_id": "شماره‌ی دونیت", "amount": "مبلغ"}))
             btns.append(BtnDef("dn_custom", group, "دکمه‌ی «مبلغ دلخواه»", "✍️ مبلغ دلخواه", "primary"))
         register_btn(*btns)
 

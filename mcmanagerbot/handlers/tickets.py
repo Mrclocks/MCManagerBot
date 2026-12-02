@@ -21,7 +21,7 @@ from .. import menu
 from ..context import AppContext
 from ..core.htmlutil import join_fit
 from ..core.ticket_defaults import CATEGORIES, PM_CATEGORY, has_categories
-from ..services import tickets
+from ..services import payreq, tickets
 from ..services.tickets import category_html, category_label, t
 from ..ui import flash, kb, send, show
 
@@ -214,12 +214,13 @@ async def my_tickets(event, ctx: AppContext, state: FSMContext, page: int = 0) -
     page = max(0, min(page, pages - 1))
     rows = await ctx.db.fetchall(
         "SELECT t.*, (SELECT COUNT(*) FROM ticket_msgs m WHERE m.ticket_id=t.id AND m.sender='admin' "
-        "AND m.id>t.user_seen) AS unread FROM tickets t WHERE t.user_id=? "
+        "AND m.id>t.user_seen) AS unread, (SELECT COUNT(*) FROM pay_requests p WHERE p.ticket_id=t.id "
+        "AND p.status IN ('awaiting_payment','awaiting_receipt','rejected')) AS to_pay FROM tickets t WHERE t.user_id=? "
         "ORDER BY (unread>0) DESC, (t.status='closed') ASC, t.updated_at DESC, t.id DESC LIMIT ? OFFSET ?",
         (uid, PAGE, page * PAGE))
     buttons = []
     for r in rows:
-        mark = f"🔔 {r['unread']}" if r["unread"] else DOT[r["status"]]
+        mark = f"🔔 {r['unread']}" if r["unread"] else "💳" if r["to_pay"] else DOT[r["status"]]
         cat = f" · {category_label(ctx, r['category'])}" if has_categories(r["kind"]) else ""
         buttons.append([InlineKeyboardButton(text=f"{mark} {tickets.KIND_ICON[r['kind']]} #{r['id']}{cat} · "
                                                   f"{(r['subject'] or '—')[:22]}",
@@ -271,6 +272,10 @@ async def render(ctx: AppContext, row, page: int = 0, seen: int | None = None, b
         pg.append(InlineKeyboardButton(text="⬇️ جدیدتر", callback_data=f"tk:vp:{row['id']}:{page - 1}"))
     if pg:
         rows.append(pg)
+    marks = ",".join("?" * len(payreq.TO_PAY))         # a request still to be paid: its "pay" button is always here
+    for r in await ctx.db.fetchall(f"SELECT * FROM pay_requests WHERE ticket_id=? AND status IN ({marks}) ORDER BY id",
+                                   (row["id"], *payreq.TO_PAY)):
+        rows.append([payreq.pay_button(ctx, r)])
     if row["status"] != "closed":
         rows.append([close_btn(ctx, row["id"])])
     else:

@@ -63,9 +63,10 @@ async def test_amount_rules_and_open_limit(h):
     assert not await req(h)
     for _ in range(3):
         await h.press("pay:amt:10")
-    await h.press("pay:open:donate")
-    assert "در انتظار دارید" in h.screen()[0]
+    await h.press("pay:open:donate")                              # unpaid donations can be continued from here
+    assert [c for c in callbacks(h) if c.startswith("pay:inv:")] == ["pay:inv:3", "pay:inv:2", "pay:inv:1"]
     await h.press("pay:amt:10")
+    assert "در انتظار دارید" in h.screen()[0] and "pay:inv:1" in callbacks(h)
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM pay_requests") == 3
 
 
@@ -88,7 +89,7 @@ async def test_reject_then_resend_and_cancel(h):
     assert (await req(h))["status"] == "rejected"
     notice = [d for d in sent_to(h, USER) if "تایید نشد" in d.get("text", "")][-1]
     assert {b["callback_data"] for row in notice["reply_markup"]["inline_keyboard"] for b in row} == {
-        "pay:paid:1", "pay:cancel:1"}
+        "pay:paid:1", "pay:cancel:1", "menu:home"}
     await h.press("pay:paid:1")
     await h.say("hash-654321")
     assert (await req(h))["status"] == "pending_review"
@@ -134,8 +135,12 @@ async def test_admin_sends_a_payment_request_under_a_conversation(h):
     await h.say("نصب ربات", uid=OWNER)
     r = await req(h)
     assert (r["kind"], r["ticket_id"], r["amount"], r["wallet_address"]) == ("support", 1, 25.0, TRON)
-    sent = [d for d in sent_to(h, USER) if "درخواست پرداخت" in d.get("text", "")][-1]
-    assert "نصب ربات" in sent["text"] and TRON in sent["text"]
+    last = [d for d in sent_to(h, USER) if "درخواست پرداخت #1" in d.get("text", "")][-1]
+    screen = last["text"]                                         # the user is on the conversation: it is redrawn
+    assert "نصب ربات" in screen and "منتظر پرداخت" in screen and "هرچه بفرستید" in screen
+    assert "pay:inv:1" in str(last["reply_markup"])               # the "pay" button stays under the conversation
+    await h.press("pay:inv:1")
+    assert "نصب ربات" in h.screen()[0] and TRON in h.screen()[0] and back_of(h) == "tk:v:1"
     await h.press("pay:paid:1")
     await h.say("tron-hash-1234")
     card = [d for d in sent_to(h, OWNER) if "درخواست پرداخت #1" in d.get("text", "")][-1]

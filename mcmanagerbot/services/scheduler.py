@@ -14,7 +14,6 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 
 from ..context import AppContext
-from ..ui import kb, send
 from . import payreq, tickets
 from .backup import make_backup_bytes
 
@@ -30,8 +29,7 @@ async def expire_payreqs(bot: Bot, ctx: AppContext, now: int) -> None:
                                    "ORDER BY id LIMIT 200", (*UNPAID, now - ttl)):
         if await payreq.transition(ctx, r["id"], UNPAID, "expired"):
             text = payreq.t(ctx, r["kind"], "expired", req_id=r["id"])
-            markup = kb([ctx.buttons.make("home", "menu:home")])
-            await send(bot, r["user_id"], text, markup, kind="notice", ttl=86400)
+            await payreq.tell(bot, ctx, await payreq.get(ctx, r["id"]), text, kind="notice", ttl=86400)
 
 
 async def cleanup(bot: Bot, ctx: AppContext, now: int) -> None:

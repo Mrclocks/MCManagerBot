@@ -181,10 +181,22 @@ def strip_icons(markup: InlineKeyboardMarkup | None) -> InlineKeyboardMarkup | N
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-_VAR = re.compile(r"\{(\w+)\}")
+# a shortcode: {name}. The text editor's preview shows shortcodes as ‹name›; a text built by copying that preview
+# carries them in that form, so ‹name› is a shortcode too (and is turned into {name} when a text is saved).
+_VAR = re.compile(r"\{(\w+)\}|‹(\w+)›")
 # a shortcode copied by tapping it is pasted as code: <code>{wallets_html}</code>. An HTML value (it carries its own
 # tags) can't live inside <code>/<pre>, so that wrapper is dropped around *_html shortcodes.
-_WRAPPED_HTML_VAR = re.compile(r"<(code|pre)>\s*(\{\w+_html\})\s*</\1>")
+_WRAPPED_HTML_VAR = re.compile(r"<(code|pre)>\s*(\{\w+_html\}|‹\w+_html›)\s*</\1>")
+
+
+def normalize_vars(text: str) -> str:
+    """‹name› (copied from a preview) -> {name}."""
+    return re.sub(r"‹(\w+)›", r"{\1}", text)
+
+
+def unknown_vars(text: str, known) -> list[str]:
+    """Shortcodes in `text` that are not among `known` (a typo would be sent to users as it is)."""
+    return sorted({a or b for a, b in _VAR.findall(text)} - set(known))
 
 
 def fill(template: str, **values: object) -> str:
@@ -195,4 +207,8 @@ def fill(template: str, **values: object) -> str:
         for k, v in values.items()
     }
     template = _WRAPPED_HTML_VAR.sub(r"\2", template)
-    return _VAR.sub(lambda m: str(prepared[m[1]]) if m[1] in prepared else m[0], template)
+
+    def put(m):
+        name = m[1] or m[2]
+        return str(prepared[name]) if name in prepared else m[0]
+    return _VAR.sub(put, template)
