@@ -5,7 +5,8 @@ import logging
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import (BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeChat, BotCommandScopeDefault,
+from aiogram.types import (BotCommand, BotCommandScopeAllChatAdministrators, BotCommandScopeAllGroupChats,
+                           BotCommandScopeAllPrivateChats, BotCommandScopeChat, BotCommandScopeDefault,
                            MenuButtonCommands)
 
 log = logging.getLogger("mcmanagerbot.commands")
@@ -19,6 +20,34 @@ COMMANDS_FA = {
     "mytickets": "📨 پیام‌های من و وضعیت آن‌ها",
     "help": "❓ راهنمای استفاده از ربات",
     "cancel": "✖️ لغو عملیات جاری و بازگشت به منو",
+}
+# groups: what every member sees, and what the group's admins see
+GROUP_FA = {
+    "rules": "📜 قوانین گروه",
+    "notes": "📝 یادداشت‌ها",
+    "filters": "🔁 فیلترها",
+    "warns": "⚠️ اخطارهای من / کاربر",
+    "report": "🚨 گزارش پیام به مدیران (ریپلای)",
+    "id": "🆔 آیدی",
+    "help": "❓ راهنمای دستورهای گروه",
+}
+GROUP_ADMIN_FA = {
+    "ban": "🚫 مسدود کردن (ریپلای / یوزرنیم)",
+    "tban": "⏳ مسدود موقت، مثلاً 1d",
+    "unban": "✅ رفع مسدودی",
+    "mute": "🔇 بی‌صدا کردن",
+    "tmute": "⏳ بی‌صدا موقت، مثلاً 2h",
+    "unmute": "🔊 رفع بی‌صدایی",
+    "kick": "👢 اخراج",
+    "warn": "⚠️ اخطار",
+    "unwarn": "↩️ حذف آخرین اخطار",
+    "del": "🗑 حذف پیام (ریپلای)",
+    "purge": "🧹 حذف پیام‌ها از ریپلای تا اینجا",
+    "pin": "📌 سنجاق (ریپلای)",
+    "lock": "🔒 قفل نوع پیام",
+    "unlock": "🔓 باز کردن قفل",
+    "settings": "⚙️ تنظیمات گروه",
+    **GROUP_FA,
 }
 ADMIN_FA = {"admin": "🛠 پنل مدیریت (پیام‌ها، پرداخت‌ها، تنظیمات)", "inbox": "📥 صندوق گفتگوها و پرداخت‌های منتظر"}
 
@@ -39,6 +68,8 @@ async def apply_defaults(bot: Bot) -> None:
     """Defaults for everyone, plus the 'Menu' button."""
     for scope in (BotCommandScopeDefault(), BotCommandScopeAllPrivateChats()):
         await bot.set_my_commands(user_commands(), scope=scope)
+    await bot.set_my_commands(_cmds(GROUP_FA), scope=BotCommandScopeAllGroupChats())
+    await bot.set_my_commands(_cmds(GROUP_ADMIN_FA), scope=BotCommandScopeAllChatAdministrators())
     await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
 
 

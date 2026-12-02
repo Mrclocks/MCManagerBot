@@ -276,4 +276,61 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE ticket_msgs ADD COLUMN req_id INTEGER;
     """,
+    # ---- 10: group management (Rose-like): groups, members seen, warnings, notes, filters, blocklist, captcha ---------
+    """
+    CREATE TABLE groups (
+        chat_id   INTEGER PRIMARY KEY,
+        title     TEXT NOT NULL DEFAULT '',
+        added_by  INTEGER,
+        added_at  INTEGER NOT NULL,
+        conf      TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE TABLE group_members (
+        chat_id     INTEGER NOT NULL,
+        user_id     INTEGER NOT NULL,
+        username    TEXT,
+        first_name  TEXT NOT NULL DEFAULT '',
+        last_seen   INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, user_id)
+    );
+    CREATE INDEX idx_gmembers_username ON group_members(chat_id, username COLLATE NOCASE);
+    CREATE TABLE group_warns (
+        id        INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id   INTEGER NOT NULL,
+        user_id   INTEGER NOT NULL,
+        reason    TEXT NOT NULL DEFAULT '',
+        by_id     INTEGER,
+        ts        INTEGER NOT NULL
+    );
+    CREATE INDEX idx_gwarns ON group_warns(chat_id, user_id);
+    CREATE TABLE group_notes (
+        chat_id  INTEGER NOT NULL,
+        name     TEXT NOT NULL,
+        html     TEXT NOT NULL DEFAULT '',
+        ctype    TEXT,
+        file_id  TEXT,
+        PRIMARY KEY (chat_id, name)
+    );
+    CREATE TABLE group_filters (
+        chat_id  INTEGER NOT NULL,
+        keyword  TEXT NOT NULL,
+        html     TEXT NOT NULL DEFAULT '',
+        ctype    TEXT,
+        file_id  TEXT,
+        PRIMARY KEY (chat_id, keyword)
+    );
+    CREATE TABLE group_blocklist (
+        chat_id  INTEGER NOT NULL,
+        word     TEXT NOT NULL,
+        PRIMARY KEY (chat_id, word)
+    );
+    CREATE TABLE group_captcha (
+        chat_id     INTEGER NOT NULL,
+        user_id     INTEGER NOT NULL,
+        message_id  INTEGER,
+        deadline    INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, user_id)
+    );
+    CREATE INDEX idx_gcaptcha_due ON group_captcha(deadline);
+    """,
 ]

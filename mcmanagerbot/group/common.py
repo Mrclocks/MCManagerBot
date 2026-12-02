@@ -1,0 +1,297 @@
+"""Shared helpers for group management: who is an admin there, who a command is about, durations, actions."""
+from __future__ import annotations
+
+import logging
+import re
+import time
+from dataclasses import dataclass
+
+from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.types import ChatPermissions, Message, User
+
+from ..context import AppContext
+from ..core.htmlutil import esc
+from ..core.utils import ascii_digits
+from .store import Groups
+
+log = logging.getLogger("mcmanagerbot.group")
+
+GROUP_TYPES = ("group", "supergroup")
+PREFIX = "/!"                                   # commands work as /ban and !ban
+ADMIN_TTL = 300                                 # seconds an admin lookup is trusted
+ANON_ADMIN = 1087968824                         # @GroupAnonymousBot (an admin posting as the group)
+
+RIGHTS_FA = {
+    "can_restrict_members": "محدود کردن اعضا",
+    "can_delete_messages": "حذف پیام",
+    "can_pin_messages": "سنجاق کردن پیام",
+    "can_change_info": "تغییر اطلاعات گروه",
+    "can_invite_users": "دعوت کاربران",
+    "can_promote_members": "افزودن مدیر",
+}
+
+
+def groups(ctx: AppContext) -> Groups:
+    g = ctx.__dict__.get("_groups")
+    if g is None:
+        g = Groups(ctx)
+        ctx.__dict__["_groups"] = g
+    return g
+
+
+# ---- admins ---------------------------------------------------------------------------------------------
+_members: dict[tuple[int, int], tuple[float, object]] = {}
+
+
+def forget_admins(chat_id: int | None = None) -> None:
+    if chat_id is None:
+        _members.clear()
+    else:
+        for k in [k for k in _members if k[0] == chat_id]:
+            _members.pop(k, None)
+
+
+async def member(bot: Bot, chat_id: int, user_id: int):
+    key = (chat_id, user_id)
+    hit = _members.get(key)
+    if hit and time.monotonic() - hit[0] < ADMIN_TTL:
+        return hit[1]
+    try:
+        m = await bot.get_chat_member(chat_id, user_id)
+    except TelegramAPIError as e:
+        log.debug("get_chat_member %s/%s failed: %s", chat_id, user_id, e)
+        return None
+    if len(_members) > 20000:
+        _members.clear()
+    _members[key] = (time.monotonic(), m)
+    return m
+
+
+def _has(m, right: str | None) -> bool:
+    if m is None:
+        return False
+    if m.status == "creator":
+        return True
+    if m.status != "administrator":
+        return False
+    return right is None or bool(getattr(m, right, False))
+
+
+async def is_admin(bot: Bot, chat_id: int, user_id: int, right: str | None = None) -> bool:
+    return _has(await member(bot, chat_id, user_id), right)
+
+
+def anonymous_admin(msg: Message) -> bool:
+    """The message was sent by an admin "as the group" (anonymous admin)."""
+    return msg.sender_chat is not None and msg.sender_chat.id == msg.chat.id
+
+
+async def sender_is_admin(msg: Message, right: str | None = None) -> bool:
+    if anonymous_admin(msg):
+        return True
+    if msg.from_user is None or msg.sender_chat is not None:
+        return False
+    return await is_admin(msg.bot, msg.chat.id, msg.from_user.id, right)
+
+
+async def require(msg: Message, right: str | None = None) -> bool:
+    """The command may only be used by a group admin (with this right). Tells the sender if not."""
+    if await sender_is_admin(msg, right):
+        if right and not await is_admin(msg.bot, msg.chat.id, msg.bot.id, right):
+            await reply(msg, f"⚠️ ربات دسترسی «{RIGHTS_FA.get(right, right)}» را ندارد. "
+                             "لطفاً آن را در تنظیمات مدیران گروه به ربات بدهید.")
+            return False
+        return True
+    if await sender_is_admin(msg):
+        await reply(msg, f"⛔️ برای این کار به دسترسی «{RIGHTS_FA.get(right, right)}» نیاز دارید.")
+    else:
+        await reply(msg, "⛔️ این دستور فقط برای مدیران گروه است.")
+    return False
+
+
+# ---- text helpers ----------------------------------------------------------------------------------------
+def mention(user_id: int, name: str | None) -> str:
+    return f'<a href="tg://user?id={user_id}">{esc(name or user_id)}</a>'
+
+
+def user_mention(user: User) -> str:
+    return mention(user.id, user.full_name)
+
+
+async def reply(msg: Message, text: str, **kw) -> Message | None:
+    try:
+        return await msg.reply(text, **kw)
+    except TelegramBadRequest:                      # the message to reply to is already gone
+        try:
+            return await msg.bot.send_message(msg.chat.id, text, **kw)
+        except TelegramAPIError as e:
+            log.warning("cannot send to group %s: %s", msg.chat.id, e)
+    except TelegramAPIError as e:
+        log.warning("cannot send to group %s: %s", msg.chat.id, e)
+    return None
+
+
+async def delete(bot: Bot, chat_id: int, message_id: int | None) -> bool:
+    if not message_id:
+        return False
+    try:
+        return bool(await bot.delete_message(chat_id, message_id))
+    except TelegramAPIError:
+        return False
+
+
+def fill(template: str, user: User, chat_title: str, count: int | None = None) -> str:
+    values = {
+        "first": esc(user.first_name or ""),
+        "last": esc(user.last_name or ""),
+        "fullname": esc(user.full_name),
+        "username": f"@{esc(user.username)}" if user.username else user_mention(user),
+        "mention": user_mention(user),
+        "id": str(user.id),
+        "chatname": esc(chat_title or ""),
+        "count": str(count) if count is not None else "",
+    }
+    return re.sub(r"\{(\w+)\}", lambda m: values.get(m.group(1), m.group(0)), template)
+
+
+def command_html(msg: Message) -> str:
+    """The formatted text after the command."""
+    html_text = msg.html_text if (msg.text or msg.caption) else ""
+    return re.sub(r"^\s*[/!]\S+[ \t]*\n?", "", html_text, count=1).strip()
+
+
+# ---- durations -------------------------------------------------------------------------------------------
+_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800,
+          "ث": 1, "د": 60, "س": 3600, "ر": 86400, "ه": 604800}
+_DURATION = re.compile(r"^(\d+)\s*([smhdwثدسره])$", re.I)
+
+
+def parse_duration(token: str | None) -> int | None:
+    """'30m' / '2h' / '1d' / '1w' (also Persian digits) -> seconds; None if it is not a duration."""
+    if not token:
+        return None
+    m = _DURATION.match(ascii_digits(token.strip()))
+    if not m:
+        return None
+    return int(m.group(1)) * _UNITS[m.group(2).lower()]
+
+
+def human_duration(seconds: int) -> str:
+    if not seconds:
+        return "همیشه"
+    for unit, name in ((604800, "هفته"), (86400, "روز"), (3600, "ساعت"), (60, "دقیقه")):
+        if seconds % unit == 0:
+            return f"{seconds // unit} {name}"
+    return f"{seconds} ثانیه"
+
+
+def until(seconds: int) -> int | None:
+    """Telegram treats less than 30 seconds or more than 366 days as forever."""
+    if not seconds:
+        return None
+    return int(time.time()) + max(seconds, 35)
+
+
+# ---- the user a command is about ---------------------------------------------------------------------------
+@dataclass
+class Target:
+    id: int
+    name: str
+    is_bot: bool = False
+
+    @property
+    def mention(self) -> str:
+        return mention(self.id, self.name)
+
+
+async def target(msg: Message, ctx: AppContext, args: str | None) -> tuple[Target | None, str]:
+    """Who the command is about: the replied-to person, a text-mention, an @username or a numeric id.
+    Returns (target, the rest of the arguments)."""
+    words = (args or "").split(maxsplit=1)
+    first, rest = (words[0] if words else ""), (words[1] if len(words) > 1 else "")
+    for ent in msg.entities or []:
+        if ent.type == "text_mention" and ent.user:
+            text = msg.text or ""
+            after = text[ent.offset + ent.length:].strip() if len(text) >= ent.offset + ent.length else rest
+            return Target(ent.user.id, ent.user.full_name, ent.user.is_bot), after
+    if first.startswith("@") and len(first) > 1:
+        found = await groups(ctx).by_username(msg.chat.id, first)
+        if found:
+            return Target(found[0], found[1]), rest
+        await reply(msg, f"⚠️ کاربر {esc(first)} را نمی‌شناسم. روی پیامش ریپلای کنید یا آیدی عددی‌اش را بفرستید.")
+        return None, rest
+    num = ascii_digits(first)
+    if num.isdigit() and len(num) >= 5:
+        uid = int(num)
+        return Target(uid, await groups(ctx).name_of(msg.chat.id, uid) or num), rest
+    r = msg.reply_to_message
+    # in a forum every message "replies" to its topic's first service message: that is not a real reply
+    if r is not None and r.from_user is not None and r.sender_chat is None and not r.forum_topic_created:
+        return Target(r.from_user.id, r.from_user.full_name, r.from_user.is_bot), (args or "").strip()
+    await reply(msg, "⚠️ روی پیام کاربر ریپلای کنید یا یوزرنیم / آیدی عددی‌اش را بعد از دستور بنویسید.")
+    return None, (args or "").strip()
+
+
+async def protected(msg: Message, t: Target) -> bool:
+    """Admins, the bot itself and the sender can't be punished. Tells the sender."""
+    if t.id == msg.bot.id:
+        await reply(msg, "😅 نمی‌توانم با خودم این کار را بکنم.")
+        return True
+    if msg.from_user and t.id == msg.from_user.id and not anonymous_admin(msg):
+        await reply(msg, "🤔 نمی‌توانید این کار را روی خودتان انجام دهید.")
+        return True
+    if t.id == ANON_ADMIN or await is_admin(msg.bot, msg.chat.id, t.id):
+        await reply(msg, "🛡 این کاربر مدیر گروه است و نمی‌توان او را محدود کرد.")
+        return True
+    return False
+
+
+# ---- actions ---------------------------------------------------------------------------------------------
+MUTED = ChatPermissions(can_send_messages=False, can_send_audios=False, can_send_documents=False,
+                        can_send_photos=False, can_send_videos=False, can_send_video_notes=False,
+                        can_send_voice_notes=False, can_send_polls=False, can_send_other_messages=False,
+                        can_add_web_page_previews=False)
+OPEN = ChatPermissions(can_send_messages=True, can_send_audios=True, can_send_documents=True, can_send_photos=True,
+                       can_send_videos=True, can_send_video_notes=True, can_send_voice_notes=True,
+                       can_send_polls=True, can_send_other_messages=True, can_add_web_page_previews=True)
+
+
+async def group_permissions(bot: Bot, chat_id: int) -> ChatPermissions:
+    """The group's own default permissions (an unmuted member gets exactly these)."""
+    try:
+        chat = await bot.get_chat(chat_id)
+        if getattr(chat, "permissions", None):
+            return chat.permissions
+    except TelegramAPIError:
+        pass
+    return OPEN
+
+
+async def punish(bot: Bot, chat_id: int, user_id: int, mode: str, seconds: int = 0) -> None:
+    """ban / mute / kick. Raises TelegramAPIError when Telegram refuses."""
+    if mode == "ban":
+        await bot.ban_chat_member(chat_id, user_id, until_date=until(seconds))
+    elif mode == "mute":
+        await bot.restrict_chat_member(chat_id, user_id, MUTED, until_date=until(seconds),
+                                       use_independent_chat_permissions=True)
+    elif mode == "kick":
+        await bot.ban_chat_member(chat_id, user_id)
+        await bot.unban_chat_member(chat_id, user_id, only_if_banned=True)
+    forget_admins(chat_id)
+
+
+MODE_FA = {"ban": "مسدود (بن)", "mute": "بی‌صدا (میوت)", "kick": "اخراج (کیک)", "delete": "فقط حذف پیام",
+           "warn": "اخطار"}
+MODE_DONE = {"ban": "🚫 مسدود شد", "mute": "🔇 بی‌صدا شد", "kick": "👢 از گروه اخراج شد"}
+
+
+def telegram_error(e: TelegramAPIError) -> str:
+    text = str(getattr(e, "message", e))
+    if "not enough rights" in text or "CHAT_ADMIN_REQUIRED" in text or "rights" in text:
+        return "⚠️ ربات دسترسی کافی ندارد. ربات را مدیر گروه کنید و دسترسی لازم را بدهید."
+    if "user is an administrator" in text or "can't remove chat owner" in text:
+        return "🛡 این کاربر مدیر گروه است."
+    if "user not found" in text or "PARTICIPANT_ID_INVALID" in text:
+        return "⚠️ این کاربر در گروه پیدا نشد."
+    return f"⚠️ تلگرام نپذیرفت: <code>{esc(text[:200])}</code>"

@@ -1,0 +1,250 @@
+"""Locks (content types non-admins may not send), anti-flood, and the watcher every ordinary message goes through."""
+from __future__ import annotations
+
+import re
+import time
+from collections import deque
+
+from aiogram import Router
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command, CommandObject
+from aiogram.types import Message
+
+from ..context import AppContext
+from ..core.htmlutil import esc
+from ..core.utils import ascii_digits
+from .common import (MODE_DONE, MODE_FA, PREFIX, Target, delete, groups, human_duration, log, punish, reply, require,
+                     sender_is_admin, telegram_error)
+from .content import blocked_word, run_filters, show_note
+
+router = Router(name="group-protect")      # commands
+watch = Router(name="group-watch")         # every other message (must be the last group router)
+
+LOCKS: dict[str, str] = {
+    "all": "همه‌ی پیام‌ها",
+    "text": "متن",
+    "link": "لینک",
+    "forward": "فوروارد",
+    "photo": "عکس",
+    "video": "ویدیو",
+    "gif": "گیف",
+    "sticker": "استیکر",
+    "voice": "ویس",
+    "videonote": "ویدیو مسیج",
+    "audio": "آهنگ",
+    "document": "فایل",
+    "poll": "نظرسنجی",
+    "contact": "شماره تماس",
+    "location": "موقعیت مکانی",
+    "game": "بازی",
+    "inline": "ربات‌های اینلاین",
+    "mention": "منشن (@)",
+    "bots": "افزودن ربات",
+    "english": "متن انگلیسی",
+    "emoji": "ایموجی پریمیوم",
+}
+ALIASES = {"url": "link", "links": "link", "fwd": "forward", "forwards": "forward", "stickers": "sticker",
+           "animation": "gif", "file": "document", "files": "document", "bot": "bots", "music": "audio",
+           "photos": "photo", "videos": "video", "voices": "voice", "polls": "poll", "media": "media",
+           "لینک": "link", "فوروارد": "forward", "عکس": "photo", "ویدیو": "video", "گیف": "gif",
+           "استیکر": "sticker", "ویس": "voice", "فایل": "document", "ربات": "bots", "همه": "all"}
+MEDIA_LOCKS = ("photo", "video", "gif", "sticker", "voice", "videonote", "audio", "document")
+_LINK = re.compile(r"(https?://|www\.|t\.me/|telegram\.me/|\b[\w-]+\.(com|ir|org|net|me|io|xyz|info)\b)", re.I)
+_LATIN = re.compile(r"[A-Za-z]{3,}")
+
+
+def _parse_locks(args: str | None) -> tuple[list[str], list[str]]:
+    good, bad = [], []
+    for w in re.split(r"[\s,،]+", (args or "").lower()):
+        if not w:
+            continue
+        w = ALIASES.get(w, w)
+        if w == "media":
+            good += list(MEDIA_LOCKS)
+        elif w in LOCKS:
+            good.append(w)
+        else:
+            bad.append(w)
+    return list(dict.fromkeys(good)), bad
+
+
+def _lock_list() -> str:
+    return " ".join(f"<code>{k}</code>" for k in LOCKS) + " <code>media</code>"
+
+
+@router.message(Command("lock", prefix=PREFIX))
+async def cmd_lock(msg: Message, ctx: AppContext, command: CommandObject) -> None:
+    if not await require(msg, "can_delete_messages"):
+        return
+    good, bad = _parse_locks(command.args)
+    if not good:
+        await reply(msg, "⚠️ مثال: <code>/lock link sticker forward</code>\nقفل‌ها: " + _lock_list())
+        return
+    g = groups(ctx)
+    locks = list(dict.fromkeys(await g.get(msg.chat.id, "locks") + good))
+    await g.set(msg.chat.id, locks=locks)
+    text = "🔒 قفل شد: " + "، ".join(LOCKS[k] for k in good)
+    if bad:
+        text += "\n⚠️ ناشناخته: " + "، ".join(esc(b) for b in bad)
+    await reply(msg, text)
+
+
+@router.message(Command("unlock", prefix=PREFIX))
+async def cmd_unlock(msg: Message, ctx: AppContext, command: CommandObject) -> None:
+    if not await require(msg, "can_delete_messages"):
+        return
+    good, _ = _parse_locks(command.args)
+    if not good:
+        await reply(msg, "⚠️ مثال: <code>/unlock link</code>\nقفل‌ها: " + _lock_list())
+        return
+    g = groups(ctx)
+    await g.set(msg.chat.id, locks=[k for k in await g.get(msg.chat.id, "locks") if k not in good])
+    await reply(msg, "🔓 باز شد: " + "، ".join(LOCKS[k] for k in good))
+
+
+@router.message(Command("locks", prefix=PREFIX))
+async def cmd_locks(msg: Message, ctx: AppContext) -> None:
+    locks = await groups(ctx).get(msg.chat.id, "locks")
+    lines = ["🔐 <b>قفل‌های گروه</b>"] + [f"{'🔒' if k in locks else '🔓'} {v} — <code>{k}</code>" for k, v in LOCKS.items()]
+    lines.append("\n<code>/lock نوع</code> · <code>/unlock نوع</code> (مدیران قفل‌ها را دور می‌زنند)")
+    await reply(msg, "\n".join(lines))
+
+
+@router.message(Command("setflood", "flood", prefix=PREFIX))
+async def cmd_setflood(msg: Message, ctx: AppContext, command: CommandObject) -> None:
+    g = groups(ctx)
+    arg = ascii_digits((command.args or "").strip().lower())
+    if not arg:
+        conf = await g.conf(msg.chat.id)
+        state = f"<b>{conf['flood_limit']}</b> پیام در {FLOOD_WINDOW} ثانیه" if conf["flood_limit"] else "<b>خاموش</b>"
+        await reply(msg, f"🌊 ضد فلود: {state} · برخورد: <b>{MODE_FA[conf['flood_mode']]}</b>\n"
+                         "تنظیم: <code>/setflood 7</code> · خاموش: <code>/setflood off</code> · "
+                         "برخورد: <code>/setfloodmode mute|kick|ban</code>")
+        return
+    if not await require(msg, "can_restrict_members"):
+        return
+    if arg in ("off", "0", "no", "خاموش"):
+        await g.set(msg.chat.id, flood_limit=0)
+        await reply(msg, "✅ ضد فلود خاموش شد.")
+        return
+    if not arg.isdigit() or not 3 <= int(arg) <= 50:
+        await reply(msg, "⚠️ یک عدد بین ۳ تا ۵۰ بفرستید یا <code>off</code>.")
+        return
+    await g.set(msg.chat.id, flood_limit=int(arg))
+    await reply(msg, f"✅ ضد فلود: بیش از <b>{arg}</b> پیام در {FLOOD_WINDOW} ثانیه ← "
+                     f"{MODE_FA[await g.get(msg.chat.id, 'flood_mode')]}")
+
+
+@router.message(Command("setfloodmode", "floodmode", prefix=PREFIX))
+async def cmd_floodmode(msg: Message, ctx: AppContext, command: CommandObject) -> None:
+    if not await require(msg, "can_restrict_members"):
+        return
+    mode = (command.args or "").strip().lower()
+    if mode not in ("ban", "mute", "kick"):
+        await reply(msg, "⚠️ <code>/setfloodmode mute</code> یا <code>kick</code> یا <code>ban</code>")
+        return
+    await groups(ctx).set(msg.chat.id, flood_mode=mode)
+    await reply(msg, f"✅ برخورد با فلود: <b>{MODE_FA[mode]}</b>")
+
+
+# ---- the watcher -------------------------------------------------------------------------------------------
+FLOOD_WINDOW = 10                               # seconds
+_flood: dict[tuple[int, int], deque] = {}
+
+
+def flooding(chat_id: int, user_id: int, limit: int, now: float | None = None) -> bool:
+    now = time.monotonic() if now is None else now
+    q = _flood.setdefault((chat_id, user_id), deque())
+    q.append(now)
+    while q and now - q[0] > FLOOD_WINDOW:
+        q.popleft()
+    if len(_flood) > 20000:
+        _flood.clear()
+    if len(q) > limit:
+        q.clear()
+        return True
+    return False
+
+
+def broken_lock(msg: Message, locks: list[str]) -> str | None:
+    """The first lock this message breaks."""
+    if not locks:
+        return None
+    if "all" in locks:
+        return "all"
+    text = msg.text or msg.caption or ""
+    checks = {
+        "text": bool(msg.text),
+        "forward": msg.forward_origin is not None,
+        "photo": bool(msg.photo), "video": msg.video is not None, "gif": msg.animation is not None,
+        "sticker": msg.sticker is not None, "voice": msg.voice is not None, "videonote": msg.video_note is not None,
+        "audio": msg.audio is not None, "document": msg.document is not None and msg.animation is None,
+        "poll": msg.poll is not None, "contact": msg.contact is not None,
+        "location": msg.location is not None or msg.venue is not None, "game": msg.game is not None,
+        "inline": msg.via_bot is not None,
+        "english": bool(_LATIN.search(re.sub(r"(https?://\S+|@\w+|/\w+)", "", text))),
+    }
+    ents = (msg.entities or []) + (msg.caption_entities or [])
+    checks["link"] = any(e.type in ("url", "text_link") for e in ents) or bool(_LINK.search(text))
+    checks["mention"] = any(e.type in ("mention", "text_mention") for e in ents)
+    checks["emoji"] = any(e.type == "custom_emoji" for e in ents)
+    for k in locks:
+        if checks.get(k):
+            return k
+    return None
+
+
+async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, mode: str) -> None:
+    await delete(msg.bot, msg.chat.id, msg.message_id)
+    user = msg.from_user
+    if mode == "delete" or user is None or msg.sender_chat is not None:
+        return
+    t = Target(user.id, user.full_name)
+    if mode == "warn":
+        from .moderation import give_warn
+        await give_warn(msg, ctx, t, f"کلمه‌ی ممنوع: {word}", None)
+        return
+    try:
+        await punish(msg.bot, msg.chat.id, user.id, mode)
+        await msg.bot.send_message(msg.chat.id, f"{t.mention} {MODE_DONE[mode]} (کلمه‌ی ممنوع).")
+    except TelegramAPIError as e:
+        log.info("blocklist action failed: %s", e)
+
+
+@watch.message()
+async def on_message(msg: Message, ctx: AppContext) -> None:
+    g = groups(ctx)
+    chat_id = msg.chat.id
+    if msg.from_user and msg.sender_chat is None:
+        await g.seen(chat_id, msg.from_user)
+    if msg.is_automatic_forward:                 # a post of the linked channel
+        return
+    conf = await g.conf(chat_id)
+    text = msg.text or msg.caption or ""
+    admin = await sender_is_admin(msg)
+    if not admin:
+        lock = broken_lock(msg, conf["locks"])
+        if lock:
+            await delete(msg.bot, chat_id, msg.message_id)
+            return
+        if text and (word := await blocked_word(ctx, chat_id, text)):
+            await _blocklist_hit(msg, ctx, word, conf["blocklist_mode"])
+            return
+        if conf["flood_limit"] and msg.from_user and msg.sender_chat is None and \
+                flooding(chat_id, msg.from_user.id, conf["flood_limit"]):
+            user = msg.from_user
+            mode = conf["flood_mode"]
+            try:
+                await punish(msg.bot, chat_id, user.id, mode, 3600 if mode == "mute" else 0)
+                extra = f" برای {human_duration(3600)}" if mode == "mute" else ""
+                await msg.bot.send_message(chat_id, f"🌊 {Target(user.id, user.full_name).mention} به خاطر ارسال پشت‌سرهم "
+                                                    f"{MODE_DONE[mode]}{extra}.")
+            except TelegramAPIError as e:
+                await reply(msg, telegram_error(e))
+            return
+    if not text:
+        return
+    m = re.match(r"^#([\w\-]{1,40})", text)
+    if m and await show_note(msg, ctx, m.group(1)):
+        return
+    await run_filters(msg, ctx, text)
