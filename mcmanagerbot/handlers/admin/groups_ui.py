@@ -9,12 +9,12 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
-from ...core.htmlutil import esc, normalize_vars, typed_html, unknown_vars, var_lines
+from ...core.htmlutil import esc, join_fit, normalize_vars, preview, typed_html, unknown_vars, var_lines
 from ...core.utils import ascii_digits
 from ...group.render import length_problem
 from ...group.common import RIGHTS_FA, groups, human_duration, parse_duration
 from ...group.content import add_words, remove_words, split_words
-from ...group.protect import FLOOD_WINDOW, LOCKS, MEDIA_LOCKS
+from ...group.protect import FLOOD_MIN, FLOOD_WINDOW, LOCKS, MEDIA_LOCKS
 from ...group.store import DEFAULT_BLOCKLIST, DEFAULT_CONF
 from ...ui import ab, flash, kb, show
 from .guards import guard
@@ -109,7 +109,10 @@ def step(key: str, cur, direction: int):
     kind, _, opts, _ = SPEC[key]
     if kind == "num":
         lo, hi = opts
-        return max(lo, min(hi, int(cur) + direction))
+        new = max(lo, min(hi, int(cur) + direction))
+        if key == "flood_limit" and 0 < new < FLOOD_MIN:          # off <-> the smallest real limit, nothing between
+            new = FLOOD_MIN if direction > 0 else 0
+        return new
     steps = list(opts)
     if cur in steps:
         i = steps.index(cur) + direction
@@ -215,18 +218,25 @@ async def section_screen(event, ctx: AppContext, cid: int, sec: str) -> None:
     lines += [f"• <b>{SPEC[k][1]}</b>: {SPEC[k][3]}" for k in keys]
     rows = setting_rows(cid, conf, keys)
     if sec == "w":
-        lines += ["", "<b>متن خوش‌آمد:</b>", conf["welcome"], "", "<b>متن خداحافظی:</b>", conf["goodbye"]]
+        lines += ["", "<b>متن خوش‌آمد:</b>", preview(conf["welcome"], 1200), "", "<b>متن خداحافظی:</b>",
+                  preview(conf["goodbye"], 600)]
         rows.append([ab("✏️ متن خوش‌آمد", f"adm:ge:{cid}:welcome"), ab("✏️ متن خداحافظی", f"adm:ge:{cid}:goodbye")])
         rows.append([ab("♻️ خوش‌آمد پیش‌فرض", f"adm:ge:{cid}:welcome:x"),
                      ab("♻️ خداحافظی پیش‌فرض", f"adm:ge:{cid}:goodbye:x")])
     elif sec == "r":
-        lines += ["", "<b>متن قوانین:</b>", conf["rules"] or "<i>(ثبت نشده)</i>"]
+        lines += ["", "<b>متن قوانین:</b>", preview(conf["rules"], 2000) or "<i>(ثبت نشده)</i>"]
         rows.append([ab("✏️ متن قوانین", f"adm:ge:{cid}:rules"), ab("🗑 پاک کردن قوانین", f"adm:ge:{cid}:rules:x")])
     elif sec == "bl":
         words = [r["word"] for r in await ctx.db.fetchall(
             "SELECT word FROM group_blocklist WHERE chat_id=? ORDER BY word", (cid,))]
-        lines += ["", f"<b>کلمات ({len(words)}):</b>",
-                  "، ".join(f"<tg-spoiler>{esc(w)}</tg-spoiler>" for w in words) or "<i>(خالی)</i>",
+        shown, size = [], 0
+        for w in words:                                  # a long list is shown in part (the screen has a limit)
+            size += len(w) + 40
+            if size > 2000:
+                break
+            shown.append(f"<tg-spoiler>{esc(w)}</tg-spoiler>")
+        more = f" … و {len(words) - len(shown)} کلمه‌ی دیگر" if len(shown) < len(words) else ""
+        lines += ["", f"<b>کلمات ({len(words)}):</b>", ("، ".join(shown) + more) or "<i>(خالی)</i>",
                   "", "<i>هر کلمه یا عبارت کامل حساب می‌شود (مثلاً «کون» پیام «کونکش» را نمی‌گیرد؛ آن را جدا اضافه "
                       "کنید). ی/ي، ک/ك، نیم‌فاصله، حروف کشیده (کیررر)، حروف جدا (ک ی ر / ک.ی.ر) و عبارت بی‌فاصله "
                       "(کسکش برای «کس کش») هم گرفته می‌شوند. پیام ویرایش‌شده هم بررسی می‌شود. مدیران گروه معاف‌اند.</i>"]
@@ -235,10 +245,7 @@ async def section_screen(event, ctx: AppContext, cid: int, sec: str) -> None:
     if desc:
         lines += ["", f"<i>{desc}</i>"]
     rows.append([ab("🔙 بازگشت", f"adm:g:{cid}")])
-    text = "\n".join(lines)
-    if len(text) > 3900:
-        text = text[:3800] + "\n…"
-    await show(event, text, kb(*rows))
+    await show(event, join_fit(lines, 4000), kb(*rows))
 
 
 @router.callback_query(F.data.regexp(r"^adm:g:-?\d+$"))
@@ -286,7 +293,8 @@ async def cb_set(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     if op == "n":
         if kind == "num":
             lo, hi = opts
-            hint = f"یک عدد از {lo} تا {hi} بفرستید."
+            hint = (f"یک عدد از {FLOOD_MIN} تا {hi} بفرستید (۰ = خاموش)." if key == "flood_limit"
+                    else f"یک عدد از {lo} تا {hi} بفرستید.")
         else:
             hint = "مدت را بفرستید، مثلاً <code>90s</code>، <code>10m</code>، <code>2h</code>، <code>1d</code> یا <code>1w</code>" + \
                    ("؛ <code>0</code> = همیشه." if 0 in opts else ".")
@@ -313,10 +321,11 @@ async def in_value(msg: Message, ctx: AppContext, d: dict, state: FSMContext) ->
     value = None
     if kind == "num":
         lo, hi = opts
-        if raw.isdigit() and lo <= int(raw) <= hi:
+        if raw.isdigit() and lo <= int(raw) <= hi and not (key == "flood_limit" and 0 < int(raw) < FLOOD_MIN):
             value = int(raw)
         else:
-            await flash(msg, f"⚠️ یک عدد از {lo} تا {hi} بفرستید.")
+            await flash(msg, f"⚠️ یک عدد از {FLOOD_MIN if key == 'flood_limit' else lo} تا {hi} بفرستید"
+                             + (" (۰ = خاموش)." if key == "flood_limit" else "."))
     else:
         secs = 0 if raw == "0" else parse_duration(raw)
         hi = 86400 if key == "captcha_time" else 366 * 86400

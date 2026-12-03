@@ -11,7 +11,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
-from ...core.htmlutil import esc, normalize_vars, plain, split_icon, typed_html, unknown_vars, var_lines
+from ...core.htmlutil import esc, join_fit, normalize_vars, plain, preview, split_icon, typed_html, unknown_vars, var_lines
 from ...group.common import groups, human_duration
 from ...group.render import (ALIGN_FA, ALIGNS, KIND_FA, KINDS, NO_CAPTION, STYLE_FA, STYLES, Btn, deliver,
                               length_problem, rich_on)
@@ -217,10 +217,10 @@ async def item_screen(event, ctx: AppContext, rid: int) -> None:
                      "دارد. بعد از رفع، با اولین ارسال موفق این پیام پاک می‌شود.</i>")
     lines += ["━━━━━━━━━━━━"]
     if rich and r["title"]:
-        lines.append(f"<b>{r['title']}</b>")
-    lines.append(r["html"] or "<i>(بدون متن)</i>")
+        lines.append(f"<b>{preview(r['title'], 300)}</b>")
+    lines.append(preview(r["html"], 2000) or "<i>(بدون متن)</i>")
     if rich and r["footer"]:
-        lines.append(f"<i>{r['footer']}</i>")
+        lines.append(f"<i>{preview(r['footer'], 300)}</i>")
     lines.append("━━━━━━━━━━━━")
     lines.append("<i>👁 پیش‌نمایش، پیام را همان‌طور که در گروه دیده می‌شود برایتان می‌فرستد.</i>")
     b, s = f"adm:gqi:{rid}", f"adm:gqs:{rid}"
@@ -243,10 +243,18 @@ async def item_screen(event, ctx: AppContext, rid: int) -> None:
              [ab("👁 پیش‌نمایش", f"{b}:pv"), ab(f"{'🟢 فعال' if r['enabled'] else '⚪️ خاموش'}", f"{s}:enabled:t")],
              [ab("⬆️ بالاتر", f"{b}:up"), ab("🗑 حذف پاسخ", f"{b}:del")],
              [ab("🔙 بازگشت", f"adm:gq:{scope}")]]
-    text = "\n".join(lines)
-    if len(text) > 3900:
-        text = text[:3800] + "\n…"
-    await show(event, text, kb(*rows))
+    await show(event, join_fit(lines, 4000), kb(*rows))
+
+
+@router.callback_query(F.data.regexp(r"^gq:p:\d+:\d+$"))
+async def cb_preview_popup(cb: CallbackQuery, ctx: AppContext) -> None:
+    """A popup button of a preview (sent to the admin's private chat): show its text there too."""
+    _, _, rid, idx = cb.data.split(":")
+    r = await get(ctx, int(rid))
+    btns = buttons_of(r) if r else []
+    i = int(idx)
+    value = btns[i].value if i < len(btns) and btns[i].kind == "popup" else ""
+    await cb.answer((plain(value) or "—")[:200], show_alert=True)
 
 
 @router.callback_query(F.data.regexp(r"^adm:gqi:\d+(:(pv|up|del|delok))?$"))

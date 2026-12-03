@@ -120,8 +120,11 @@ async def cmd_admins(msg: Message, ctx: AppContext) -> None:
 
 @router.message(Command("admincache", "reload", prefix=PREFIX))
 async def cmd_admincache(msg: Message, ctx: AppContext) -> None:
-    forget_admins(msg.chat.id)
+    # anyone may refresh their own entry (just promoted); only an admin empties the whole list (no API flood)
+    if msg.from_user and msg.sender_chat is None:
+        forget_admins(msg.chat.id, msg.from_user.id)
     if await sender_is_admin(msg):
+        forget_admins(msg.chat.id)
         await reply(msg, "✅ فهرست مدیران به‌روز شد.")
 
 
@@ -205,8 +208,7 @@ async def cmd_settings(msg: Message, ctx: AppContext) -> None:
     from .protect import FLOOD_WINDOW, LOCKS
     c = await groups(ctx).conf(msg.chat.id)
     onoff = lambda v: "✅ روشن" if v else "❌ خاموش"  # noqa: E731
-    quick = await ctx.db.scalar("SELECT COUNT(*) FROM group_replies WHERE enabled=1 AND (chat_id=? OR chat_id IS NULL)",
-                                (msg.chat.id,), 0)
+    quick = len(await groups(ctx).replies(msg.chat.id))      # without shared replies switched off here
     words = await ctx.db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=?", (msg.chat.id,), 0)
     warn_time = f" ({human_duration(c['warn_time'])})" if c["warn_time"] else ""
     flood = f"{c['flood_limit']} پیام در {FLOOD_WINDOW} ثانیه ← {MODE_FA[c['flood_mode']]}" if c["flood_limit"] else "❌ خاموش"

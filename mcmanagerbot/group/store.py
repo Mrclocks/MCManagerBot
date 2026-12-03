@@ -142,6 +142,8 @@ class Groups:
         """A group became a supergroup (new id): everything moves with it."""
         for table in TABLES:
             await self.db.execute(f"UPDATE OR REPLACE {table} SET chat_id=? WHERE chat_id=?", (new, old))
+        # the old group's "bot left" update may come first: the new supergroup is still managed
+        await self.db.execute("UPDATE groups SET active=1 WHERE chat_id=?", (new,))
         self._known.discard(old)
         self._conf.pop(old, None)
         self.changed(old)

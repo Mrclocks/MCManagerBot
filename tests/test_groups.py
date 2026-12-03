@@ -998,3 +998,29 @@ async def test_steppers_keep_their_label_on_its_own_row(h):
             if any(t == "➖" for t, _, _ in row):
                 assert [(t, s) for t, _, s in row] == [("➖", "danger"), ("➕", "success")]
                 assert len(rows[i - 1]) == 1, "the label is alone above ➖ / ➕"
+
+
+def test_preview_never_cuts_html_in_half():
+    from mcmanagerbot.core.htmlutil import preview
+    short = "<b>سلام</b>"
+    assert preview(short, 100) == short
+    long = "<b>" + "x" * 300 + "</b>"
+    out = preview(long, 50)
+    assert "<b>" not in out and out.endswith("…") and len(out) <= 51
+
+
+def test_flood_limit_steps_skip_too_small_limits():
+    from mcmanagerbot.handlers.admin.groups_ui import step
+    assert step("flood_limit", 0, 1) == 3
+    assert step("flood_limit", 3, -1) == 0
+    assert step("flood_limit", 3, 1) == 4
+
+
+async def test_text_mention_target_after_emoji_keeps_the_reason(h):
+    from aiogram.types import MessageEntity, User
+    text = "/warn 😀 Ali spam here"
+    # "😀" is two UTF-16 units: the mention "Ali" starts at UTF-16 offset 9
+    ent = MessageEntity(type="text_mention", offset=9, length=3, user=User(id=777001, is_bot=False, first_name="Ali"))
+    msg = gmsg(OWNER, text, entities=[ent])
+    t, rest = await common.target(msg, h.ctx, "😀 Ali spam here")
+    assert t.id == 777001 and rest == "spam here"

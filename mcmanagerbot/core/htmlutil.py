@@ -149,6 +149,15 @@ def icon_html(label: str, emoji_id: str | None) -> str:
     return icon + esc(label)
 
 
+def preview(html_text: str | None, limit: int) -> str:
+    """User HTML shown inside a panel screen: as it is when short, otherwise its plain text cut to `limit` (cutting
+    the HTML itself could leave a tag open and Telegram would refuse the whole screen)."""
+    html_text = html_text or ""
+    if len(html_text) <= limit:
+        return html_text
+    return esc(plain(html_text)[:limit]) + "…"
+
+
 def join_fit(lines: list[str], limit: int = 4000) -> str:
     """Lines joined into one message, dropping whole lines (never cutting a tag in half) until it fits."""
     lines = list(lines)

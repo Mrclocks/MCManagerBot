@@ -31,7 +31,8 @@ async def responsible_admin(bot: Bot, ctx: AppContext, msg: Message) -> int | No
     so their identity is unknown; the group is accepted only when one of the bot's own owners / admins is the creator
     or an admin of that group (Telegram's answer, which nobody can fake)."""
     if ctx.settings.get("groups_open"):
-        return msg.from_user.id if msg.from_user else 0
+        user = msg.from_user
+        return user.id if user is not None and user.id != ANON_ADMIN and msg.sender_chat is None else 0
     user = msg.from_user
     if user is not None and user.id != ANON_ADMIN and msg.sender_chat is None:
         return user.id if allowed_to_add(ctx, await ctx.role_of(user.id)) else None
@@ -242,10 +243,12 @@ async def on_member_update(event: ChatMemberUpdated, ctx: AppContext) -> None:
 
 
 @router.my_chat_member()
-async def on_bot_rights(event: ChatMemberUpdated) -> None:
-    """The bot's own rights in a group changed."""
+async def on_bot_rights(event: ChatMemberUpdated, ctx: AppContext) -> None:
+    """The bot's own rights in a group changed, or it was removed (also where no "left" message is shown)."""
     if event.chat.type in ("group", "supergroup"):
         forget_admins(event.chat.id)
+        if event.new_chat_member.status in ("left", "kicked"):
+            await groups(ctx).deactivate(event.chat.id)
 
 
 @router.message(F.migrate_to_chat_id)

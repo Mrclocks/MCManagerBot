@@ -131,7 +131,7 @@ async def cmd_setflood(msg: Message, ctx: AppContext, command: CommandObject) ->
         await g.set(msg.chat.id, flood_limit=0)
         await reply(msg, "✅ ضد فلود خاموش شد.")
         return
-    if not arg.isdigit() or not 3 <= int(arg) <= 50:
+    if not arg.isdigit() or not FLOOD_MIN <= int(arg) <= 50:
         await notice(msg, "⚠️ یک عدد بین ۳ تا ۵۰ بفرستید یا <code>off</code>.")
         return
     await g.set(msg.chat.id, flood_limit=int(arg))
@@ -153,6 +153,7 @@ async def cmd_floodmode(msg: Message, ctx: AppContext, command: CommandObject) -
 
 # ---- the watcher -------------------------------------------------------------------------------------------
 FLOOD_WINDOW = 10                               # seconds
+FLOOD_MIN = 3                                   # the smallest flood limit (fewer would punish normal chatting)
 _flood: dict[tuple[int, int], deque] = {}
 
 

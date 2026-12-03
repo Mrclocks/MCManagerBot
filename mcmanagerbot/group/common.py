@@ -47,9 +47,11 @@ def groups(ctx: AppContext) -> Groups:
 _members: dict[tuple[int, int], tuple[float, object]] = {}
 
 
-def forget_admins(chat_id: int | None = None) -> None:
+def forget_admins(chat_id: int | None = None, user_id: int | None = None) -> None:
     if chat_id is None:
         _members.clear()
+    elif user_id is not None:
+        _members.pop((chat_id, user_id), None)
     else:
         for k in [k for k in _members if k[0] == chat_id]:
             _members.pop(k, None)
@@ -282,8 +284,9 @@ async def target(msg: Message, ctx: AppContext, args: str | None) -> tuple[Targe
     first, rest = (words[0] if words else ""), (words[1] if len(words) > 1 else "")
     for ent in msg.entities or []:
         if ent.type == "text_mention" and ent.user:
-            text = msg.text or ""
-            after = text[ent.offset + ent.length:].strip() if len(text) >= ent.offset + ent.length else rest
+            raw = (msg.text or "").encode("utf-16-le")          # entity offsets count UTF-16 units, not characters
+            end = (ent.offset + ent.length) * 2
+            after = raw[end:].decode("utf-16-le", "ignore").strip() if len(raw) >= end else rest
             return Target(ent.user.id, ent.user.full_name, ent.user.is_bot), after
     if first.startswith("@") and len(first) > 1:
         found = await groups(ctx).by_username(msg.chat.id, first)
