@@ -6,12 +6,12 @@ import time
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboardMarkup, Message
 
 from ..context import AppContext
 from .common import (MUTED, PREFIX, command_html, delete, fill, group_permissions, groups, human_duration, is_admin,
                      log, notice, parse_duration, punish, reply, require, text, user_mention)
-from .render import Content, deliver
+from .render import Content, deliver, length_problem
 from .texts import html
 
 router = Router(name="group-greet")
@@ -39,39 +39,118 @@ async def bot_added(msg: Message, ctx: AppContext) -> None:
         log.warning("intro in %s failed: %s", msg.chat.id, e)
 
 
-async def _welcome(msg: Message, ctx: AppContext, user, captcha: bool) -> None:
+JOIN_DEDUP = 120                     # seconds: a join seen twice (service message + member update) counts once
+_recent: dict[tuple[int, int, str], float] = {}
+
+
+def first_time(chat_id: int, user_id: int, what: str) -> bool:
+    """True the first time this join / leave is seen (both the service message and the member update report it)."""
+    now = time.monotonic()
+    key = (chat_id, user_id, what)
+    if now - _recent.get(key, -1e9) < JOIN_DEDUP:
+        return False
+    if len(_recent) > 20000:
+        _recent.clear()
+    _recent[key] = now
+    return True
+
+
+async def remember_error(ctx: AppContext, chat_id: int, errors: list[str]) -> None:
+    """The latest message the bot could not send in a group, for the panel (cleared by the next success)."""
     g = groups(ctx)
-    conf = await g.conf(msg.chat.id)
-    if not conf["welcome_on"] and not captcha:
+    error = errors[0] if errors else ""
+    if await g.get(chat_id, "last_error") != error:
+        await g.set(chat_id, last_error=error)
+
+
+async def send_welcome(bot: Bot, ctx: AppContext, chat: Chat, user, thread: int | None) -> None:
+    g = groups(ctx)
+    conf = await g.conf(chat.id)
+    if not conf["welcome_on"]:
         return
     count = None
-    if conf["welcome_on"] and "{count}" in conf["welcome"]:
+    if "{count}" in conf["welcome"]:
         try:
-            count = await msg.bot.get_chat_member_count(msg.chat.id)
+            count = await bot.get_chat_member_count(chat.id)
         except TelegramAPIError:
             pass
-    body = fill(conf["welcome"], user, msg.chat.title or "", count) if conf["welcome_on"] else ""
-    thread = msg.message_thread_id if msg.is_topic_message else None
-    if captcha:                          # the captcha button is answered and edited: always a simple message
-        line = text("g_captcha", user=html(user_mention(user)), duration=human_duration(conf["captcha_time"]))
-        markup = InlineKeyboardMarkup(inline_keyboard=[[ctx.buttons.make("g_captcha", f"gcap:{user.id}")]])
+    errors: list[str] = []
+    sent = await deliver(bot, ctx, chat.id, Content(html=fill(conf["welcome"], user, chat.title or "", count),
+                                                    rich=conf["welcome_rich"]), thread_id=thread, errors=errors)
+    await remember_error(ctx, chat.id, errors)
+    if sent is not None and conf["clean_welcome"]:
+        await delete(bot, chat.id, conf["last_welcome"])
+        await g.set(chat.id, last_welcome=sent.message_id)
+
+
+async def already_muted(bot: Bot, chat_id: int, user_id: int) -> bool:
+    """Someone an admin muted who left and came back: the captcha must not unmute them."""
+    try:
+        m = await bot.get_chat_member(chat_id, user_id)
+    except TelegramAPIError:
+        return False
+    return m.status == "restricted" and not getattr(m, "can_send_messages", True)
+
+
+async def start_captcha(bot: Bot, ctx: AppContext, chat: Chat, user, thread: int | None) -> bool:
+    """Mute the newcomer until they press the button. False when that is not possible (no welcome is held back)."""
+    conf = await groups(ctx).conf(chat.id)
+    try:
+        await bot.restrict_chat_member(chat.id, user.id, MUTED, use_independent_chat_permissions=True)
+    except TelegramAPIError as e:
+        log.info("captcha restrict failed in %s: %s", chat.id, e)
+        return False
+    line = text("g_captcha", user=html(user_mention(user)), duration=human_duration(conf["captcha_time"]))
+    markup = InlineKeyboardMarkup(inline_keyboard=[[ctx.buttons.make("g_captcha", f"gcap:{user.id}")]])
+    try:
+        sent = await bot.send_message(chat.id, line, reply_markup=markup, message_thread_id=thread)
+    except TelegramAPIError as e:
+        log.warning("captcha in %s failed: %s", chat.id, e)
+        await remember_error(ctx, chat.id, [str(getattr(e, "message", e))[:300]])
+        sent = None
+    # the captcha message is never "the previous welcome": a second newcomer can't remove the first one's button
+    await ctx.db.execute("INSERT OR REPLACE INTO group_captcha(chat_id, user_id, message_id, deadline) VALUES(?,?,?,?)",
+                         (chat.id, user.id, sent.message_id if sent else None, int(time.time()) + conf["captcha_time"]))
+    return True
+
+
+async def member_joined(bot: Bot, ctx: AppContext, chat: Chat, user, adder_id: int | None, thread: int | None) -> None:
+    """A person (or a bot) joined: bot lock, captcha, welcome. Called for the service message and the member update;
+    only the first of the two does anything."""
+    if not first_time(chat.id, user.id, "join"):
+        return
+    g = groups(ctx)
+    conf = await g.conf(chat.id)
+    await g.seen(chat.id, user)
+    adder_admin = adder_id is not None and adder_id != user.id and await is_admin(bot, chat.id, adder_id)
+    if user.is_bot:
+        if "bots" in conf["locks"] and not adder_admin:
+            try:
+                await punish(bot, chat.id, user.id, "kick")
+                await bot.send_message(chat.id, text("g_bots_locked"))
+            except TelegramAPIError:
+                pass
+        return
+    if conf["captcha_on"] and not adder_admin and not await is_admin(bot, chat.id, user.id) and \
+            not await already_muted(bot, chat.id, user.id):
+        if await start_captcha(bot, ctx, chat, user, thread):
+            return                                       # welcomed after passing the captcha
+    await send_welcome(bot, ctx, chat, user, thread)
+
+
+async def member_left(bot: Bot, ctx: AppContext, chat: Chat, user) -> None:
+    if not first_time(chat.id, user.id, "leave"):
+        return
+    row = await ctx.db.fetchone("SELECT message_id FROM group_captcha WHERE chat_id=? AND user_id=?", (chat.id, user.id))
+    if row is not None:                                  # left before answering the captcha: its message goes too
+        await ctx.db.execute("DELETE FROM group_captcha WHERE chat_id=? AND user_id=?", (chat.id, user.id))
+        await delete(bot, chat.id, row["message_id"])
+    conf = await groups(ctx).conf(chat.id)
+    if conf["goodbye_on"] and not user.is_bot:
         try:
-            sent = await msg.bot.send_message(msg.chat.id, "\n\n".join(x for x in (body, line) if x), reply_markup=markup,
-                                              message_thread_id=thread)
-        except TelegramAPIError as e:
-            log.warning("captcha in %s failed: %s", msg.chat.id, e)
-            return
-    else:
-        sent = await deliver(msg.bot, ctx, msg.chat.id, Content(html=body, rich=conf["welcome_rich"]), thread_id=thread)
-        if sent is None:
-            return
-    if conf["clean_welcome"]:
-        await delete(msg.bot, msg.chat.id, conf["last_welcome"])
-        await g.set(msg.chat.id, last_welcome=sent.message_id)
-    if captcha:
-        await ctx.db.execute("INSERT OR REPLACE INTO group_captcha(chat_id, user_id, message_id, deadline) "
-                             "VALUES(?,?,?,?)", (msg.chat.id, user.id, sent.message_id,
-                                                 int(time.time()) + conf["captcha_time"]))
+            await bot.send_message(chat.id, fill(conf["goodbye"], user, chat.title or ""))
+        except TelegramAPIError:
+            pass
 
 
 @router.message(F.new_chat_members)
@@ -82,28 +161,11 @@ async def on_join(msg: Message, ctx: AppContext) -> None:
         return
     if not await g.known(msg.chat.id):
         return
-    conf = await g.conf(msg.chat.id)
-    if conf["clean_service"]:
+    if await g.get(msg.chat.id, "clean_service"):
         await delete(msg.bot, msg.chat.id, msg.message_id)
-    adder_admin = msg.from_user is not None and await is_admin(msg.bot, msg.chat.id, msg.from_user.id)
+    thread = msg.message_thread_id if msg.is_topic_message else None
     for user in msg.new_chat_members:
-        await g.seen(msg.chat.id, user)
-        if user.is_bot:
-            if "bots" in conf["locks"] and not adder_admin:
-                try:
-                    await punish(msg.bot, msg.chat.id, user.id, "kick")
-                    await msg.bot.send_message(msg.chat.id, text("g_bots_locked"))
-                except TelegramAPIError:
-                    pass
-            continue
-        captcha = conf["captcha_on"] and not adder_admin
-        if captcha:
-            try:
-                await msg.bot.restrict_chat_member(msg.chat.id, user.id, MUTED, use_independent_chat_permissions=True)
-            except TelegramAPIError as e:
-                log.info("captcha restrict failed in %s: %s", msg.chat.id, e)
-                captcha = False
-        await _welcome(msg, ctx, user, captcha)
+        await member_joined(msg.bot, ctx, msg.chat, user, msg.from_user.id if msg.from_user else None, thread)
 
 
 @router.message(F.left_chat_member)
@@ -114,16 +176,29 @@ async def on_leave(msg: Message, ctx: AppContext) -> None:
         return
     if not await g.known(msg.chat.id):
         return
-    conf = await g.conf(msg.chat.id)
-    if conf["clean_service"]:
+    if await g.get(msg.chat.id, "clean_service"):
         await delete(msg.bot, msg.chat.id, msg.message_id)
-    await ctx.db.execute("DELETE FROM group_captcha WHERE chat_id=? AND user_id=?",
-                         (msg.chat.id, msg.left_chat_member.id))
-    if conf["goodbye_on"] and not msg.left_chat_member.is_bot:
-        try:
-            await msg.bot.send_message(msg.chat.id, fill(conf["goodbye"], msg.left_chat_member, msg.chat.title or ""))
-        except TelegramAPIError:
-            pass
+    await member_left(msg.bot, ctx, msg.chat, msg.left_chat_member)
+
+
+IN = ("member", "administrator", "creator")
+
+
+def inside(m) -> bool:
+    return m.status in IN or (m.status == "restricted" and getattr(m, "is_member", False))
+
+
+@router.chat_member()
+async def on_member_update(event: ChatMemberUpdated, ctx: AppContext) -> None:
+    """Joins and leaves also come as member updates (needed where Telegram hides "X joined" messages)."""
+    was, now = inside(event.old_chat_member), inside(event.new_chat_member)
+    user = event.new_chat_member.user
+    if user.id == event.bot.id or was == now:
+        return
+    if now:
+        await member_joined(event.bot, ctx, event.chat, user, event.from_user.id if event.from_user else None, None)
+    else:
+        await member_left(event.bot, ctx, event.chat, user)
 
 
 @router.message(F.migrate_to_chat_id)
@@ -134,24 +209,26 @@ async def on_migrate(msg: Message, ctx: AppContext) -> None:
 @router.callback_query(F.data.startswith("gcap:"))
 async def cb_captcha(cb: CallbackQuery, ctx: AppContext) -> None:
     uid = int(cb.data.split(":")[1])
-    chat_id = cb.message.chat.id if cb.message else 0
+    chat = cb.message.chat if cb.message else None
+    if chat is None:
+        return
     if cb.from_user.id != uid:
         await cb.answer("این دکمه برای عضو جدید است، نه شما. 🙂", show_alert=True)
         return
-    n = await ctx.db.rowcount("DELETE FROM group_captcha WHERE chat_id=? AND user_id=?", (chat_id, uid))
+    row = await ctx.db.fetchone("SELECT message_id FROM group_captcha WHERE chat_id=? AND user_id=?", (chat.id, uid))
+    n = await ctx.db.rowcount("DELETE FROM group_captcha WHERE chat_id=? AND user_id=?", (chat.id, uid))
     if not n:
         await cb.answer("قبلاً تایید شده‌اید.")
         return
     try:
-        await cb.bot.restrict_chat_member(chat_id, uid, await group_permissions(cb.bot, chat_id),
+        await cb.bot.restrict_chat_member(chat.id, uid, await group_permissions(cb.bot, chat.id),
                                           use_independent_chat_permissions=True)
     except TelegramAPIError as e:
-        log.warning("captcha release failed in %s: %s", chat_id, e)
+        log.warning("captcha release failed in %s: %s", chat.id, e)
     await cb.answer("✅ خوش آمدید! حالا می‌توانید پیام بدهید.")
-    try:
-        await cb.message.edit_reply_markup(reply_markup=None)
-    except TelegramAPIError:
-        pass
+    await delete(cb.bot, chat.id, (row["message_id"] if row else None) or cb.message.message_id)
+    thread = cb.message.message_thread_id if cb.message.is_topic_message else None
+    await send_welcome(cb.bot, ctx, chat, cb.from_user, thread)
 
 
 async def expire_captchas(bot: Bot, ctx: AppContext, now: int) -> None:
@@ -159,6 +236,7 @@ async def expire_captchas(bot: Bot, ctx: AppContext, now: int) -> None:
     for r in await ctx.db.fetchall("SELECT chat_id, user_id, message_id FROM group_captcha WHERE deadline<? LIMIT 100",
                                    (now,)):
         await ctx.db.execute("DELETE FROM group_captcha WHERE chat_id=? AND user_id=?", (r["chat_id"], r["user_id"]))
+        first_time(r["chat_id"], r["user_id"], "leave")    # the kick is not a goodbye
         try:
             await punish(bot, r["chat_id"], r["user_id"], "kick")
         except TelegramAPIError as e:
@@ -209,6 +287,9 @@ async def cmd_setwelcome(msg: Message, ctx: AppContext) -> None:
     if not text:
         await notice(msg, "⚠️ متن خوش‌آمد را بعد از دستور بنویسید (یا روی یک پیام ریپلای کنید)." + SHORTCODES)
         return
+    if (problem := length_problem(text)):
+        await notice(msg, problem)
+        return
     await groups(ctx).set(msg.chat.id, welcome=text, welcome_on=True)
     await reply(msg, "✅ متن خوش‌آمد ذخیره شد و خوش‌آمدگویی روشن است.")
 
@@ -242,6 +323,9 @@ async def cmd_setgoodbye(msg: Message, ctx: AppContext) -> None:
     text = command_html(msg)
     if not text:
         await notice(msg, "⚠️ متن خداحافظی را بعد از دستور بنویسید." + SHORTCODES)
+        return
+    if (problem := length_problem(text)):
+        await notice(msg, problem)
         return
     await groups(ctx).set(msg.chat.id, goodbye=text, goodbye_on=True)
     await reply(msg, "✅ متن خداحافظی ذخیره شد و روشن است.")
@@ -308,6 +392,9 @@ async def cmd_setrules(msg: Message, ctx: AppContext) -> None:
     text = command_html(msg) or (msg.reply_to_message.html_text if msg.reply_to_message and msg.reply_to_message.text else "")
     if not text:
         await notice(msg, "⚠️ متن قوانین را بعد از دستور بنویسید یا روی پیام قوانین ریپلای کنید.")
+        return
+    if (problem := length_problem(text)):
+        await notice(msg, problem)
         return
     await groups(ctx).set(msg.chat.id, rules=text)
     await reply(msg, "✅ قوانین ذخیره شد. همه با /rules می‌بینند.")

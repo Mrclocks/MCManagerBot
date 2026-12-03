@@ -5,10 +5,12 @@ import re
 import time
 from collections import deque
 
-from aiogram import Router
+from typing import Any, Awaitable, Callable
+
+from aiogram import BaseMiddleware, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
-from aiogram.types import Message
+from aiogram.types import Message, TelegramObject
 
 from ..context import AppContext
 from ..core.htmlutil import esc
@@ -175,8 +177,9 @@ def broken_lock(msg: Message, locks: list[str]) -> str | None:
     if "all" in locks:
         return "all"
     text = msg.text or msg.caption or ""
+    bare_command = bool(re.fullmatch(r"[/!][\w@]+", text.strip()))   # /rules, !report: not "text" to lock
     checks = {
-        "text": bool(msg.text),
+        "text": bool(msg.text) and not bare_command,
         "forward": msg.forward_origin is not None,
         "photo": bool(msg.photo), "video": msg.video is not None, "gif": msg.animation is not None,
         "sticker": msg.sticker is not None, "voice": msg.voice is not None, "videonote": msg.video_note is not None,
@@ -184,7 +187,7 @@ def broken_lock(msg: Message, locks: list[str]) -> str | None:
         "poll": msg.poll is not None, "contact": msg.contact is not None,
         "location": msg.location is not None or msg.venue is not None, "game": msg.game is not None,
         "inline": msg.via_bot is not None,
-        "english": bool(_LATIN.search(re.sub(r"(https?://\S+|@\w+|/\w+)", "", text))),
+        "english": bool(_LATIN.search(re.sub(r"(https?://\S+|@\w+|[/!]\w+)", "", text))),
     }
     ents = (msg.entities or []) + (msg.caption_entities or [])
     checks["link"] = any(e.type in ("url", "text_link") for e in ents) or bool(_LINK.search(text))
@@ -213,29 +216,65 @@ async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, mode: str) ->
         log.info("blocklist action failed: %s", e)
 
 
-@watch.message()
-async def on_message(msg: Message, ctx: AppContext) -> None:
+SERVICE = ("new_chat_members", "left_chat_member", "migrate_to_chat_id", "migrate_from_chat_id", "pinned_message",
+           "new_chat_title", "new_chat_photo", "delete_chat_photo", "group_chat_created", "supergroup_chat_created",
+           "forum_topic_created", "forum_topic_edited", "forum_topic_closed", "forum_topic_reopened",
+           "video_chat_started", "video_chat_ended", "video_chat_scheduled", "message_auto_delete_timer_changed")
+
+
+async def guard(msg: Message, ctx: AppContext, edited: bool = False) -> bool:
+    """Locks, blocklist and flood for one message (new or edited), before any command sees it.
+    Returns True when the message was removed (nothing else should handle it)."""
+    if any(getattr(msg, k, None) for k in SERVICE) or msg.is_automatic_forward:
+        return False
     g = groups(ctx)
     chat_id = msg.chat.id
-    if msg.from_user and msg.sender_chat is None:
+    if msg.from_user and msg.sender_chat is None and not edited:
         await g.seen(chat_id, msg.from_user)
-    if msg.is_automatic_forward:                 # a post of the linked channel
-        return
     conf = await g.conf(chat_id)
     body = msg.text or msg.caption or ""
-    if not await sender_is_admin(msg):
-        if broken_lock(msg, conf["locks"]):
-            await delete(msg.bot, chat_id, msg.message_id)
-            return
-        if body and (word := await blocked_word(ctx, chat_id, body)):
-            await _blocklist_hit(msg, ctx, word, conf["blocklist_mode"])
-            return
-        if conf["flood_limit"] and msg.from_user and msg.sender_chat is None and msg.media_group_id is None and \
-                flooding(chat_id, msg.from_user.id, conf["flood_limit"]):
-            await _flood_hit(msg, conf)
-            return
-    if body:
+    if not conf["locks"] and not conf["flood_limit"] and not (body and await g.words(chat_id)):
+        return False                                     # nothing to check: no admin lookup either
+    if await sender_is_admin(msg):
+        return False
+    if broken_lock(msg, conf["locks"]):
+        await delete(msg.bot, chat_id, msg.message_id)
+        return True
+    if body and (word := await blocked_word(ctx, chat_id, body)):
+        await _blocklist_hit(msg, ctx, word, conf["blocklist_mode"])
+        return True
+    if not edited and conf["flood_limit"] and msg.from_user and msg.sender_chat is None and \
+            msg.media_group_id is None and flooding(chat_id, msg.from_user.id, conf["flood_limit"]):
+        await _flood_hit(msg, conf)
+        return True
+    return False
+
+
+class Guard(BaseMiddleware):
+    """Runs `guard` before every group message handler: a command or "@admin" can't carry a link or a banned word
+    past the locks."""
+
+    def __init__(self, edited: bool = False) -> None:
+        self.edited = edited
+
+    async def __call__(self, handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+                       event: TelegramObject, data: dict[str, Any]) -> Any:
+        if isinstance(event, Message) and await guard(event, data["ctx"], edited=self.edited):
+            return None
+        return await handler(event, data)
+
+
+@watch.message()
+async def on_message(msg: Message, ctx: AppContext) -> None:
+    """Every message no command took (already checked by Guard): quick replies."""
+    body = msg.text or msg.caption or ""
+    if body and not msg.is_automatic_forward:
         await run_replies(msg, ctx, body)
+
+
+@watch.edited_message()
+async def on_edit(msg: Message) -> None:
+    """Edited messages are checked by Guard (an edit can't sneak in a link); nothing else to do."""
 
 
 async def _flood_hit(msg: Message, conf: dict) -> None:

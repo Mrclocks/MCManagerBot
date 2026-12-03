@@ -377,4 +377,13 @@ MIGRATIONS: list[str] = [
     INSERT OR IGNORE INTO group_blocklist(chat_id, word) SELECT g.chat_id, w.column1 FROM groups g,
         (VALUES ('کیر'), ('کیری'), ('تخمی'), ('کس کش'), ('کص کش'), ('حرومزاده'), ('حرومی'), ('جنده'), ('مادر'), ('مادرجنده'), ('جاکش'), ('کونکش'), ('کون'), ('کسشر'), ('کسشعر'), ('تبلیغ')) w;
     """,
+    # 12: a group can switch off a shared quick reply; the latest send error of a reply is kept for the panel
+    """
+    CREATE TABLE group_reply_off (
+        chat_id   INTEGER NOT NULL,
+        reply_id  INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, reply_id)
+    );
+    ALTER TABLE group_replies ADD COLUMN last_error TEXT NOT NULL DEFAULT '';
+    """,
 ]

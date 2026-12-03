@@ -19,9 +19,10 @@ from aiogram.types import (CopyTextButton, EphemeralMessageParameters, InlineKey
                            InputRichBlockButtons, InputRichBlockFooter, InputRichBlockParagraph, InputRichBlockPhoto,
                            InputRichBlockSectionHeading, InputRichBlockVideo, InputRichMessage, Message, ReplyParameters,
                            RichMessageButton, RichTextBold, RichTextCode, RichTextCustomEmoji,
-                           RichTextItalic, RichTextSpoiler, RichTextStrikethrough, RichTextUnderline, RichTextUrl)
+                           RichTextItalic, RichTextSpoiler, RichTextStrikethrough, RichTextTextMention, RichTextUnderline,
+                           RichTextUrl, User)
 
-from ..core.htmlutil import has_premium, markup_has_icons, strip_icons, strip_premium
+from ..core.htmlutil import has_premium, markup_has_icons, plain, strip_icons, strip_premium
 
 if TYPE_CHECKING:
     from ..context import AppContext
@@ -35,6 +36,20 @@ KIND_FA = {"url": "🔗 لینک", "popup": "💬 پیام پاپ‌آپ", "copy
 ALIGNS = ("center", "right", "left")
 ALIGN_FA = {"center": "وسط", "right": "راست", "left": "چپ"}
 RICH_MEDIA = ("photo", "video", "animation")
+NO_CAPTION = ("sticker", "video_note")
+TEXT_LIMIT, CAPTION_LIMIT = 4096, 1024           # Telegram's limits (visible characters)
+ROOM = 150                                       # kept free for what shortcodes ({mention}, {chatname}...) add
+
+
+def length_problem(html_text: str, ctype: str | None = None) -> str | None:
+    """Why this text can't be sent (too long for a message / a media caption), or None. Text is never cut: a cut
+    could fall inside a tag and the message would not be sent at all."""
+    n = len(plain(html_text or ""))
+    limit = (CAPTION_LIMIT if ctype else TEXT_LIMIT) - ROOM
+    if n > limit or len(html_text or "") > 12000:
+        kind = "زیر رسانه" if ctype else "پیام"
+        return f"⚠️ متن {kind} طولانی است: {n} کاراکتر (حداکثر {limit}). کوتاه‌ترش کنید و دوباره بفرستید."
+    return None
 
 
 # ---- buttons ---------------------------------------------------------------------------------------------------
@@ -126,7 +141,12 @@ class _ToRich(HTMLParser):
         node: Any = inner
         if name == "a" and attrs.get("href"):
             href = attrs["href"]
-            node = RichTextUrl(text=inner, url=href) if not href.startswith("tg://user") else inner
+            uid = re.fullmatch(r"tg://user\?id=(\d+)", href)
+            if uid:                                       # {mention}: a link to the person, as in simple messages
+                node = RichTextTextMention(text=inner, user=User(id=int(uid.group(1)), is_bot=False,
+                                                                 first_name=_plain(parts) or "user"))
+            else:
+                node = RichTextUrl(text=inner, url=href)
         elif name == "tg-emoji" and attrs.get("emoji-id"):
             node = RichTextCustomEmoji(custom_emoji_id=attrs["emoji-id"], alternative_text=_plain(parts) or "⭐️")
         elif name in _WRAP:
@@ -230,9 +250,11 @@ async def _simple(bot: Bot, chat_id: int, c: Content, kw: dict) -> Message:
 
 
 async def deliver(bot: Bot, ctx: "AppContext", chat_id: int, c: Content, *, reply_to: int | None = None,
-                  thread_id: int | None = None, only_user: int | None = None, fallback_ttl: int = 60) -> Message | None:
+                  thread_id: int | None = None, only_user: int | None = None, fallback_ttl: int = 60,
+                  errors: list[str] | None = None) -> Message | None:
     """Send `c` to the chat. `only_user`: an ephemeral message only that member sees (if Telegram can't, an ordinary
-    message that is removed after `fallback_ttl` seconds). Never raises for Telegram-side problems."""
+    message that is removed after `fallback_ttl` seconds). Never raises for Telegram-side problems: when nothing could
+    be sent, Telegram's answer is added to `errors`."""
     kw: dict[str, Any] = {}
     if reply_to:
         kw["reply_parameters"] = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
@@ -258,6 +280,8 @@ async def deliver(bot: Bot, ctx: "AppContext", chat_id: int, c: Content, *, repl
         sent = await attempt({})
     except TelegramAPIError as e:
         log.warning("cannot send to group %s: %s", chat_id, e)
+        if errors is not None:
+            errors.append(str(getattr(e, "message", e))[:300])
         return None
     if only_user and sent is not None:
         await ctx.cleaner.track(chat_id, sent.message_id, "notice", fallback_ttl)

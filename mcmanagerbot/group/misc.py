@@ -1,6 +1,8 @@
 """Help, ids, admin list, reports and a summary of the group's settings."""
 from __future__ import annotations
 
+import time
+
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
@@ -123,12 +125,36 @@ async def cmd_admincache(msg: Message, ctx: AppContext) -> None:
         await reply(msg, "✅ فهرست مدیران به‌روز شد.")
 
 
+REPORT_PAUSE = 120                     # seconds between two reports of one person
+_reported: dict[tuple, float] = {}
+
+
+def report_allowed(chat_id: int, user_id: int | None, message_id: int) -> bool:
+    """A message is reported once; a person can report again only after REPORT_PAUSE (admins are not pinged in
+    a loop)."""
+    now = time.monotonic()
+    if len(_reported) > 20000:
+        _reported.clear()
+    if ("m", chat_id, message_id) in _reported:
+        return False
+    if user_id is not None and now - _reported.get(("u", chat_id, user_id), -1e9) < REPORT_PAUSE:
+        return False
+    _reported[("m", chat_id, message_id)] = now
+    if user_id is not None:
+        _reported[("u", chat_id, user_id)] = now
+    return True
+
+
 async def _report(msg: Message, ctx: AppContext) -> None:
     r = msg.reply_to_message
     if r is None or r.forum_topic_created:
         await notice(msg, "⚠️ روی پیامی که می‌خواهید گزارش کنید ریپلای کنید.")
         return
     if await sender_is_admin(msg):
+        return
+    reporter = msg.from_user.id if msg.from_user and msg.sender_chat is None else None
+    if not report_allowed(msg.chat.id, reporter, r.message_id):
+        await notice(msg, text("g_report_again"))
         return
     try:
         admins = await msg.bot.get_chat_administrators(msg.chat.id)

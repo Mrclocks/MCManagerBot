@@ -7,7 +7,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from ..context import AppContext
-from ..core.htmlutil import esc
+from ..core.htmlutil import esc, plain
 from .common import (MODE_FA, PREFIX, delete, group_permissions, groups, human_duration, is_admin, notice,
                      parse_duration, protected, punish, reply, require, target, telegram_error, text, Target)
 from .texts import ACTION, html
@@ -136,8 +136,12 @@ async def give_warn(msg: Message, ctx: AppContext, t: Target, reason: str, by_id
         except TelegramAPIError as e:
             await notice(msg, f"⚠️ {t.mention} به سقف {limit} اخطار رسید ولی: {telegram_error(e)}")
             return
+        lift = None
+        if mode in ("ban", "mute"):                  # an admin can take it back with one tap
+            lift = InlineKeyboardMarkup(inline_keyboard=[[ctx.buttons.make("g_unpunish", f"gw:up:{t.id}:{mode}")]])
         await reply(msg, text("g_warn_limit", user=html(t.mention), limit=limit, action=ACTION[mode],
-                              duration=human_duration(seconds) if seconds and mode != "kick" else "", reason=reason))
+                              duration=human_duration(seconds) if seconds and mode != "kick" else "", reason=reason),
+                    reply_markup=lift)
         return
     await reply(msg, text("g_warn", user=html(t.mention), count=count, limit=limit, reason=reason),
                 reply_markup=_unwarn_kb(ctx, wid))
@@ -170,6 +174,30 @@ async def cb_unwarn(cb: CallbackQuery, ctx: AppContext) -> None:
             await cb.message.edit_text(f"{cb.message.html_text}\n\n" + text("g_warn_removed", admin=cb.from_user.full_name))
         except TelegramAPIError:
             pass
+
+
+@router.callback_query(F.data.regexp(r"^gw:up:\d+:(ban|mute)$"))
+async def cb_unpunish(cb: CallbackQuery, ctx: AppContext) -> None:
+    chat_id = cb.message.chat.id if cb.message else 0
+    if not await is_admin(cb.bot, chat_id, cb.from_user.id, "can_restrict_members"):
+        await cb.answer("⛔️ فقط مدیران گروه می‌توانند محدودیت را بردارند.", show_alert=True)
+        return
+    _, _, uid, mode = cb.data.split(":")
+    uid = int(uid)
+    try:
+        if mode == "ban":
+            await cb.bot.unban_chat_member(chat_id, uid, only_if_banned=True)
+        else:
+            await cb.bot.restrict_chat_member(chat_id, uid, await group_permissions(cb.bot, chat_id),
+                                              use_independent_chat_permissions=True)
+    except TelegramAPIError as e:
+        await cb.answer(plain(telegram_error(e))[:200], show_alert=True)
+        return
+    await cb.answer("✅ انجام شد.")
+    try:
+        await cb.message.edit_text(f"{cb.message.html_text}\n\n" + text("g_unpunished", admin=cb.from_user.full_name))
+    except TelegramAPIError:
+        pass
 
 
 @router.message(Command("unwarn", "rmwarn", prefix=PREFIX))

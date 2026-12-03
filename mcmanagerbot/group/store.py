@@ -31,6 +31,7 @@ DEFAULT_CONF: dict[str, Any] = {
     "warn_limit": 4,
     "warn_mode": "ban",           # ban | mute | kick
     "warn_time": 0,               # seconds; 0 = forever (for ban / mute)
+    "warn_expire": 0,             # seconds after which a warning stops counting; 0 = never
     "flood_limit": 0,             # messages in FLOOD_WINDOW seconds; 0 = off
     "flood_mode": "mute",         # ban | mute | kick
     "flood_time": 3600,           # seconds of the flood mute / ban; 0 = forever
@@ -38,11 +39,15 @@ DEFAULT_CONF: dict[str, Any] = {
     "captcha_on": False,
     "captcha_time": 180,          # seconds to press the button before being removed
     "blocklist_mode": "delete",   # delete | warn | mute | ban
+    "last_error": "",             # the latest message the bot could not send in this group (shown in the panel)
 }
+CACHE_TTL = 120                   # seconds the blocklist / quick replies of a group are kept in memory
+SEEN_EVERY = 6 * 3600             # a member's name is written again at most this often (unless it changed)
 
 
 # every table that belongs to one group (a group's quick replies with chat_id NULL belong to all groups)
-TABLES = ("groups", "group_members", "group_warns", "group_replies", "group_blocklist", "group_captcha")
+TABLES = ("groups", "group_members", "group_warns", "group_replies", "group_blocklist", "group_captcha",
+          "group_reply_off")
 
 
 class Groups:
@@ -52,6 +57,39 @@ class Groups:
         self.ctx = ctx
         self._conf: dict[int, dict[str, Any]] = {}
         self._known: set[int] = set()
+        self._words: dict[int, tuple[float, list[str]]] = {}
+        self._replies: dict[int, tuple[float, list]] = {}
+        self._seen: dict[tuple[int, int], tuple[float, str | None, str]] = {}
+
+    def changed(self, chat_id: int | None = None) -> None:
+        """The blocklist or the quick replies changed (None: for every group, e.g. a shared reply)."""
+        if chat_id is None:
+            self._words.clear()
+            self._replies.clear()
+        else:
+            self._words.pop(chat_id, None)
+            self._replies.pop(chat_id, None)
+
+    async def words(self, chat_id: int) -> list[str]:
+        hit = self._words.get(chat_id)
+        if hit and time.monotonic() - hit[0] < CACHE_TTL:
+            return hit[1]
+        rows = await self.db.fetchall("SELECT word FROM group_blocklist WHERE chat_id=?", (chat_id,))
+        words = [r["word"] for r in rows]
+        self._words[chat_id] = (time.monotonic(), words)
+        return words
+
+    async def replies(self, chat_id: int) -> list:
+        """The enabled quick replies of this group: its own first, then the shared ones it has not switched off."""
+        hit = self._replies.get(chat_id)
+        if hit and time.monotonic() - hit[0] < CACHE_TTL:
+            return hit[1]
+        rows = await self.db.fetchall(
+            "SELECT * FROM group_replies WHERE enabled=1 AND (chat_id=? OR (chat_id IS NULL AND id NOT IN "
+            "(SELECT reply_id FROM group_reply_off WHERE chat_id=?))) ORDER BY chat_id IS NULL, sort, id",
+            (chat_id, chat_id))
+        self._replies[chat_id] = (time.monotonic(), rows)
+        return rows
 
     @property
     def db(self):
@@ -90,6 +128,7 @@ class Groups:
         await self.db.execute("DELETE FROM group_blocklist WHERE chat_id=?", (chat_id,))
         await self.db.batch([("INSERT OR IGNORE INTO group_blocklist(chat_id, word) VALUES(?,?)", (chat_id, w))
                              for w in DEFAULT_BLOCKLIST])
+        self.changed(chat_id)
 
     async def forget(self, chat_id: int) -> None:
         """Remove a group and everything it had, for good."""
@@ -97,6 +136,7 @@ class Groups:
             await self.db.execute(f"DELETE FROM {table} WHERE chat_id=?", (chat_id,))
         self._known.discard(chat_id)
         self._conf.pop(chat_id, None)
+        self.changed(chat_id)
 
     async def migrate(self, old: int, new: int) -> None:
         """A group became a supergroup (new id): everything moves with it."""
@@ -104,6 +144,8 @@ class Groups:
             await self.db.execute(f"UPDATE OR REPLACE {table} SET chat_id=? WHERE chat_id=?", (new, old))
         self._known.discard(old)
         self._conf.pop(old, None)
+        self.changed(old)
+        self.changed(new)
 
     async def conf(self, chat_id: int) -> dict[str, Any]:
         if chat_id not in self._conf:
@@ -126,6 +168,13 @@ class Groups:
 
     # ---- members seen (so @username works for people who are not in the bot's private users) -------------
     async def seen(self, chat_id: int, user) -> None:
+        key, now = (chat_id, user.id), time.monotonic()
+        last = self._seen.get(key)
+        if last and now - last[0] < SEEN_EVERY and last[1] == user.username and last[2] == user.full_name:
+            return                                   # nothing new: no write for every message
+        if len(self._seen) > 50000:
+            self._seen.clear()
+        self._seen[key] = (now, user.username, user.full_name)
         await self.db.execute(
             "INSERT INTO group_members(chat_id, user_id, username, first_name, last_seen) VALUES(?,?,?,?,?) "
             "ON CONFLICT(chat_id, user_id) DO UPDATE SET username=excluded.username, first_name=excluded.first_name, "
@@ -148,22 +197,32 @@ class Groups:
         return row["first_name"] if row else None
 
     # ---- warnings --------------------------------------------------------------------------------------
+    async def _since(self, chat_id: int) -> int:
+        """Warnings older than this (unix time) no longer count."""
+        expire = await self.get(chat_id, "warn_expire")
+        return int(time.time()) - expire if expire else 0
+
     async def warn(self, chat_id: int, user_id: int, reason: str, by_id: int | None) -> tuple[int, int]:
+        since = await self._since(chat_id)
+        if since:                                    # expired warnings are gone for good
+            await self.db.execute("DELETE FROM group_warns WHERE chat_id=? AND user_id=? AND ts<?",
+                                  (chat_id, user_id, since))
         wid = await self.db.execute("INSERT INTO group_warns(chat_id, user_id, reason, by_id, ts) VALUES(?,?,?,?,?)",
                                     (chat_id, user_id, reason, by_id, int(time.time())))
         return wid, await self.warn_count(chat_id, user_id)
 
     async def warn_count(self, chat_id: int, user_id: int) -> int:
-        return await self.db.scalar("SELECT COUNT(*) FROM group_warns WHERE chat_id=? AND user_id=?", (chat_id, user_id), 0)
+        return await self.db.scalar("SELECT COUNT(*) FROM group_warns WHERE chat_id=? AND user_id=? AND ts>=?",
+                                    (chat_id, user_id, await self._since(chat_id)), 0)
 
     async def warns(self, chat_id: int, user_id: int) -> list:
-        return await self.db.fetchall("SELECT id, reason, ts FROM group_warns WHERE chat_id=? AND user_id=? ORDER BY id",
-                                      (chat_id, user_id))
+        return await self.db.fetchall("SELECT id, reason, ts FROM group_warns WHERE chat_id=? AND user_id=? AND ts>=? "
+                                      "ORDER BY id", (chat_id, user_id, await self._since(chat_id)))
 
     async def unwarn_last(self, chat_id: int, user_id: int) -> bool:
         return await self.db.rowcount(
-            "DELETE FROM group_warns WHERE id=(SELECT MAX(id) FROM group_warns WHERE chat_id=? AND user_id=?)",
-            (chat_id, user_id)) > 0
+            "DELETE FROM group_warns WHERE id=(SELECT MAX(id) FROM group_warns WHERE chat_id=? AND user_id=? AND ts>=?)",
+            (chat_id, user_id, await self._since(chat_id))) > 0
 
     async def unwarn_id(self, chat_id: int, warn_id: int) -> int | None:
         uid = await self.db.scalar("SELECT user_id FROM group_warns WHERE id=? AND chat_id=?", (warn_id, chat_id))

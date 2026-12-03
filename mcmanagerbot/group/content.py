@@ -31,6 +31,7 @@ async def add_words(ctx: "AppContext", chat_id: int, words: list[str]) -> int:
     before = await ctx.db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=?", (chat_id,), 0)
     await ctx.db.batch([("INSERT OR IGNORE INTO group_blocklist(chat_id, word) VALUES(?,?)", (chat_id, w))
                         for w in words])
+    groups(ctx).changed(chat_id)
     return await ctx.db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=?", (chat_id,), 0) - before
 
 
@@ -38,6 +39,7 @@ async def remove_words(ctx: "AppContext", chat_id: int, words: list[str]) -> int
     n = 0
     for w in words:
         n += await ctx.db.rowcount("DELETE FROM group_blocklist WHERE chat_id=? AND word=?", (chat_id, w))
+    groups(ctx).changed(chat_id)
     return n
 
 
@@ -88,9 +90,48 @@ async def cmd_blmode(msg: Message, ctx: "AppContext", command: CommandObject) ->
     await reply(msg, f"✅ برخورد با کلمات ممنوع: <b>{MODE_FA[mode]}</b>")
 
 
-async def blocked_word(ctx: "AppContext", chat_id: int, text: str) -> str | None:
+_PUNCT = re.compile(r"[^\w\s]|_")
+_REPEAT = re.compile(r"(\w)\1+")
+
+
+def squeeze(text: str, collapse: bool = True) -> str:
+    """A harder-to-dodge form for the blocklist: punctuation as spaces, a letter written several times once
+    (کیرررر -> کیر), and letters written one by one joined again (ک ی ر / ک.ی.ر -> کیر)."""
+    text = _PUNCT.sub(" ", text)
+    words = (_REPEAT.sub(r"\1", text) if collapse else text).split()
+    out: list[str] = []
+    run: list[str] = []
+    for w in words + [""]:
+        if len(w) == 1:
+            run.append(w)
+            continue
+        if len(run) >= 3:
+            out.append("".join(run))
+        else:
+            out += run
+        run = []
+        if w:
+            out.append(w)
+    return " ".join(out)
+
+
+def blocked_in(words: list[str], text: str) -> str | None:
+    """The first blocklisted word in `text`, matched as a whole word; spelling tricks don't help."""
     norm = normalize(text)
-    for r in await ctx.db.fetchall("SELECT word FROM group_blocklist WHERE chat_id=?", (chat_id,)):
-        if contains_word(normalize(r["word"]), norm):
-            return r["word"]
+    tight, loose = squeeze(norm), squeeze(norm, collapse=False)
+    for word in words:
+        w = normalize(word)
+        if contains_word(w, norm):
+            return word
+        # a word that itself has a doubled letter is only matched without collapsing letters (so "ass" ≠ "as")
+        collapse = _REPEAT.search(w) is None
+        f = squeeze(w, collapse)
+        target = tight if collapse else loose
+        forms = {f, f.replace(" ", "")}                   # کس کش also catches کسکش
+        if any(x and contains_word(x, target) for x in forms):
+            return word
     return None
+
+
+async def blocked_word(ctx: "AppContext", chat_id: int, text: str) -> str | None:
+    return blocked_in(await groups(ctx).words(chat_id), text)

@@ -11,6 +11,7 @@ from aiogram.types import CallbackQuery, Message
 from ...context import AppContext
 from ...core.htmlutil import esc, normalize_vars, typed_html, unknown_vars, var_lines
 from ...core.utils import ascii_digits
+from ...group.render import length_problem
 from ...group.common import RIGHTS_FA, groups, human_duration, parse_duration
 from ...group.content import add_words, remove_words, split_words
 from ...group.protect import FLOOD_WINDOW, LOCKS, MEDIA_LOCKS
@@ -41,6 +42,8 @@ SPEC: dict[str, tuple] = {
     "warn_mode": ("cycle", "🔨 مجازات", PUNISH, "کاری که در سقف اخطار انجام می‌شود."),
     "warn_time": ("dur", "⏳ مدت مجازات", (0, 3600, 21600, 43200, 86400, 259200, 604800, 2592000),
                   "مدت بن یا میوت در سقف اخطار (همیشه = دائمی)."),
+    "warn_expire": ("dur", "🕰 انقضای اخطار", (0, 86400, 259200, 604800, 1209600, 2592000, 7776000),
+                    "اخطارهای قدیمی‌تر از این مدت دیگر شمرده نمی‌شوند (هرگز = همیشه می‌مانند)."),
     "flood_limit": ("num", "🌊 حداکثر پیام", (0, 50), f"بیشتر از این تعداد پیام در {FLOOD_WINDOW} ثانیه = فلود (۰ = خاموش)."),
     "flood_mode": ("cycle", "🔨 مجازات", PUNISH, "کاری که با فلودکننده انجام می‌شود."),
     "flood_time": ("dur", "⏳ مدت مجازات", (0, 300, 600, 1800, 3600, 21600, 86400, 604800), "مدت بن یا میوت فلود (همیشه = دائمی)."),
@@ -56,7 +59,7 @@ SPEC: dict[str, tuple] = {
 SECTIONS: dict[str, tuple[str, tuple[str, ...], str]] = {
     "w": ("👋 خوش‌آمد و خداحافظی", ("welcome_on", "welcome_rich", "clean_welcome", "clean_service", "goodbye_on"), ""),
     "c": ("🤖 کپچا", ("captcha_on", "captcha_time"), ""),
-    "wr": ("⚠️ اخطار", ("warn_limit", "warn_mode", "warn_time"), ""),
+    "wr": ("⚠️ اخطار", ("warn_limit", "warn_mode", "warn_time", "warn_expire"), ""),
     "f": ("🌊 ضد فلود", ("flood_limit", "flood_mode", "flood_time"), ""),
     "bl": ("🔞 کلمات ممنوع", ("blocklist_mode",), ""),
     "r": ("📜 قوانین", ("rules_rich",), ""),
@@ -79,6 +82,8 @@ def value_label(key: str, v) -> str:
     if kind == "cycle":
         return opts.get(v, str(v))
     if kind == "dur":
+        if key == "warn_expire" and not v:
+            return "هرگز"
         return human_duration(int(v))
     if key == "flood_limit" and not v:
         return "خاموش"
@@ -182,6 +187,10 @@ async def group_screen(event, ctx: AppContext, cid: int) -> None:
              f"👋 خوش‌آمد: {ONOFF[conf['welcome_on']]} · 🤖 کپچا: {ONOFF[conf['captcha_on']]}",
              f"⚠️ اخطار: {conf['warn_limit']} ← {PUNISH[conf['warn_mode']]} · 🌊 فلود: {flood}",
              f"🔐 قفل‌ها: {len(conf['locks'])} · 🔞 کلمات ممنوع: {words} · ⚡️ پاسخ سریع اختصاصی: {own}"]
+    if conf["last_error"]:
+        lines += ["", f"⚠️ <b>آخرین پیام ربات در این گروه فرستاده نشد</b> (خوش‌آمد / کپچا): "
+                      f"<code>{esc(conf['last_error'])}</code>",
+                  "<i>معمولاً یعنی ربات اجازه‌ی ارسال ندارد یا متن قالب نادرستی دارد. با اولین ارسال موفق پاک می‌شود.</i>"]
     b = f"adm:g:{cid}"
     rows = [[ab("👋 خوش‌آمد و خداحافظی", f"{b}:w"), ab("🤖 کپچا", f"{b}:c")],
             [ab("⚠️ اخطار", f"{b}:wr"), ab("🔐 قفل‌ها", f"adm:gl:{cid}")],
@@ -214,7 +223,8 @@ async def section_screen(event, ctx: AppContext, cid: int, sec: str) -> None:
         lines += ["", f"<b>کلمات ({len(words)}):</b>",
                   "، ".join(f"<tg-spoiler>{esc(w)}</tg-spoiler>" for w in words) or "<i>(خالی)</i>",
                   "", "<i>هر کلمه یا عبارت کامل حساب می‌شود (مثلاً «کون» پیام «کونکش» را نمی‌گیرد؛ آن را جدا اضافه "
-                      "کنید). ی/ي، ک/ك و نیم‌فاصله یکسان حساب می‌شوند. مدیران گروه معاف‌اند.</i>"]
+                      "کنید). ی/ي، ک/ك، نیم‌فاصله، حروف کشیده (کیررر)، حروف جدا (ک ی ر / ک.ی.ر) و عبارت بی‌فاصله "
+                      "(کسکش برای «کس کش») هم گرفته می‌شوند. پیام ویرایش‌شده هم بررسی می‌شود. مدیران گروه معاف‌اند.</i>"]
         rows.append([ab("➕ افزودن کلمه", f"adm:gb:{cid}:add"), ab("➖ حذف کلمه", f"adm:gb:{cid}:rm")])
         rows.append([ab("♻️ فهرست پیش‌فرض", f"adm:gb:{cid}:reset")])
     if desc:
@@ -383,8 +393,10 @@ async def in_text(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> 
     _, sec, variables = EDITABLE[field]
     if not msg.text:
         await flash(msg, "⚠️ متن را به‌صورت پیام متنی بفرستید.")
+    elif (problem := length_problem(normalize_vars(typed_html(msg)).strip())):
+        return await ask(msg, state, "gr_text", problem, f"adm:g:{cid}:{sec}", cid=cid, field=field)
     elif await group_row(ctx, cid) is not None:
-        value = normalize_vars(typed_html(msg)).strip()[:3500]
+        value = normalize_vars(typed_html(msg)).strip()
         await groups(ctx).set(cid, **{field: value})
         await ctx.audit(msg.from_user.id, "group_setting", f"{cid} {field}")
         bad = unknown_vars(value, variables)

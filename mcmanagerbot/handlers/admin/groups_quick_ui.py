@@ -12,8 +12,9 @@ from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
 from ...core.htmlutil import esc, normalize_vars, plain, split_icon, typed_html, unknown_vars, var_lines
-from ...group.common import human_duration
-from ...group.render import ALIGN_FA, ALIGNS, KIND_FA, KINDS, STYLE_FA, STYLES, Btn, deliver
+from ...group.common import groups, human_duration
+from ...group.render import (ALIGN_FA, ALIGNS, KIND_FA, KINDS, NO_CAPTION, STYLE_FA, STYLES, Btn, deliver,
+                              length_problem)
 from ...group.replies import MATCH_FA, MEDIA, VARS, buttons_of, clean_triggers, content_of, triggers_of
 from ...ui import ab, flash, kb, show
 from .guards import guard
@@ -53,6 +54,7 @@ async def get(ctx: AppContext, rid: int):
 async def save_buttons(ctx: AppContext, rid: int, btns: list[Btn]) -> None:
     await ctx.db.execute("UPDATE group_replies SET buttons=? WHERE id=?",
                          (json.dumps([b.dump() for b in btns], ensure_ascii=False), rid))
+    groups(ctx).changed()
 
 
 # ---- list ------------------------------------------------------------------------------------------------------
@@ -68,19 +70,46 @@ async def list_screen(event, ctx: AppContext, scope: int) -> None:
                 f"{' ✨' if r['rich'] else ''}", f"adm:gqi:{r['id']}")] for r in rows_db]
     rows.append([ab("➕ پاسخ سریع جدید", f"adm:gq:{scope}:new")])
     if scope != 0:
-        rows.append([ab("🌐 پاسخ‌های مشترک همه‌ی گروه‌ها", "adm:gq:0")])
+        off = {r["reply_id"] for r in await ctx.db.fetchall("SELECT reply_id FROM group_reply_off WHERE chat_id=?",
+                                                             (scope,))}
+        shared = await ctx.db.fetchall("SELECT * FROM group_replies WHERE chat_id IS NULL AND enabled=1 "
+                                       "ORDER BY sort, id")
+        if shared:
+            rows.append([ab("🌐 پاسخ‌های مشترک در این گروه:", "adm:noop")])
+            rows += [[ab(f"{'⚪️' if r['id'] in off else '🟢'} 🌐 {' / '.join(triggers_of(r))[:40]}",
+                         f"adm:gqo:{scope}:{r['id']}")] for r in shared]
+        rows.append([ab("🌐 ویرایش پاسخ‌های مشترک همه‌ی گروه‌ها", "adm:gq:0")])
     rows.append([ab("🔙 بازگشت", back_of_scope(scope))])
     lines = [f"⚡️ <b>پاسخ‌های سریع — {esc(title)}</b>", "",
              "عضو گروه کلید را می‌نویسد (مثلاً <code>#باگ</code>) و ربات پیام شما را با دکمه‌هایش می‌فرستد.",
              "🟢 فعال · ⚪️ خاموش · ✨ ریچ"]
     if scope != 0:
-        lines.append("پاسخ اختصاصی این گروه بر پاسخ مشترک با همان کلید مقدم است.")
+        lines.append("پاسخ اختصاصی این گروه بر پاسخ مشترک با همان کلید مقدم است. "
+                     "با زدن روی یک پاسخ مشترک 🌐، آن فقط در همین گروه خاموش / روشن می‌شود.")
+    failing = [r for r in rows_db if r["last_error"]]
+    if failing:
+        lines.append(f"\n⚠️ {len(failing)} پاسخ آخرین بار فرستاده نشد؛ داخلش را ببینید.")
     await show(event, "\n".join(lines), kb(*rows))
 
 
 @router.callback_query(F.data.regexp(r"^adm:gq:-?\d+$"))
 async def cb_list(cb: CallbackQuery, ctx: AppContext) -> None:
     await list_screen(cb, ctx, int(cb.data.split(":")[2]))
+
+
+@router.callback_query(F.data.regexp(r"^adm:gqo:-\d+:\d+$"))
+async def cb_shared_switch(cb: CallbackQuery, ctx: AppContext) -> None:
+    """Switch a shared reply off (or on again) in one group only."""
+    _, _, cid, rid = cb.data.split(":")
+    cid, rid = int(cid), int(rid)
+    if await scope_title(ctx, cid) is None:
+        return await list_screen(cb, ctx, 0)
+    if await ctx.db.rowcount("DELETE FROM group_reply_off WHERE chat_id=? AND reply_id=?", (cid, rid)) == 0:
+        if await ctx.db.scalar("SELECT 1 FROM group_replies WHERE id=? AND chat_id IS NULL", (rid,)):
+            await ctx.db.execute("INSERT OR IGNORE INTO group_reply_off(chat_id, reply_id) VALUES(?,?)", (cid, rid))
+    groups(ctx).changed(cid)
+    await ctx.audit(cb.from_user.id, "quick_shared_switch", f"{cid} {rid}")
+    await list_screen(cb, ctx, cid)
 
 
 # ---- create ----------------------------------------------------------------------------------------------------
@@ -128,13 +157,18 @@ async def in_new_body(msg: Message, ctx: AppContext, d: dict, state: FSMContext)
         return await ask(msg, state, "gq_new_body", "⚠️ متن یا رسانه بفرستید.\n" + BODY_HELP, f"adm:gq:{d['scope']}",
                          scope=d["scope"], triggers=d["triggers"])
     scope = d["scope"]
+    problem = length_problem(body[0], body[1])
+    if problem:
+        return await ask(msg, state, "gq_new_body", problem + "\n\n" + BODY_HELP, f"adm:gq:{scope}",
+                         scope=scope, triggers=d["triggers"])
     if await scope_title(ctx, scope) is None:
         return await list_screen(msg, ctx, 0)
     top = await ctx.db.scalar("SELECT MAX(sort) FROM group_replies WHERE " +
                               ("chat_id IS NULL" if scope == 0 else "chat_id=?"), () if scope == 0 else (scope,), 0)
     rid = await ctx.db.execute(
         "INSERT INTO group_replies(chat_id, triggers, html, ctype, file_id, sort) VALUES(?,?,?,?,?,?)",
-        (None if scope == 0 else scope, "\n".join(d["triggers"]), body[0][:3500], body[1], body[2], (top or 0) + 10))
+        (None if scope == 0 else scope, "\n".join(d["triggers"]), body[0], body[1], body[2], (top or 0) + 10))
+    groups(ctx).changed()
     await ctx.audit(msg.from_user.id, "quick_add", " ".join(d["triggers"]))
     await flash(msg, "✅ پاسخ سریع ساخته شد. حالا می‌توانید دکمه اضافه کنید.", seconds=6)
     await item_screen(msg, ctx, rid)
@@ -153,6 +187,10 @@ async def item_screen(event, ctx: AppContext, rid: int) -> None:
              + (f" · 📎 {MEDIA_FA.get(r['ctype'], r['ctype'])}" if r["ctype"] else "") + f" · 🔘 دکمه‌ها: {len(btns)}"]
     if rich and r["ctype"] and r["ctype"] not in ("photo", "video", "animation"):
         lines.append("<i>⚠️ پیام ریچ فقط عکس، ویدیو و گیف را نشان می‌دهد؛ این پاسخ ساده فرستاده می‌شود.</i>")
+    if r["last_error"]:
+        lines.append(f"⚠️ <b>آخرین بار فرستاده نشد.</b> پاسخ تلگرام: <code>{esc(r['last_error'])}</code>\n"
+                     "<i>معمولاً یعنی ربات در گروه اجازه‌ی ارسال ندارد، رسانه دیگر در دسترس نیست یا متن قالب نادرستی "
+                     "دارد. بعد از رفع، با اولین ارسال موفق این پیام پاک می‌شود.</i>")
     lines += ["━━━━━━━━━━━━"]
     if rich and r["title"]:
         lines.append(f"<b>{r['title']}</b>")
@@ -211,12 +249,15 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext) -> None:
                                 ("UPDATE group_replies SET sort=? WHERE id=?", (r["sort"], prev["id"]))])
             if prev["sort"] == r["sort"]:
                 await ctx.db.execute("UPDATE group_replies SET sort=sort-1 WHERE id=?", (rid,))
+            groups(ctx).changed()
         return await list_screen(cb, ctx, scope)
     if action == "del":
         return await show(cb, f"🗑 پاسخ سریع «{esc(' / '.join(triggers_of(r)))}» حذف شود؟",
                           kb([ab("✅ بله، حذف شود", f"adm:gqi:{rid}:delok"), ab("↩️ نه", f"adm:gqi:{rid}")]))
     if action == "delok":
         await ctx.db.execute("DELETE FROM group_replies WHERE id=?", (rid,))
+        await ctx.db.execute("DELETE FROM group_reply_off WHERE reply_id=?", (rid,))
+        groups(ctx).changed()
         await ctx.audit(cb.from_user.id, "quick_delete", " ".join(triggers_of(r)))
         return await list_screen(cb, ctx, scope)
     await item_screen(cb, ctx, rid)
@@ -251,8 +292,10 @@ async def cb_set(cb: CallbackQuery, ctx: AppContext) -> None:
         value = _step(AUTODEL if field == "autodel" else COOLDOWN, r[field], 1 if op == "+" else -1)
     elif field == "media" and op == "x":
         await ctx.db.execute("UPDATE group_replies SET ctype=NULL, file_id=NULL WHERE id=?", (rid,))
+        groups(ctx).changed()
     if value is not None:
         await ctx.db.execute(f"UPDATE group_replies SET {field}=? WHERE id=?", (value, rid))   # field is whitelisted
+        groups(ctx).changed()
         await ctx.audit(cb.from_user.id, "quick_setting", f"{rid} {field}={value}")
     await item_screen(cb, ctx, rid)
 
@@ -272,7 +315,11 @@ async def cb_edit(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
         return await ask(cb, state, "gq_edit", f"{EDIT_FIELDS[field]}\n{TRIGGER_HELP}", back,
                          current=esc("، ".join(triggers_of(r))), rid=rid, field=field)
     if field == "body":
-        return await ask(cb, state, "gq_edit", f"{EDIT_FIELDS[field]}\n{BODY_HELP}\n\n"
+        keep = ("\n\n📎 اگر فقط متن بفرستید، " + (
+            f"{MEDIA_FA.get(r['ctype'], 'رسانه')} می‌ماند و فقط متن زیرش عوض می‌شود."
+            if r["ctype"] not in NO_CAPTION else f"{MEDIA_FA.get(r['ctype'])} متن ندارد و با متن شما جایگزین می‌شود.")
+            if r["ctype"] else "")
+        return await ask(cb, state, "gq_edit", f"{EDIT_FIELDS[field]}\n{BODY_HELP}{keep}\n\n"
                          "👇 متن فعلی در پیام زیر است: آن را کپی و ویرایش کنید.", back,
                          current=r["html"], rid=rid, field=field)
     return await ask(cb, state, "gq_edit", f"{EDIT_FIELDS[field]}\nمتن را بفرستید (ایموجی پریمیوم حفظ می‌شود). "
@@ -284,6 +331,7 @@ async def in_edit(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> 
     rid, field = d["rid"], d["field"]
     if await get(ctx, rid) is None:
         return await list_screen(msg, ctx, 0)
+    r = await get(ctx, rid)
     if field == "triggers":
         triggers = clean_triggers(plain(msg.text or ""))
         if triggers:
@@ -292,18 +340,27 @@ async def in_edit(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> 
             await flash(msg, "⚠️ دست‌کم یک کلید لازم است.")
     elif field == "body":
         body = body_of(msg)
+        if body is not None and body[1] is None and r["ctype"] and r["ctype"] not in NO_CAPTION:
+            body = (body[0], r["ctype"], r["file_id"])       # only text sent: the media stays, its caption changes
+        problem = length_problem(body[0], body[1]) if body else None
         if body is None:
             await flash(msg, "⚠️ متن یا رسانه بفرستید.")
+        elif problem:
+            return await ask(msg, state, "gq_edit", problem, f"adm:gqi:{rid}", rid=rid, field=field)
         else:
-            await ctx.db.execute("UPDATE group_replies SET html=?, ctype=?, file_id=? WHERE id=?",
-                                 (body[0][:3500], body[1], body[2], rid))
+            await ctx.db.execute("UPDATE group_replies SET html=?, ctype=?, file_id=?, last_error='' WHERE id=?",
+                                 (body[0], body[1], body[2], rid))
             bad = unknown_vars(body[0], VARS)
             if bad:
                 await flash(msg, "⚠️ این شورت‌کدها شناخته نشدند و همان‌طور نمایش داده می‌شوند: "
                             + "، ".join(f"<code>{{{esc(b)}}}</code>" for b in bad), seconds=30)
     elif msg.text:
-        value = "" if msg.text.strip() == "." else normalize_vars(typed_html(msg)).strip()[:300]
+        value = "" if msg.text.strip() == "." else normalize_vars(typed_html(msg)).strip()
+        if len(plain(value)) > 300:
+            return await ask(msg, state, "gq_edit", f"⚠️ حداکثر ۳۰۰ کاراکتر (الان {len(plain(value))}).",
+                             f"adm:gqi:{rid}", rid=rid, field=field)
         await ctx.db.execute(f"UPDATE group_replies SET {field}=? WHERE id=?", (value, rid))    # title / footer
+    groups(ctx).changed()
     await ctx.audit(msg.from_user.id, "quick_setting", f"{rid} {field}")
     await item_screen(msg, ctx, rid)
 

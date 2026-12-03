@@ -46,6 +46,12 @@ def install_admins(h, admins: dict[int, str]):
             if admins.get(uid) == "creator":
                 return ChatMemberOwner.model_construct(status="creator", user=user)
             return ChatMemberMember.model_construct(status="member", user=user)
+        if type(method).__name__ == "GetChatAdministrators" and method.chat_id == GROUP:
+            h.session.calls.append(("GetChatAdministrators", {}))
+            return [ChatMemberOwner.model_construct(status="creator", user=User(id=u, is_bot=False, first_name=f"U{u}"))
+                    if r == "creator" else ChatMemberAdministrator.model_construct(
+                        status="administrator", user=User(id=u, is_bot=False, first_name=f"U{u}"))
+                    for u, r in admins.items()]
         if type(method).__name__ == "SendRichMessage":
             data = method.model_dump(exclude_none=True)
             h.session.calls.append(("SendRichMessage", data))
@@ -109,8 +115,11 @@ def last_markup(h):
 @pytest.fixture(autouse=True)
 def _fresh_memory():
     """Cooldowns, flood counters and the admin cache live in memory; every test starts clean."""
-    from mcmanagerbot.group import protect, replies
+    from mcmanagerbot.group import greet, protect, replies
     replies._last.clear()
+    greet._recent.clear()
+    from mcmanagerbot.group import misc
+    misc._reported.clear()
     protect._flood.clear()
     yield
 
@@ -648,3 +657,238 @@ async def test_start_deep_links(h):
     assert "Test Group" not in (h.screen()[0] or "")
     await h.say("/start bug", uid=USER)
     assert any("tk:new:bug" == cb or "باگ" in t for t, cb, _ in panel_buttons(h)) or "باگ" in h.screen()[0]
+
+
+# ---- fixes from the review -----------------------------------------------------------------------------------------
+async def test_commands_and_at_admin_cannot_carry_what_is_locked_or_blocked(h):
+    await setup_group(h)
+    await say(h, ADMIN, "/lock link")
+    bad = [await say(h, MEMBER, "/rules https://spam.example"), await say(h, MEMBER, "@admin https://spam.example"),
+           await say(h, MEMBER, "/id تبلیغ"), await say(h, MEMBER, "!notes کیر")]
+    deleted = [d["message_id"] for d in calls(h, "DeleteMessage")]
+    assert all(m.message_id in deleted for m in bad)
+    assert not any("گزارش شد" in t for t in public(h)), "a removed message is not reported"
+    await say(h, ADMIN, "/lock text")
+    ok = await say(h, MEMBER, "/rules")
+    assert ok.message_id not in [d["message_id"] for d in calls(h, "DeleteMessage")], "a bare command is not 'text'"
+
+
+async def test_edited_message_is_checked(h):
+    await setup_group(h)
+    m = gmsg(MEMBER, "سلام")
+    await feed(h, m)
+    edited = m.model_copy(update={"text": "تبلیغ کانال من", "edit_date": int(time.time())})
+    await h.dp.feed_update(h.bot, Update(update_id=next(_ids), edited_message=edited))
+    assert m.message_id in [d["message_id"] for d in calls(h, "DeleteMessage")]
+    n = len(sent_texts(h))
+    fine = m.model_copy(update={"text": "#باگ", "edit_date": int(time.time())})
+    await h.dp.feed_update(h.bot, Update(update_id=next(_ids), edited_message=fine))
+    assert len(sent_texts(h)) == n, "an edit doesn't trigger quick replies"
+
+
+async def test_blocklist_spelling_tricks(h):
+    from mcmanagerbot.group.content import blocked_in
+    words = ["کیر", "کس کش", "مادر", "ass"]
+    for t in ("کیررررر", "ک ی ر", "ک.ی.ر", "کسکش", "کـــیر", "a s s"):
+        assert blocked_in(words, t), t
+    for t in ("مادرم", "کیری‌ها", "من و تو", "as I said", "classic"):
+        assert not blocked_in(words, t), t
+
+
+async def test_two_newcomers_keep_their_captcha_buttons(h):
+    await setup_group(h)
+    await say(h, ADMIN, "/captcha on")
+    await say(h, ADMIN, "/welcome on")
+    await feed(h, gmsg(6006, new_chat_members=[User(id=6006, is_bot=False, first_name="A")]))
+    first = await h.ctx.db.scalar("SELECT message_id FROM group_captcha WHERE user_id=6006")
+    await feed(h, gmsg(6007, new_chat_members=[User(id=6007, is_bot=False, first_name="B")]))
+    assert first not in [d["message_id"] for d in calls(h, "DeleteMessage")]
+    assert not any("خوش آمدی" in t for t in public(h)), "the welcome waits for the captcha"
+    base = Message(message_id=first, date=datetime.now(), chat=Chat(id=GROUP, type="supergroup", title="Test Group"),
+                   from_user=User(id=h.bot.id, is_bot=True, first_name="bot"), text="x")
+    cb = CallbackQuery(id="1", from_user=User(id=6006, is_bot=False, first_name="A"), chat_instance="c", message=base,
+                       data="gcap:6006")
+    await h.dp.feed_update(h.bot, Update(update_id=next(_ids), callback_query=cb))
+    assert first in [d["message_id"] for d in calls(h, "DeleteMessage")], "the answered captcha goes"
+    assert "خوش آمدی" in public(h)[-1] and "A" in public(h)[-1]
+
+
+async def test_captcha_message_goes_when_the_newcomer_leaves(h):
+    await setup_group(h)
+    await say(h, ADMIN, "/captcha on")
+    await feed(h, gmsg(6006, new_chat_members=[User(id=6006, is_bot=False, first_name="A")]))
+    mid = await h.ctx.db.scalar("SELECT message_id FROM group_captcha WHERE user_id=6006")
+    await feed(h, gmsg(6006, left_chat_member=User(id=6006, is_bot=False, first_name="A")))
+    assert mid in [d["message_id"] for d in calls(h, "DeleteMessage")]
+    assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM group_captcha")
+
+
+async def test_muted_member_coming_back_is_not_unmuted_by_the_captcha(h):
+    from aiogram.types import ChatMemberRestricted
+    await setup_group(h)
+    await say(h, ADMIN, "/captcha on")
+    inner = h.session.make_request
+
+    async def make_request(bot, method, timeout=None):
+        if type(method).__name__ == "GetChatMember" and method.user_id == 6006:
+            return ChatMemberRestricted.model_construct(status="restricted", user=User(id=6006, is_bot=False,
+                                                        first_name="A"), is_member=True, can_send_messages=False)
+        return await inner(bot, method, timeout)
+    h.session.make_request = make_request
+    await feed(h, gmsg(6006, new_chat_members=[User(id=6006, is_bot=False, first_name="A")]))
+    assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM group_captcha")
+    assert not calls(h, "RestrictChatMember")
+
+
+async def test_join_seen_as_member_update_counts_once(h):
+    from aiogram.types import ChatMemberLeft, ChatMemberMember, ChatMemberUpdated
+    await setup_group(h)
+    await say(h, ADMIN, "/welcome on")
+    user = User(id=6006, is_bot=False, first_name="Neo")
+    upd = ChatMemberUpdated(chat=Chat(id=GROUP, type="supergroup", title="Test Group"), from_user=user,
+                            date=datetime.now(), old_chat_member=ChatMemberLeft(user=user),
+                            new_chat_member=ChatMemberMember(user=user))
+    await h.dp.feed_update(h.bot, Update(update_id=next(_ids), chat_member=upd))
+    await feed(h, gmsg(6006, new_chat_members=[user]))
+    assert sum("Neo" in t for t in public(h)) == 1
+    assert "chat_member" in h.dp.resolve_used_update_types()
+
+
+async def test_only_sender_reply_pauses_per_person_and_failures_show_in_panel(h):
+    await setup_group(h)
+    rid = await h.ctx.db.scalar("SELECT id FROM group_replies WHERE triggers='#باگ'")
+    await h.ctx.db.execute("UPDATE group_replies SET only_sender=1 WHERE id=?", (rid,))
+    from mcmanagerbot.group.common import groups
+    groups(h.ctx).changed()
+    await say(h, MEMBER, "#باگ")
+    await say(h, STRANGER, "#باگ")
+    assert private_to(h, MEMBER) and private_to(h, STRANGER)
+    await say(h, MEMBER, "#باگ")
+    assert len(private_to(h, MEMBER)) == 1
+    # a reply Telegram refuses: no pause starts, the error is shown in the panel
+    rid2 = await h.ctx.db.scalar("SELECT id FROM group_replies WHERE triggers='#شخصی'")
+    inner = h.session.make_request
+
+    async def make_request(bot, method, timeout=None):
+        if type(method).__name__ == "SendMessage" and "پیام شخصی" in (method.text or ""):
+            from aiogram.exceptions import TelegramForbiddenError
+            raise TelegramForbiddenError(method, "Forbidden: CHAT_WRITE_FORBIDDEN")
+        return await inner(bot, method, timeout)
+    h.session.make_request = make_request
+    await say(h, MEMBER, "#شخصی")
+    assert "CHAT_WRITE_FORBIDDEN" in await h.ctx.db.scalar("SELECT last_error FROM group_replies WHERE id=?", (rid2,))
+    await h.press(f"adm:gqi:{rid2}", uid=OWNER)
+    assert "فرستاده نشد" in h.screen()[0]
+    h.session.make_request = inner
+    await say(h, MEMBER, "#شخصی")
+    assert await h.ctx.db.scalar("SELECT last_error FROM group_replies WHERE id=?", (rid2,)) == ""
+
+
+async def test_shared_reply_can_be_switched_off_in_one_group(h):
+    await setup_group(h)
+    rid = await h.ctx.db.scalar("SELECT id FROM group_replies WHERE triggers='#قوانین'")
+    await h.press(f"adm:gq:{GROUP}", uid=OWNER)
+    assert any(cb == f"adm:gqo:{GROUP}:{rid}" for _, cb, _ in panel_buttons(h))
+    await h.press(f"adm:gqo:{GROUP}:{rid}", uid=OWNER)
+    n = len(sent_texts(h))
+    await say(h, MEMBER, "#قوانین")
+    assert len(sent_texts(h)) == n
+    await h.press(f"adm:gqo:{GROUP}:{rid}", uid=OWNER)
+    await say(h, MEMBER, "#قوانین")
+    assert len(sent_texts(h)) == n + 1
+
+
+async def test_popup_of_another_group_is_not_shown(h):
+    import json
+    from mcmanagerbot.group.render import Btn
+    await setup_group(h)
+    rid = await h.ctx.db.execute("INSERT INTO group_replies(chat_id, triggers, html, buttons) VALUES(-100999, 'x', 'y', ?)",
+                                 (json.dumps([Btn("s", kind="popup", value="secret").dump()]),))
+    await press_group(h, MEMBER, f"gq:p:{rid}:0")
+    assert calls(h, "AnswerCallbackQuery")[-1]["text"] == "—"
+
+
+async def test_long_text_is_refused_not_cut(h):
+    await setup_group(h)
+    await h.press(f"adm:gq:{GROUP}:new", uid=OWNER)
+    await h.say("#long", uid=OWNER)
+    await h.say("<b>" + "ا" * 4500 + "</b>", uid=OWNER)
+    assert not await h.ctx.db.scalar("SELECT 1 FROM group_replies WHERE triggers='#long'")
+    from helpers import prompt_text
+    assert "طولانی" in prompt_text(h)
+    await say(h, ADMIN, "/setrules " + "x" * 4500)
+    assert any("طولانی" in t for t in private_to(h, ADMIN))
+
+
+async def test_text_only_edit_keeps_the_photo(h):
+    await setup_group(h)
+    rid = await h.ctx.db.execute("INSERT INTO group_replies(chat_id, triggers, html, ctype, file_id) "
+                                 "VALUES(?, '#p', 'old', 'photo', 'PHOTO1')", (GROUP,))
+    await h.press(f"adm:gqe:{rid}:body", uid=OWNER)
+    await h.say("new caption", uid=OWNER)
+    row = await h.ctx.db.fetchone("SELECT html, ctype, file_id FROM group_replies WHERE id=?", (rid,))
+    assert tuple(row) == ("new caption", "photo", "PHOTO1")
+
+
+async def test_rich_mention_links_to_the_person(h):
+    from mcmanagerbot.group.render import to_rich
+    parts = to_rich('سلام <a href="tg://user?id=5">Neo</a>')
+    assert parts[1].type == "text_mention" and parts[1].user.id == 5
+
+
+async def test_warnings_expire(h):
+    from mcmanagerbot.group.common import groups
+    await setup_group(h)
+    await groups(h.ctx).set(GROUP, warn_expire=86400)
+    target = await say(h, MEMBER, "x")
+    await say(h, ADMIN, "/warn", reply_to=target)
+    await h.ctx.db.execute("UPDATE group_warns SET ts=ts-90000")
+    await say(h, ADMIN, "/warn", reply_to=target)
+    assert "(1 از 4)" in public(h)[-1]
+
+
+async def test_lift_button_on_the_warn_limit_message(h):
+    from mcmanagerbot.group.common import groups
+    await setup_group(h)
+    await groups(h.ctx).set(GROUP, warn_limit=1)
+    target = await say(h, MEMBER, "x")
+    await say(h, ADMIN, "/warn", reply_to=target)
+    btn = last_markup(h)[0]
+    assert btn["text"] == "🔓 رفع محدودیت" and btn["callback_data"] == f"gw:up:{MEMBER}:ban"
+    await press_group(h, MEMBER, btn["callback_data"])
+    assert not calls(h, "UnbanChatMember")
+    await press_group(h, ADMIN, btn["callback_data"])
+    assert calls(h, "UnbanChatMember")[-1]["user_id"] == MEMBER
+
+
+async def test_report_once_and_not_in_a_loop(h):
+    await setup_group(h)
+    bad = await say(h, STRANGER, "spam")
+    other = await say(h, STRANGER, "spam 2")
+    await say(h, MEMBER, "/report", reply_to=bad)
+    await say(h, USER, "/report", reply_to=bad)
+    await say(h, MEMBER, "/report", reply_to=other)
+    assert sum("گزارش شد" in t for t in public(h)) == 1
+    assert private_to(h, USER) and private_to(h, MEMBER)
+
+
+async def test_button_in_an_unmanaged_group_is_answered(h):
+    install_admins(h, {})
+    await press_group(h, MEMBER, "gw:rm:1")
+    assert calls(h, "AnswerCallbackQuery")
+
+
+async def test_member_name_is_not_written_for_every_message(h):
+    await setup_group(h)
+    writes = []
+    db = h.ctx.db
+    original = db.execute
+
+    async def execute(sql, *a, **k):
+        if "group_members" in sql:
+            writes.append(sql)
+        return await original(sql, *a, **k)
+    db.execute = execute
+    for _ in range(5):
+        await say(h, MEMBER, "hi")
+    assert len(writes) == 1

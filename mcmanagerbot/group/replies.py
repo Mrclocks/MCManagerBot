@@ -13,7 +13,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, Message
 
 from ..core.htmlutil import esc, plain
-from .common import (PREFIX, command_html, contains_word, delete, fill, normalize, notice, reply, require,
+from .common import (PREFIX, command_html, contains_word, delete, fill, groups, normalize, notice, reply, require,
                      sender_is_admin)
 from .render import Btn, Content, deliver
 
@@ -61,11 +61,9 @@ def matches(row, text: str) -> bool:
     return False
 
 
-async def for_chat(ctx: "AppContext", chat_id: int, enabled_only: bool = True) -> list:
-    """The group's own replies first, then the shared ones."""
-    return await ctx.db.fetchall(
-        "SELECT * FROM group_replies WHERE (chat_id=? OR chat_id IS NULL)" + (" AND enabled=1" if enabled_only else "")
-        + " ORDER BY chat_id IS NULL, sort, id", (chat_id,))
+async def for_chat(ctx: "AppContext", chat_id: int) -> list:
+    """The replies that work in this group: its own first, then the shared ones it has not switched off."""
+    return await groups(ctx).replies(chat_id)
 
 
 def content_of(row, user=None, chat_title: str = "") -> Content:
@@ -77,18 +75,24 @@ def content_of(row, user=None, chat_title: str = "") -> Content:
                    file_id=row["file_id"], popup_prefix=f"gq:p:{row['id']}")
 
 
+async def note_result(ctx: "AppContext", row, error: str) -> None:
+    """Keep the latest send error of a reply for the panel (cleared by the next success)."""
+    if (row["last_error"] or "") != error:
+        await ctx.db.execute("UPDATE group_replies SET last_error=? WHERE id=?", (error, row["id"]))
+        groups(ctx).changed(row["chat_id"])
+
+
 async def answer(msg: Message, ctx: "AppContext", row) -> None:
     """Send a quick reply for this trigger message, following the reply's own settings."""
     chat_id = msg.chat.id
     if row["who"] == "admins" and not await sender_is_admin(msg):
         return
-    key = (chat_id, row["id"])
+    only = msg.from_user.id if (row["only_sender"] and msg.from_user and msg.sender_chat is None) else None
+    # a reply everyone sees pauses for the whole group; one only the sender sees pauses for that person only
+    key = (chat_id, row["id"], only or 0)
     now = time.monotonic()
     if row["cooldown"] and now - _last.get(key, -1e9) < row["cooldown"]:
         return
-    _last[key] = now
-    if len(_last) > 20000:
-        _last.clear()
     r = msg.reply_to_message
     replied = r is not None and not r.forum_topic_created
     reply_to = None
@@ -96,10 +100,17 @@ async def answer(msg: Message, ctx: "AppContext", row) -> None:
         reply_to = r.message_id
     elif not row["del_trigger"]:
         reply_to = msg.message_id
-    only = msg.from_user.id if (row["only_sender"] and msg.from_user and msg.sender_chat is None) else None
     who = msg.from_user if msg.sender_chat is None else None
+    errors: list[str] = []
     sent = await deliver(msg.bot, ctx, chat_id, content_of(row, who, msg.chat.title or ""), reply_to=reply_to,
-                         thread_id=msg.message_thread_id if msg.is_topic_message else None, only_user=only)
+                         thread_id=msg.message_thread_id if msg.is_topic_message else None, only_user=only,
+                         errors=errors)
+    await note_result(ctx, row, errors[0] if errors else "")
+    if sent is None:
+        return
+    _last[key] = now                                   # only a reply that was really sent starts the pause
+    if len(_last) > 20000:
+        _last.clear()
     if row["del_trigger"]:
         await delete(msg.bot, chat_id, msg.message_id)
     if sent is not None and row["autodel"] and not only:
@@ -120,7 +131,9 @@ async def run(msg: Message, ctx: "AppContext", text: str) -> bool:
 @router.callback_query(F.data.regexp(r"^gq:p:\d+:\d+$"))
 async def cb_popup(cb: CallbackQuery, ctx: "AppContext") -> None:
     _, _, rid, idx = cb.data.split(":")
-    row = await ctx.db.fetchone("SELECT buttons FROM group_replies WHERE id=?", (int(rid),))
+    chat_id = cb.message.chat.id if cb.message else 0
+    row = await ctx.db.fetchone("SELECT buttons FROM group_replies WHERE id=? AND (chat_id=? OR chat_id IS NULL)",
+                                (int(rid), chat_id))                 # never another group's text
     btns = buttons_of(row) if row else []
     i = int(idx)
     text = btns[i].value if i < len(btns) and btns[i].kind == "popup" else ""
@@ -152,6 +165,7 @@ async def save(ctx: "AppContext", chat_id: int, trigger: str, match: str, html_t
         top = await ctx.db.scalar("SELECT MAX(sort) FROM group_replies WHERE chat_id=?", (chat_id,), 0)
         await ctx.db.execute("INSERT INTO group_replies(chat_id, triggers, match, html, ctype, file_id, sort) "
                              "VALUES(?,?,?,?,?,?,?)", (chat_id, trigger, match, html_text, ctype, file_id, top + 10))
+    groups(ctx).changed(chat_id)
 
 
 _NAME = re.compile(r"^[\w\-]{1,40}$")
@@ -235,6 +249,7 @@ async def cmd_clear(msg: Message, ctx: "AppContext", command: CommandObject) -> 
     n = 0
     for name in names:
         n += await ctx.db.rowcount("DELETE FROM group_replies WHERE chat_id=? AND triggers=?", (msg.chat.id, name))
+    groups(ctx).changed(msg.chat.id)
     await reply(msg, f"✅ «{esc(arg)}» حذف شد." if n else
                 "⚠️ چنین پاسخ سریعی در این گروه نیست (پاسخ‌های مشترک همه‌ی گروه‌ها فقط از پنل ربات حذف می‌شوند).")
 
@@ -244,4 +259,5 @@ async def cmd_stopall(msg: Message, ctx: "AppContext") -> None:
     if not await require(msg, "can_change_info"):
         return
     n = await ctx.db.rowcount("DELETE FROM group_replies WHERE chat_id=?", (msg.chat.id,))
+    groups(ctx).changed(msg.chat.id)
     await reply(msg, f"✅ همه‌ی پاسخ‌های سریع این گروه حذف شد ({n}).")
