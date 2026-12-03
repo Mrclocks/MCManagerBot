@@ -118,7 +118,7 @@ async def notice(msg: Message, body: str) -> None:
     ctx = _CTX[0]
     private = await groups(ctx).get(msg.chat.id, "private_notices") if await groups(ctx).known(msg.chat.id) else True
     uid = msg.from_user.id if (msg.from_user and msg.sender_chat is None) else None
-    sent = await deliver(msg.bot, ctx, msg.chat.id, Content(html=body), reply_to=msg.message_id,
+    sent = await deliver(msg.bot, ctx, msg.chat.id, Content(html=rtl(body)), reply_to=msg.message_id,
                          thread_id=msg.message_thread_id if msg.is_topic_message else None,
                          only_user=uid if private else None)
     if sent is not None and not (private and uid):
@@ -140,6 +140,26 @@ async def require(msg: Message, right: str | None = None) -> bool:
 
 
 # ---- text helpers ----------------------------------------------------------------------------------------
+RLM = "\u200f"
+_TAG = re.compile(r"<[^>]+>")
+
+
+def rtl(html_text: str) -> str:
+    """Every line whose first letter is Latin (a name such as "Mender") gets an invisible right-to-left mark, so the
+    Persian line is shown right-aligned instead of left-aligned."""
+    import html as _html
+    import unicodedata
+    out = []
+    for line in (html_text or "").split("\n"):
+        first = ""
+        for ch in _html.unescape(_TAG.sub("", line)):
+            kind = unicodedata.bidirectional(ch)
+            if kind in ("L", "R", "AL"):
+                first = kind
+                break
+        out.append(RLM + line if first == "L" and not line.startswith(RLM) else line)
+    return "\n".join(out)
+
 def mention(user_id: int, name: str | None) -> str:
     return f'<a href="tg://user?id={user_id}">{esc(name or user_id)}</a>'
 
@@ -149,6 +169,7 @@ def user_mention(user: User) -> str:
 
 
 async def reply(msg: Message, text: str, **kw) -> Message | None:
+    text = rtl(text)
     try:
         return await msg.reply(text, **kw)
     except TelegramBadRequest:                      # the message to reply to is already gone

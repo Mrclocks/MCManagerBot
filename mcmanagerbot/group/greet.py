@@ -9,8 +9,11 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboardMarkup, Message
 
 from ..context import AppContext
-from .common import (MUTED, PREFIX, command_html, delete, fill, group_permissions, groups, human_duration, is_admin,
-                     log, notice, parse_duration, punish, reply, require, text, user_mention)
+from ..core.htmlutil import esc
+from .common import (ANON_ADMIN, MUTED, PREFIX, anonymous_admin, command_html, delete, fill, forget_admins, group_permissions,
+                     groups,
+                     human_duration, is_admin,
+                     log, notice, parse_duration, punish, reply, require, rtl, text, user_mention)
 from .render import Content, deliver, length_problem
 from .texts import html
 
@@ -21,18 +24,52 @@ def allowed_to_add(ctx: AppContext, role: str | None) -> bool:
     return bool(ctx.settings.get("groups_open")) or role in ("owner", "admin")
 
 
+async def responsible_admin(bot: Bot, ctx: AppContext, msg: Message) -> int | None:
+    """The bot owner / admin this group is managed for, or None when nobody allowed did it.
+
+    Someone who adds the bot (or uses a command) as an *anonymous admin* is shown by Telegram as @GroupAnonymousBot,
+    so their identity is unknown; the group is accepted only when one of the bot's own owners / admins is the creator
+    or an admin of that group (Telegram's answer, which nobody can fake)."""
+    if ctx.settings.get("groups_open"):
+        return msg.from_user.id if msg.from_user else 0
+    user = msg.from_user
+    if user is not None and user.id != ANON_ADMIN and msg.sender_chat is None:
+        return user.id if allowed_to_add(ctx, await ctx.role_of(user.id)) else None
+    if not anonymous_admin(msg) and not (user is not None and user.id == ANON_ADMIN):
+        return None                                      # a channel or anything else: never
+    for uid in await ctx.admin_ids("settings"):
+        if await is_admin(bot, msg.chat.id, uid):
+            return uid
+    return None
+
+
+async def tell_owners(bot: Bot, ctx: AppContext, html_text: str) -> None:
+    """A note to the bot's owners in private (the bot joined / was refused a group)."""
+    for uid in await ctx.admin_ids("admins"):
+        try:
+            await bot.send_message(uid, html_text)
+        except TelegramAPIError:
+            pass
+
+
 async def bot_added(msg: Message, ctx: AppContext) -> None:
-    adder = msg.from_user
-    role = await ctx.role_of(adder.id) if adder else None
-    if not allowed_to_add(ctx, role):
+    who = await responsible_admin(msg.bot, ctx, msg)
+    title = esc(msg.chat.title or str(msg.chat.id))
+    if who is None:
         try:
             await msg.bot.send_message(msg.chat.id, "⛔️ این ربات فقط گروه‌هایی را مدیریت می‌کند که مدیران ربات اضافه کرده‌اند.")
             await msg.bot.leave_chat(msg.chat.id)
         except TelegramAPIError:
             pass
+        adder = msg.from_user
+        await ctx.audit(adder.id if adder else None, "group_refused", f"{msg.chat.id} {msg.chat.title}")
+        await tell_owners(msg.bot, ctx, f"⛔️ یک نفر ربات را به گروه «{title}» اضافه کرد؛ چون مدیر ربات نبود، ربات "
+                                       f"خارج شد.\n🆔 <code>{msg.chat.id}</code>")
         return
-    await groups(ctx).register(msg.chat.id, msg.chat.title or "", adder.id if adder else None)
-    await ctx.audit(adder.id if adder else None, "group_add", f"{msg.chat.id} {msg.chat.title}")
+    await groups(ctx).register(msg.chat.id, msg.chat.title or "", who or None)
+    await ctx.audit(who or None, "group_add", f"{msg.chat.id} {msg.chat.title}")
+    await tell_owners(msg.bot, ctx, f"👥 ربات به گروه «{title}» اضافه شد و مدیریتش را شروع کرد.\n"
+                                   f"🆔 <code>{msg.chat.id}</code> · تنظیمات: /admin ← ⚙️ تنظیمات ← 👥 گروه")
     try:
         await msg.bot.send_message(msg.chat.id, text("g_intro"))
     except TelegramAPIError as e:
@@ -75,7 +112,7 @@ async def send_welcome(bot: Bot, ctx: AppContext, chat: Chat, user, thread: int 
         except TelegramAPIError:
             pass
     errors: list[str] = []
-    sent = await deliver(bot, ctx, chat.id, Content(html=fill(conf["welcome"], user, chat.title or "", count),
+    sent = await deliver(bot, ctx, chat.id, Content(html=rtl(fill(conf["welcome"], user, chat.title or "", count)),
                                                     rich=conf["welcome_rich"]), thread_id=thread, errors=errors)
     await remember_error(ctx, chat.id, errors)
     if sent is not None and conf["clean_welcome"]:
@@ -148,7 +185,7 @@ async def member_left(bot: Bot, ctx: AppContext, chat: Chat, user) -> None:
     conf = await groups(ctx).conf(chat.id)
     if conf["goodbye_on"] and not user.is_bot:
         try:
-            await bot.send_message(chat.id, fill(conf["goodbye"], user, chat.title or ""))
+            await bot.send_message(chat.id, rtl(fill(conf["goodbye"], user, chat.title or "")))
         except TelegramAPIError:
             pass
 
@@ -193,12 +230,21 @@ async def on_member_update(event: ChatMemberUpdated, ctx: AppContext) -> None:
     """Joins and leaves also come as member updates (needed where Telegram hides "X joined" messages)."""
     was, now = inside(event.old_chat_member), inside(event.new_chat_member)
     user = event.new_chat_member.user
+    if {event.old_chat_member.status, event.new_chat_member.status} & {"administrator", "creator"}:
+        forget_admins(event.chat.id)                    # promoted / demoted: rights count from now, not in 5 minutes
     if user.id == event.bot.id or was == now:
         return
     if now:
         await member_joined(event.bot, ctx, event.chat, user, event.from_user.id if event.from_user else None, None)
     else:
         await member_left(event.bot, ctx, event.chat, user)
+
+
+@router.my_chat_member()
+async def on_bot_rights(event: ChatMemberUpdated) -> None:
+    """The bot's own rights in a group changed."""
+    if event.chat.type in ("group", "supergroup"):
+        forget_admins(event.chat.id)
 
 
 @router.message(F.migrate_to_chat_id)

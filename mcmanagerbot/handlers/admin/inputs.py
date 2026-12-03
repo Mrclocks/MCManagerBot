@@ -10,6 +10,7 @@ from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
 from ...ui import ab, kb, send, show
+from ...core.perms import can
 from .guards import Perm
 
 
@@ -24,11 +25,31 @@ router = Router(name="admin-inputs")
 router.message.filter(Perm())
 
 
-def on_input(action: str):
+PERMS: dict[str, str | None] = {}
+_FROM_ROUTER = object()
+
+
+def on_input(action: str, perm: Any = _FROM_ROUTER):
+    """Register the handler of a typed value. `perm`: the permission needed to submit it (by default the one of the
+    module's guarded router), checked again when the value arrives: someone whose role was changed or removed while
+    a question was open can't answer it any more."""
     def deco(fn: InputHandler) -> InputHandler:
         HANDLERS[action] = fn
+        if perm is not _FROM_ROUTER:
+            PERMS[action] = perm
         return fn
     return deco
+
+
+def perm_of(action: str) -> str | None:
+    if action in PERMS:
+        return PERMS[action]
+    import sys
+    fn = HANDLERS[action]
+    router = getattr(sys.modules.get(fn.__module__), "router", None)
+    if router is None or not hasattr(router, "required_perm"):
+        raise LookupError(f"input {action!r} has no known permission")
+    return router.required_perm
 
 
 async def ask(event: Message | CallbackQuery, state: FSMContext, action: str, prompt: str,
@@ -60,9 +81,16 @@ async def got_input(msg: Message, ctx: AppContext, role: str | None, state: FSMC
         await state.clear()
         return
     data = await state.get_data()
-    handler = HANDLERS.get(data.get("action", ""))
+    action = data.get("action", "")
+    handler = HANDLERS.get(action)
     await state.clear()
     await drop_preview(msg.bot, ctx, msg.chat.id, data)
     if handler is None:
+        return
+    try:
+        perm = perm_of(action)
+    except LookupError:
+        return                                    # never run an input whose permission is unknown
+    if perm is not None and not can(role, perm):
         return
     await handler(msg, ctx, data, state)

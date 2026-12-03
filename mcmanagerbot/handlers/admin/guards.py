@@ -33,6 +33,7 @@ class ClearState(BaseMiddleware):
 
 
 def guard(router: Router, perm: str | None = None) -> Router:
+    router.required_perm = perm                   # also checked when a typed value arrives (see inputs.got_input)
     router.message.filter(Perm(perm))
     router.callback_query.filter(Perm(perm))
     router.callback_query.middleware(ClearState())

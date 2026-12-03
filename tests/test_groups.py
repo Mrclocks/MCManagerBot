@@ -3,6 +3,7 @@ panel (👥 گروه) and simple / rich / ephemeral messages."""
 from __future__ import annotations
 
 import itertools
+import re
 import time
 from datetime import datetime
 
@@ -271,7 +272,8 @@ async def test_warn_texts_and_button_are_editable(h):
     await h.ctx.buttons.set_label("g_unwarn", "بخشش")
     target = await say(h, MEMBER, "x")
     await say(h, ADMIN, "/warn", reply_to=target)
-    assert public(h)[-1].startswith('<tg-emoji emoji-id="5">⚡️</tg-emoji> <a href="tg://user?id=4004">U4004</a> — 1/4')
+    assert public(h)[-1].startswith('\u200f<tg-emoji emoji-id="5">⚡️</tg-emoji> <a href="tg://user?id=4004">U4004</a> — 1/4'), \
+        "a line starting with a Latin name gets a right-to-left mark"
     assert "🧾" not in public(h)[-1]
     assert last_markup(h)[0]["text"] == "بخشش"
 
@@ -347,7 +349,7 @@ async def test_welcome_simple_and_rich(h):
     await groups(h.ctx).set(GROUP, welcome_rich=True)
     await feed(h, gmsg(6007, new_chat_members=[User(id=6007, is_bot=False, first_name="Trinity")]))
     rich = calls(h, "SendRichMessage")[-1]
-    assert rich["rich_message"]["blocks"][0]["text"] == "Hi Trinity, welcome to Test Group"
+    assert rich["rich_message"]["blocks"][0]["text"] == "\u200fHi Trinity, welcome to Test Group"
     assert calls(h, "DeleteMessage"), "the previous welcome is removed"
 
 
@@ -892,3 +894,68 @@ async def test_member_name_is_not_written_for_every_message(h):
     for _ in range(5):
         await say(h, MEMBER, "hi")
     assert len(writes) == 1
+
+
+# ---- owner as anonymous admin, right-to-left, command menu, roles -------------------------------------------------
+def anon_msg(**kw):
+    return Message(message_id=next(_ids), date=datetime.now(),
+                   chat=Chat(id=GROUP, type="supergroup", title="Test Group"),
+                   from_user=User(id=1087968824, is_bot=True, first_name="Group", username="GroupAnonymousBot"),
+                   sender_chat=Chat(id=GROUP, type="supergroup", title="Test Group"), **kw)
+
+
+async def test_owner_adding_the_bot_as_anonymous_admin_is_accepted(h):
+    install_admins(h, {OWNER: "creator"})
+    await feed(h, anon_msg(new_chat_members=[User(id=h.bot.id, is_bot=True, first_name="bot")]))
+    assert not calls(h, "LeaveChat")
+    assert await h.ctx.db.scalar("SELECT 1 FROM groups WHERE chat_id=? AND active=1", (GROUP,))
+    assert any("اضافه شد" in d.get("text", "") for d in calls(h, "SendMessage") if d["chat_id"] == OWNER)
+
+
+async def test_anonymous_admin_of_a_group_without_bot_admins_is_refused(h):
+    install_admins(h, {STRANGER: "creator"})
+    await feed(h, anon_msg(new_chat_members=[User(id=h.bot.id, is_bot=True, first_name="bot")]))
+    assert calls(h, "LeaveChat")
+    assert any("خارج شد" in d.get("text", "") for d in calls(h, "SendMessage") if d["chat_id"] == OWNER)
+
+
+async def test_anonymous_admin_registers_an_old_group_and_gets_the_panel_link(h):
+    install_admins(h, {OWNER: "creator"})
+    await feed(h, anon_msg(text="/admin", entities=[MessageEntity(type="bot_command", offset=0, length=6)]))
+    assert await h.ctx.db.scalar("SELECT 1 FROM groups WHERE chat_id=?", (GROUP,))
+    assert last_markup(h)[0]["url"] == f"https://t.me/testbot?start=gs{GROUP}"
+
+
+async def test_group_texts_read_right_to_left(h):
+    from mcmanagerbot.group.texts import TEXT_DEFS_GROUP
+    for d in TEXT_DEFS_GROUP:
+        first = d.default.lstrip()
+        assert not re.match(r"^\W*\{(user|admin|first|mention)\}", first), d.key
+
+
+async def test_command_menu_only_for_group_admins(h):
+    from mcmanagerbot import commands
+    await commands.apply_defaults(h.bot)
+    deleted = [d["scope"]["type"] for d in calls(h, "DeleteMyCommands")]
+    assert {"all_group_chats", "default"} <= set(deleted)
+    scopes = {d["scope"]["type"] for d in calls(h, "SetMyCommands")}
+    assert "all_chat_administrators" in scopes and "all_private_chats" in scopes
+    assert "default" not in scopes and "all_group_chats" not in scopes
+
+
+async def test_demoted_admin_cannot_finish_an_open_input(h):
+    await setup_group(h)
+    await h.ctx.db.execute("INSERT INTO admins(user_id, role, added_at) VALUES(?, 'admin', 0)", (USER,))
+    await h.press(f"adm:gs:{GROUP}:warn_limit:n", uid=USER)
+    await h.ctx.db.execute("UPDATE admins SET role='approver' WHERE user_id=?", (USER,))
+    await h.say("9", uid=USER)
+    from mcmanagerbot.group.common import groups
+    assert await groups(h.ctx).get(GROUP, "warn_limit") == 4
+
+
+async def test_every_input_has_a_permission():
+    from mcmanagerbot import handlers
+    assert handlers                   # importing it registers every input
+    from mcmanagerbot.handlers.admin import inputs
+    for action in inputs.HANDLERS:
+        inputs.perm_of(action)
