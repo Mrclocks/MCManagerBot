@@ -321,7 +321,7 @@ async def in_value(msg: Message, ctx: AppContext, d: dict, state: FSMContext) ->
     value = None
     if kind == "num":
         lo, hi = opts
-        if raw.isdigit() and lo <= int(raw) <= hi and not (key == "flood_limit" and 0 < int(raw) < FLOOD_MIN):
+        if raw.isdecimal() and lo <= int(raw) <= hi and not (key == "flood_limit" and 0 < int(raw) < FLOOD_MIN):
             value = int(raw)
         else:
             await flash(msg, f"⚠️ یک عدد از {FLOOD_MIN if key == 'flood_limit' else lo} تا {hi} بفرستید"

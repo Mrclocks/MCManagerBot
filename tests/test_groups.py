@@ -1062,3 +1062,14 @@ async def test_writing_as_a_channel_does_not_bypass_flood_or_the_blocklist(h):
         await say(h, MEMBER, "spam", sender_chat=channel)
     assert calls(h, "BanChatSenderChat")[-1]["sender_chat_id"] == -100555
     assert not calls(h, "RestrictChatMember") and not calls(h, "BanChatMember")   # the person is not touched
+
+
+async def test_odd_digits_are_not_a_user_id(h, caplog):
+    """'²' passes str.isdigit() but int() refuses it; a huge number does not fit SQLite: neither may crash /ban."""
+    await setup_group(h)
+    for arg in ("²²²²²", "9" * 30):
+        await say(h, ADMIN, f"/ban {arg}")
+        await say(h, ADMIN, f"/warnlimit {arg}")
+        await say(h, ADMIN, f"/flood {arg}")
+    assert not calls(h, "BanChatMember")
+    assert not [r for r in caplog.records if r.name == "mcmanagerbot.errors"]

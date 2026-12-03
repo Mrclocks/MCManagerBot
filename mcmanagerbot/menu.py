@@ -86,7 +86,7 @@ def parse_pattern(text: str) -> list[int] | None:
     parts = [p for p in re.split(r"[\s,\-+/|]+", t) if p]
     if len(parts) == 1 and len(parts[0]) > 1:
         parts = list(parts[0])
-    if not parts or not all(p.isdigit() and 1 <= int(p) <= MAX_PER_ROW for p in parts):
+    if not parts or not all(p.isdecimal() and 1 <= int(p) <= MAX_PER_ROW for p in parts):
         return None
     return [int(p) for p in parts]
 

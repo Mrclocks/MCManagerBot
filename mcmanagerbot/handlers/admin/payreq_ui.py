@@ -49,11 +49,11 @@ def home_cb(came_from: str) -> str:
 def back_of(origin: str) -> str:
     """Back target of a payment's detail screen: where it was opened from, else the pending list."""
     first, rest = origins.split(origin)
-    if len(first) >= 4 and first[0] == "l" and first[1] in _GROUP_OF and first[2] in "hc" and first[3:].isdigit():
+    if len(first) >= 4 and first[0] == "l" and first[1] in _GROUP_OF and first[2] in "hc" and first[3:].isdecimal():
         return f"prq:l:{_GROUP_OF[first[1]]}:{first[3:]}:{first[2]}"
-    if first[:1] == "t" and first[1:].isdigit():
+    if first[:1] == "t" and first[1:].isdecimal():
         return origins.fit(f"tka:v:{first[1:]}", rest or "c")
-    if first[:1] == "u" and first[1:].isdigit():
+    if first[:1] == "u" and first[1:].isdecimal():
         return origins.fit(f"usr:{first[1:]}", rest)
     if first[:1] == "i" and inbox_back(first):
         return inbox_back(first)

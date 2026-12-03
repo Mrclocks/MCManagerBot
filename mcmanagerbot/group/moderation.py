@@ -253,7 +253,7 @@ async def cmd_warnlimit(msg: Message, ctx: AppContext, command: CommandObject) -
         return
     from ..core.utils import ascii_digits
     arg = ascii_digits((command.args or "").strip())
-    if not arg.isdigit() or not 1 <= int(arg) <= 100:
+    if not arg.isdecimal() or not 1 <= int(arg) <= 100:
         cur = await groups(ctx).get(msg.chat.id, "warn_limit")
         await reply(msg, f"سقف اخطار فعلی: <b>{cur}</b>\nبرای تغییر: <code>/setwarnlimit 3</code> (۱ تا ۱۰۰)")
         return

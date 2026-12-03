@@ -42,9 +42,9 @@ def back_of(origin: str) -> str:
     first, rest = origins.split(origin)
     if first == "s":
         return "usr:search"
-    if first[:1] == "t" and first[1:].isdigit():
+    if first[:1] == "t" and first[1:].isdecimal():
         return origins.fit(f"tka:v:{first[1:]}", rest or "c")
-    if first[:1] == "p" and first[1:].isdigit():
+    if first[:1] == "p" and first[1:].isdecimal():
         return origins.fit(f"prq:v:{first[1:]}", rest or "c")
     return "adm:usr"
 
@@ -70,7 +70,7 @@ async def cb_search(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> No
 @on_input("usr_search", perm="users")
 async def in_search(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     q = ascii_digits((msg.text or "").strip()).lstrip("@")
-    if q.isdigit():
+    if q.isdecimal() and len(q) <= 18:
         rows = await ctx.db.fetchall("SELECT * FROM users WHERE id=?", (int(q),))
     else:
         rows = await ctx.db.fetchall("SELECT * FROM users WHERE username LIKE ? OR first_name LIKE ? LIMIT 10",

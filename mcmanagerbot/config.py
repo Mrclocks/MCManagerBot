@@ -45,7 +45,7 @@ def load_config(env_file: str | Path | None = None) -> Config:
     data_dir = Path(os.environ.get("DATA_DIR", "data"))
     return Config(
         bot_token=token,
-        owner_id=int(owner) if owner.isdigit() and int(owner) > 0 else None,
+        owner_id=int(owner) if owner.isdecimal() and int(owner) > 0 else None,
         claim_code=os.environ.get("CLAIM_CODE", "").strip() or None,
         db_path=Path(os.environ.get("DB_PATH", str(data_dir / "mcmanagerbot.db"))),
         backup_dir=Path(os.environ.get("BACKUP_DIR", str(data_dir / "backups"))),

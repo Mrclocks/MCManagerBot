@@ -103,3 +103,21 @@ async def test_a_username_belongs_to_its_newest_holder(h):
     await say_as(8002, "Taken")
     assert await h.ctx.db.scalar("SELECT username FROM users WHERE id=8001") is None
     assert await h.ctx.db.scalar("SELECT username FROM users WHERE id=8002") == "Taken"
+
+
+def test_a_long_single_line_is_cut_without_breaking_an_entity():
+    from mcmanagerbot.core.htmlutil import join_fit, preview
+    line = "<b>" + "a &amp; b " * 900 + "</b>"
+    for limit in range(3990, 4001):
+        for out in (join_fit([line], limit), preview(line, limit)):
+            assert "&" not in out.replace("&amp;", "") and tg_len(plain(out)) <= limit
+
+
+def test_in_memory_screen_state_is_bounded():
+    from mcmanagerbot.services.cleaner import Recent
+    d = Recent(cap=3)
+    for i in range(10):
+        d[i] = i
+    d[8] = "again"                                    # setting a key again makes it the newest
+    d[10] = 10
+    assert list(d) == [9, 8, 10] and d[8] == "again"

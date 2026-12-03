@@ -155,7 +155,7 @@ def preview(html_text: str | None, limit: int) -> str:
     html_text = html_text or ""
     if len(html_text) <= limit:
         return html_text
-    return esc(plain(html_text)[:limit]) + "…"
+    return esc(cut_text(plain(html_text), limit))
 
 
 def tg_len(text: str) -> int:
@@ -192,7 +192,7 @@ def join_fit(lines: list[str], limit: int = 4000) -> str:
     while len(lines) > 1 and sum(len(x) + 1 for x in lines) > limit:
         lines.pop()
     text = "\n".join(lines)
-    return text if len(text) <= limit else esc(plain(text))[:limit]
+    return text if len(text) <= limit else esc(cut_text(plain(text), limit))
 
 
 def var_lines(variables: dict[str, str]) -> str:
