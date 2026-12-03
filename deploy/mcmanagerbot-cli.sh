@@ -13,26 +13,53 @@ DATA="${MCMANAGERBOT_DATA:-/var/lib/mcmanagerbot}"
 [[ -f "$ETC/install.conf" ]] && source "$ETC/install.conf"
 BRANCH="${BRANCH:-main}"
 REPO="${REPO:-Mrclocks/MCManagerBot}"
+REMOTE="${MCMANAGERBOT_REMOTE:-https://github.com/$REPO.git}"
+PY3="${MCMANAGERBOT_PYTHON:-python3}"
+umask 022
 
 die()       { echo "✗ $*" >&2; exit 1; }
 need_root() { [[ $EUID -eq 0 ]] || die "Run this command with sudo."; }
-# The code directory belongs to the service user, so EVERY git command must run as that user
-# (git refuses to touch a repository owned by somebody else: "dubious ownership").
+# The code directory belongs to root and is read-only for the bot: if the bot were ever compromised it could not
+# change the code, the systemd units or this command that root installs from there. git runs as root, with the
+# repository's own hooks and fsmonitor switched off.
 as_app()    { runuser -u "$RUN_AS" -- "$@"; }
-git_read()  { as_app git -C "$APP" "$@"; }
+git_root()  { git -c safe.directory="$APP" -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$APP" "$@"; }
+git_read()  { git_root "$@"; }
 git_auth() {
   local args=()
   if [[ -s "$ETC/git-token" ]]; then
     args=(-c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$(cat "$ETC/git-token")" | base64 -w0)")
   fi
-  as_app git -C "$APP" "${args[@]+"${args[@]}"}" "$@"
+  git_root "${args[@]+"${args[@]}"}" "$@"
 }
-# run python with the bot's configuration loaded (values may contain spaces)
+# run python with the bot's configuration loaded (values may contain spaces), as the service user
 py() { as_app bash -c 'set -a; . "$1/env"; set +a; shift; exec "$@"' _ "$ETC" "$APP/venv/bin/python" "$@"; }
 short()     { git_read log -1 --format='%h %s (%cr)' "${1:-HEAD}" 2>/dev/null || echo "unknown"; }
 wait_active() { local i; for i in $(seq 1 "${MCMANAGERBOT_WAIT:-${1:-15}}"); do systemctl is-active --quiet "$SVC" && return 0; sleep 1; done; return 1; }
 
-install_files() {   # refresh systemd units and this very script from the freshly downloaded code
+MIGRATED=0
+secure_checkout() {  # an older install let the service user own the code: give it to root and rebuild what it touched
+  [[ -d "$APP/.git" ]] || return 0
+  [[ -z "$(find "$APP" ! -user root -print -quit 2>/dev/null)" ]] && return 0
+  echo "▶ Securing $APP: the code now belongs to root (read-only for the bot)..."
+  chown -R root:root "$APP" && chmod -R go-w "$APP" || die "could not take ownership of $APP"
+  # the service user could have planted hooks, filters or another remote: start from a clean git configuration
+  rm -rf "$APP/.git/hooks" "$APP/.git/objects/info/alternates" "$APP/.git/info/grafts"
+  mkdir -p "$APP/.git/hooks"
+  printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n' \
+    >"$APP/.git/config"
+  git_root remote add origin "$REMOTE"
+  rm -rf "$APP/venv"                                   # rebuilt by root below (it may have been modified)
+  MIGRATED=1
+}
+ensure_venv() { [[ -x "$APP/venv/bin/python" ]] || "$PY3" -m venv "$APP/venv"; }
+deps() {
+  ensure_venv || return 1
+  "$APP/venv/bin/pip" install -q -r "$APP/requirements.txt" || return 1
+  "$APP/venv/bin/python" -m compileall -q "$APP/mcmanagerbot" >/dev/null 2>&1 || true   # the bot can't write caches
+}
+
+install_files() {   # refresh systemd units from the freshly downloaded code
   local f
   for f in mcmanagerbot.service mcmanagerbot-backup.service mcmanagerbot-backup.timer; do
     [[ -f "$APP/deploy/$f" ]] && install -m 644 "$APP/deploy/$f" "$UNIT_DIR/$f"
@@ -45,18 +72,22 @@ self_update() {     # replace atomically (the running script keeps its old inode
   cp "$APP/deploy/mcmanagerbot-cli.sh" "$BIN.new" && chmod 755 "$BIN.new" && mv -f "$BIN.new" "$BIN" \
     && echo "  (management command refreshed)"
 }
-deps()      { as_app "$APP/venv/bin/pip" install -q -r "$APP/requirements.txt"; }
 
 do_update() {
   need_root
   [[ -d "$APP/.git" ]] || die "$APP is not a git checkout; re-run the installer."
+  secure_checkout
+  git_root remote set-url origin "$REMOTE" 2>/dev/null || git_root remote add origin "$REMOTE"
   local prev new
   prev="$(git_read rev-parse HEAD)" || die "cannot read the current version of $APP"
   echo "▶ Current version: $(short)   (branch: $BRANCH)"
   echo "▶ Fetching the latest version..."
   git_auth fetch --quiet origin "$BRANCH" || die "Could not fetch '$BRANCH' from GitHub (network, branch name or token?)."
   new="$(git_read rev-parse "origin/$BRANCH")" || die "branch '$BRANCH' does not exist on GitHub"
-  if [[ "$prev" == "$new" ]]; then
+  if [[ $MIGRATED -eq 1 ]] && ! git_read merge-base --is-ancestor "$prev" "$new" 2>/dev/null; then
+    prev="$new"                                        # never roll back to a version GitHub does not have
+  fi
+  if [[ "$prev" == "$new" && $MIGRATED -eq 0 ]]; then
     echo "✓ Already up to date: $(short)"
     if [[ "$BRANCH" != main ]] && git_auth fetch --quiet origin main 2>/dev/null; then
       local ahead; ahead="$(git_read rev-list --count "HEAD..origin/main" 2>/dev/null || echo 0)"
@@ -67,6 +98,7 @@ do_update() {
   fi
   (cd "$APP" && py -m mcmanagerbot.tools backup >/dev/null 2>&1) && echo "  (database backed up)"
   git_auth reset --hard --quiet "origin/$BRANCH" || die "could not switch to the new version"
+  git_root clean -ffdxq -e venv
   if ! deps; then
     echo "✗ Installing libraries failed; rolling back..."; rollback "$prev"; exit 1
   fi
@@ -83,7 +115,7 @@ do_update() {
   fi
 }
 rollback() {
-  git_auth reset --hard --quiet "$1"; deps; install_files; systemctl restart "$SVC"
+  git_auth reset --hard --quiet "$1"; git_root clean -ffdxq -e venv; deps; install_files; systemctl restart "$SVC"
   wait_active 20 && echo "↩ Rolled back to $(short)" || echo "✗ Rollback also failed - check: mcmanagerbot logs"
 }
 

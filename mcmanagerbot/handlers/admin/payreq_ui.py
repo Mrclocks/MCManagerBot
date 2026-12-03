@@ -204,7 +204,9 @@ async def cb_cancel_ok(cb: CallbackQuery, ctx: AppContext) -> None:
 
 # ----------------------------------------------------------------------------- create under a conversation
 def manual_allowed(ctx: AppContext, role: str | None) -> bool:
-    return can(role, "wallets") or bool(ctx.settings.get("manual_wallet_admins"))
+    """A wallet address typed by hand decides where the user's money goes: only the owner (who manages the wallets)
+    may do that; admins pick one of the owner's wallets."""
+    return can(role, "wallets")
 
 
 def ticket_back(d: dict) -> str:
@@ -261,8 +263,7 @@ async def cb_wallet(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> No
 @create_router.callback_query(F.data.regexp(r"^prq:m:\d+:\d+(:\w+)?$"))
 async def cb_manual(cb: CallbackQuery, ctx: AppContext, state: FSMContext, role: str | None) -> None:
     if not manual_allowed(ctx, role):
-        return await cb.answer("فقط مالک (یا ادمین‌هایی که مالک اجازه داده) می‌توانند آدرس دستی وارد کنند.",
-                               show_alert=True)
+        return await cb.answer("فقط مالک می‌تواند آدرس ولت دستی وارد کند.", show_alert=True)
     parts = cb.data.split(":")
     tid, cents = int(parts[2]), int(parts[3])
     origin = parts[4] if len(parts) > 4 else "c"
@@ -307,6 +308,11 @@ async def in_note(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> 
 
 async def send_request(msg: Message, ctx: AppContext, row, d: dict, note: str) -> None:
     tid, amount = row["id"], d["cents"] / 100
+    # checked again here (not only when the "type an address" button was pressed): an address that is not one of the
+    # owner's enabled wallets is accepted only from the owner, whatever the conversation state says
+    known = await ctx.db.scalar("SELECT 1 FROM wallets WHERE enabled=1 AND address=?", (d.get("address"),))
+    if not known and not manual_allowed(ctx, await ctx.role_of(msg.from_user.id)):
+        return await flash(msg, "⛔️ فقط مالک می‌تواند آدرس ولت دستی وارد کند.")
     rid = await payreq.create(ctx, "support", row["user_id"], amount, ticket_id=tid, note=note,
                               network=d["network"], address=d["address"], created_by=msg.from_user.id)
     # the request is part of the conversation (its line shows it with its live status) and reaches the user as the
@@ -315,9 +321,10 @@ async def send_request(msg: Message, ctx: AppContext, row, d: dict, note: str) -
                           admin_id=msg.from_user.id, req_id=rid)
     if not await payreq.notify_request(msg.bot, ctx, await payreq.get(ctx, rid)):
         await payreq.transition(ctx, rid, ("awaiting_payment",), "cancelled")
-        await ctx.db.batch([("DELETE FROM ticket_msgs WHERE req_id=?", (rid,)),
-                            ("UPDATE tickets SET status=?, updated_at=? WHERE id=?",
-                             (row["status"], row["updated_at"], tid))])
+        await ctx.db.execute("DELETE FROM ticket_msgs WHERE req_id=?", (rid,))
+        # (the status follows the remaining messages: a user message that arrived meanwhile keeps it "open")
+        await ctx.db.execute("UPDATE tickets SET status=? WHERE id=? AND status<>'closed'",
+                             (await tickets.status_from_messages(ctx, tid), tid))
         return await flash(msg, "❌ ارسال نشد؛ کاربر ربات را بلاک کرده یا در دسترس نیست.")
     await tickets.retire_cards(msg.bot, ctx, tid)                    # answered: the cards leave the admins' chats
     await ctx.audit(msg.from_user.id, "payreq_create", f"#{rid} ticket #{tid} {amount}$")

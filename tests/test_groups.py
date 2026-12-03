@@ -359,12 +359,26 @@ async def test_captcha_restricts_and_releases(h):
     await feed(h, gmsg(6006, new_chat_members=[User(id=6006, is_bot=False, first_name="Neo")]))
     r = calls(h, "RestrictChatMember")[-1]
     assert r["user_id"] == 6006 and r["permissions"]["can_send_messages"] is False
-    assert last_markup(h)[0]["text"] == "✅ من ربات نیستم"
-    await press_group(h, MEMBER, "gcap:6006")
+    answer = await h.ctx.db.scalar("SELECT answer FROM group_captcha")
+    choices = [b["callback_data"] for b in last_markup(h)]
+    assert len(choices) == 4 and f"gcap:6006:{answer}" in choices          # a sum to solve, not a single button
+    await press_group(h, MEMBER, f"gcap:6006:{answer}")
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_captcha") == 1
-    await press_group(h, 6006, "gcap:6006")
+    await press_group(h, 6006, f"gcap:6006:{answer}")
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_captcha") == 0
     assert calls(h, "RestrictChatMember")[-1]["permissions"]["can_send_messages"] is True
+
+
+async def test_a_wrong_captcha_answer_removes_the_newcomer(h):
+    await setup_group(h)
+    await say(h, ADMIN, "/captcha on")
+    await feed(h, gmsg(6006, new_chat_members=[User(id=6006, is_bot=False, first_name="Neo")]))
+    answer = await h.ctx.db.scalar("SELECT answer FROM group_captcha")
+    wrong = next(b["callback_data"] for b in last_markup(h) if b["callback_data"] != f"gcap:6006:{answer}")
+    await press_group(h, 6006, wrong)
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_captcha") == 0
+    assert calls(h, "BanChatMember")[-1]["user_id"] == 6006 and calls(h, "UnbanChatMember")[-1]["user_id"] == 6006
+    assert calls(h, "RestrictChatMember")[-1]["permissions"]["can_send_messages"] is False   # never released
 
 
 async def test_captcha_timeout_kicks(h):
@@ -708,8 +722,9 @@ async def test_two_newcomers_keep_their_captcha_buttons(h):
     assert not any("خوش آمدی" in t for t in public(h)), "the welcome waits for the captcha"
     base = Message(message_id=first, date=datetime.now(), chat=Chat(id=GROUP, type="supergroup", title="Test Group"),
                    from_user=User(id=h.bot.id, is_bot=True, first_name="bot"), text="x")
+    answer = await h.ctx.db.scalar("SELECT answer FROM group_captcha WHERE user_id=6006")
     cb = CallbackQuery(id="1", from_user=User(id=6006, is_bot=False, first_name="A"), chat_instance="c", message=base,
-                       data="gcap:6006")
+                       data=f"gcap:6006:{answer}")
     await h.dp.feed_update(h.bot, Update(update_id=next(_ids), callback_query=cb))
     assert first in [d["message_id"] for d in calls(h, "DeleteMessage")], "the answered captcha goes"
     assert "خوش آمدی" in public(h)[-1] and "A" in public(h)[-1]
@@ -884,16 +899,27 @@ async def test_member_name_is_not_written_for_every_message(h):
     await setup_group(h)
     writes = []
     db = h.ctx.db
-    original = db.execute
+    original = db.batch
 
-    async def execute(sql, *a, **k):
-        if "group_members" in sql:
-            writes.append(sql)
-        return await original(sql, *a, **k)
-    db.execute = execute
+    async def batch(statements, *a, **k):
+        statements = list(statements)
+        if any("INSERT INTO group_members" in sql for sql, _ in statements):
+            writes.append(statements)
+        return await original(statements, *a, **k)
+    db.batch = batch
     for _ in range(5):
         await say(h, MEMBER, "hi")
     assert len(writes) == 1
+
+
+async def test_a_username_that_changed_hands_finds_its_new_owner(h):
+    """@name used to belong to someone else: /ban @name must not hit them (it used to pick the old holder)."""
+    await setup_group(h)
+    g = common.groups(h.ctx)
+    await g.seen(GROUP, User(id=7001, is_bot=False, first_name="Old", username="shared"))
+    await g.seen(GROUP, User(id=7002, is_bot=False, first_name="New", username="Shared"))
+    assert (await g.by_username(GROUP, "@shared"))[0] == 7002
+    assert await h.ctx.db.scalar("SELECT username FROM group_members WHERE user_id=7001") is None
 
 
 # ---- owner as anonymous admin, right-to-left, command menu, roles -------------------------------------------------
@@ -1024,3 +1050,15 @@ async def test_text_mention_target_after_emoji_keeps_the_reason(h):
     msg = gmsg(OWNER, text, entities=[ent])
     t, rest = await common.target(msg, h.ctx, "😀 Ali spam here")
     assert t.id == 777001 and rest == "spam here"
+
+
+async def test_writing_as_a_channel_does_not_bypass_flood_or_the_blocklist(h):
+    """Messages sent "as a channel" (sender_chat) used to skip the flood check and every punishment."""
+    from mcmanagerbot.group.common import groups
+    await setup_group(h)
+    await groups(h.ctx).set(GROUP, flood_limit=3, flood_mode="ban")
+    channel = Chat(id=-100555, type="channel", title="Spam channel")
+    for _ in range(4):
+        await say(h, MEMBER, "spam", sender_chat=channel)
+    assert calls(h, "BanChatSenderChat")[-1]["sender_chat_id"] == -100555
+    assert not calls(h, "RestrictChatMember") and not calls(h, "BanChatMember")   # the person is not touched

@@ -14,8 +14,9 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 
 from ..context import AppContext
+from ..ui import send
 from . import payreq, tickets
-from .backup import make_backup_bytes
+from .backup import TOO_LARGE, make_backup_bytes
 
 log = logging.getLogger("mcmanagerbot.scheduler")
 TICK_SECONDS = 30
@@ -50,6 +51,9 @@ async def daily_backup(bot: Bot, ctx: AppContext, now: int) -> None:
     await ctx.settings.set("last_backup_ts", now)
     data, name = await make_backup_bytes(ctx)
     for owner in await ctx.admin_ids("backup"):
+        if data is None:
+            await send(bot, owner, TOO_LARGE, kind="notice", ttl=86400)
+            continue
         try:
             await bot.send_document(owner, BufferedInputFile(data, name), caption="💾 بکاپ روزانه‌ی دیتابیس")
         except TelegramAPIError as e:  # the owner may not have started the bot

@@ -200,10 +200,23 @@ def broken_lock(msg: Message, locks: list[str]) -> str | None:
     return None
 
 
+async def _ban_sender_chat(msg: Message) -> None:
+    """Someone writing "as a channel" can't be muted or warned: that channel identity is banned from the group (the
+    person behind it is still subject to the group's rules when they write as themselves)."""
+    try:
+        await msg.bot.ban_chat_sender_chat(msg.chat.id, msg.sender_chat.id)
+    except TelegramAPIError as e:
+        log.info("cannot ban sender chat %s in %s: %s", msg.sender_chat.id, msg.chat.id, e)
+
+
 async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, mode: str) -> None:
     await delete(msg.bot, msg.chat.id, msg.message_id)
     user = msg.from_user
-    if mode == "delete" or user is None or msg.sender_chat is not None:
+    if msg.sender_chat is not None:
+        if mode == "ban":
+            await _ban_sender_chat(msg)
+        return
+    if mode == "delete" or user is None:
         return
     t = Target(user.id, user.full_name)
     if mode == "warn":
@@ -244,10 +257,16 @@ async def guard(msg: Message, ctx: AppContext, edited: bool = False) -> bool:
     if body and (word := await blocked_word(ctx, chat_id, body)):
         await _blocklist_hit(msg, ctx, word, conf["blocklist_mode"])
         return True
-    if not edited and conf["flood_limit"] and msg.from_user and msg.sender_chat is None and \
-            msg.media_group_id is None and flooding(chat_id, msg.from_user.id, conf["flood_limit"]):
-        await _flood_hit(msg, conf)
-        return True
+    if not edited and conf["flood_limit"] and msg.media_group_id is None:
+        if msg.sender_chat is not None:                  # writing "as a channel" counts too (it used to bypass flood)
+            if flooding(chat_id, msg.sender_chat.id, conf["flood_limit"]):
+                await delete(msg.bot, chat_id, msg.message_id)
+                if conf["flood_mode"] == "ban":
+                    await _ban_sender_chat(msg)
+                return True
+        elif msg.from_user and flooding(chat_id, msg.from_user.id, conf["flood_limit"]):
+            await _flood_hit(msg, conf)
+            return True
     return False
 
 

@@ -19,7 +19,7 @@ from aiogram.types import InlineKeyboardMarkup, Message
 from ..context import AppContext
 from ..core import jdate
 from ..core.pay_defaults import PREFIX
-from ..core.htmlutil import as_html, esc
+from ..core.htmlutil import as_html, cut_text, esc, fit_plain, plain, tg_len
 from ..core.utils import fmt_usd
 from ..ui import ab, kb, send
 
@@ -204,7 +204,7 @@ async def card(ctx: AppContext, r, status_line: str = "", limit: int | None = No
     lines = [f"{KIND_ICON[r['kind']]} <b>{KIND_FA[r['kind']]} #{r['id']}</b>  {STATUS_FA[r['status']]}",
              f"👤 {who} — <code>{r['user_id']}</code>", f"💰 مبلغ: <b>{fmt_usd(r['amount'])}</b>", f"👛 {wallet}"]
     if r["note"]:
-        lines.append(f"📝 {as_html(r['note'])}")
+        lines.append(f"📝 {fit_plain(r['note'], 300)}")
     if r["ticket_id"]:
         lines.append(f"🎫 گفتگو #{r['ticket_id']}")
     lines.append(f"🕒 {jdate.fmt(r['created_at'], ctx.tz)}")
@@ -216,11 +216,15 @@ async def card(ctx: AppContext, r, status_line: str = "", limit: int | None = No
     if dup:
         lines.append(f"⚠️ <b>رسید تکراری!</b> مشابه {dup}")
     if r["reject_reason"] and r["status"] == "rejected":
-        lines.append(f"دلیل رد: {as_html(r['reject_reason'])}")
+        lines.append(f"دلیل رد: {fit_plain(r['reject_reason'], 300)}")
     if status_line:
         lines += ["", status_line]
     text = "\n".join(lines)
-    return text[:limit] if limit else text
+    # `limit`: a caption (photo / file receipt). Cutting the HTML itself could leave a tag open and Telegram would
+    # refuse the card, so the receipt would never reach the admins: shorten the visible text instead
+    if limit and tg_len(plain(text)) > limit:
+        text = esc(cut_text(plain(text), limit))
+    return text
 
 
 async def notify_admins(bot: Bot, ctx: AppContext, rid: int) -> int:

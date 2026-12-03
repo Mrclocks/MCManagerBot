@@ -1,6 +1,7 @@
 """Manage admins (owner only)."""
 from __future__ import annotations
 
+import re
 import time
 
 from aiogram import F, Router
@@ -10,6 +11,7 @@ from aiogram.types import CallbackQuery, Message
 from ...context import AppContext
 from ...core.htmlutil import esc
 from ...core.perms import ROLE_NAMES
+from ...core.utils import ascii_digits
 from ... import commands
 from ...ui import ab, flash, kb, send, show
 from .guards import guard
@@ -41,12 +43,20 @@ async def cb_list(cb: CallbackQuery, ctx: AppContext) -> None:
     await list_screen(cb, ctx)
 
 
+def editable(ctx: AppContext, viewer: int, uid: int, role: str) -> bool:
+    """May `viewer` (an owner) change / remove this admin? Any admin; another owner too, except the one set in the
+    configuration (OWNER_ID) - and nobody can remove themselves (so an owner always remains)."""
+    if role != "owner":
+        return True
+    return uid != viewer and uid != ctx.config.owner_id
+
+
 async def detail_screen(event, ctx: AppContext, uid: int) -> None:
     row = await ctx.db.fetchone("SELECT * FROM admins WHERE user_id=?", (uid,))
     if not row:
         return await list_screen(event, ctx)
     rows = []
-    if row["role"] != "owner":
+    if editable(ctx, event.from_user.id, uid, row["role"]):
         for role in ("admin", "approver"):
             if role != row["role"]:
                 rows.append([ab(f"تبدیل به {ROLE_NAMES[role]}", f"adm:ad:{uid}:role:{role}")])
@@ -61,8 +71,8 @@ async def cb_detail(cb: CallbackQuery, ctx: AppContext) -> None:
     parts = cb.data.split(":")
     uid = int(parts[2])
     row = await ctx.db.fetchone("SELECT role FROM admins WHERE user_id=?", (uid,))
-    if row and row["role"] != "owner" and len(parts) > 3:
-        if parts[3] == "role" and parts[4] in ("admin", "approver"):
+    if row and editable(ctx, cb.from_user.id, uid, row["role"]) and len(parts) > 3:
+        if parts[3] == "role" and len(parts) > 4 and parts[4] in ("admin", "approver"):
             await ctx.db.execute("UPDATE admins SET role=? WHERE user_id=?", (parts[4], uid))
             await ctx.audit(cb.from_user.id, "admin_role", f"{uid}={parts[4]}")
         elif parts[3] == "del":
@@ -90,8 +100,8 @@ async def in_new(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> N
     origin = msg.forward_origin
     if origin is not None and getattr(origin, "sender_user", None):
         uid = origin.sender_user.id
-    elif (msg.text or "").strip().lstrip("-").isdigit():
-        uid = int((msg.text or "").strip())
+    elif re.fullmatch(r"-?[0-9]{1,20}", typed := ascii_digits((msg.text or "").strip())):
+        uid = int(typed)                         # (isdigit() also accepts "²", which int() refuses)
     if not uid or uid <= 0:
         await flash(msg, "⚠️ آیدی معتبر پیدا نشد (اگر کاربر فورواردش را مخفی کرده، آیدی عددی بفرستید).")
         return await list_screen(msg, ctx)

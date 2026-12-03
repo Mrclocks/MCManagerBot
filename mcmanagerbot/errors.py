@@ -23,6 +23,9 @@ def install(dp: Dispatcher, ctx: AppContext, bot) -> None:
         log.error("unhandled error: %r", exc, exc_info=exc)
         key = type(exc).__name__ + str(exc)[:60]
         if time.time() - _last.get(key, 0) > 600:          # same error: at most every 10 minutes
+            if len(_last) > 500:                           # many different errors: forget the old ones
+                for k in [k for k, v in _last.items() if time.time() - v > 600]:
+                    _last.pop(k, None)
             _last[key] = time.time()
             tb = "".join(traceback.format_exception_only(type(exc), exc)).strip()
             where = traceback.extract_tb(exc.__traceback__)[-1:] if exc.__traceback__ else []

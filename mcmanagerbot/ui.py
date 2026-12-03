@@ -16,11 +16,13 @@ log = logging.getLogger("mcmanagerbot.ui")
 NOT_MODIFIED = "message is not modified"
 
 CLEANER = None   # set by configure(); None = no clean-up (e.g. scripts)
+ON_BLOCKED = None  # set by configure(): told about a user who blocked the bot (their cached row is stale)
 
 
-def configure(cleaner) -> None:
-    global CLEANER
+def configure(cleaner, on_blocked=None) -> None:
+    global CLEANER, ON_BLOCKED
     CLEANER = cleaner
+    ON_BLOCKED = on_blocked
 
 
 def kb(*rows: list[InlineKeyboardButton] | InlineKeyboardButton) -> InlineKeyboardMarkup:
@@ -80,6 +82,8 @@ async def send(bot: Bot, chat_id: int, text: str, markup: InlineKeyboardMarkup |
             log.info("user %s blocked the bot", chat_id)
             if CLEANER is not None and chat_id > 0:
                 await CLEANER.db.execute("UPDATE users SET blocked=1 WHERE id=?", (chat_id,))
+                if ON_BLOCKED is not None:
+                    ON_BLOCKED(chat_id)
             return None
         except TelegramRetryAfter as e:
             if attempt == 0 and e.retry_after <= 10:

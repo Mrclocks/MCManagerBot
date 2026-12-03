@@ -19,6 +19,7 @@ router = guard(Router(name="admin-broadcast"), "broadcast")
 
 PENDING: dict[int, dict] = {}      # admin id -> {"mid": int, "btn": (text, url) | None}
 RUNNING = {"on": False}
+TASKS: set[asyncio.Task] = set()   # a running broadcast is referenced here, so it can't be garbage-collected midway
 SEND_DELAY = 0.05                  # ~20 msg/s, below Telegram's ~30/s
 
 
@@ -90,7 +91,9 @@ async def cb_go(cb: CallbackQuery, ctx: AppContext) -> None:
     RUNNING["on"] = True
     await show(cb, "🚀 ارسال شروع شد... گزارش پایان همین‌جا می‌آید.")
     await ctx.audit(cb.from_user.id, "broadcast", f"mid={p['mid']}")
-    asyncio.create_task(run_broadcast(cb.bot, ctx, cb.from_user.id, p))
+    task = asyncio.create_task(run_broadcast(cb.bot, ctx, cb.from_user.id, p), name="broadcast")
+    TASKS.add(task)
+    task.add_done_callback(TASKS.discard)
 
 
 async def run_broadcast(bot, ctx: AppContext, admin: int, p: dict) -> None:
@@ -105,10 +108,14 @@ async def run_broadcast(bot, ctx: AppContext, admin: int, p: dict) -> None:
                     ok += 1
                     break
                 except TelegramRetryAfter as e:
+                    if attempt == 2:                     # still limited after three tries: count it as failed
+                        failed += 1
+                        break
                     await asyncio.sleep(e.retry_after + 1)
                 except TelegramForbiddenError:
                     blocked += 1
                     await ctx.db.execute("UPDATE users SET blocked=1 WHERE id=?", (u["id"],))
+                    ctx.forget_user(u["id"])
                     break
                 except TelegramAPIError:
                     failed += 1
