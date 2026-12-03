@@ -155,7 +155,35 @@ def preview(html_text: str | None, limit: int) -> str:
     html_text = html_text or ""
     if len(html_text) <= limit:
         return html_text
-    return esc(plain(html_text)[:limit]) + "…"
+    return esc(cut_text(plain(html_text), limit))
+
+
+def tg_len(text: str) -> int:
+    """Length as Telegram counts it (UTF-16 code units: most emoji count twice)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def cut_text(text: str, limit: int) -> str:
+    """Plain text shortened to `limit` Telegram characters (with "…" when it was cut)."""
+    if tg_len(text) <= limit:
+        return text
+    out, n = [], 0
+    for ch in text:
+        n += tg_len(ch)
+        if n > limit - 1:
+            break
+        out.append(ch)
+    return "".join(out) + "…"
+
+
+def fit_plain(html_text: str | None, limit: int) -> str:
+    """A stored value as HTML whose *visible* text is at most `limit` characters (what Telegram counts for a caption
+    or a message): kept with its formatting when it fits, otherwise its plain text cut - never a tag cut in half."""
+    value = as_html(html_text)
+    text = plain(value)
+    if tg_len(text) <= limit:
+        return value
+    return esc(cut_text(text, limit))
 
 
 def join_fit(lines: list[str], limit: int = 4000) -> str:
@@ -164,7 +192,7 @@ def join_fit(lines: list[str], limit: int = 4000) -> str:
     while len(lines) > 1 and sum(len(x) + 1 for x in lines) > limit:
         lines.pop()
     text = "\n".join(lines)
-    return text if len(text) <= limit else esc(plain(text))[:limit]
+    return text if len(text) <= limit else esc(cut_text(plain(text), limit))
 
 
 def var_lines(variables: dict[str, str]) -> str:

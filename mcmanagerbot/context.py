@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
 
 from .config import Config
@@ -27,6 +27,12 @@ class AppContext:
     texts: Texts
     buttons: Buttons
     cleaner: Cleaner
+    # user id -> (monotonic time, username, full name) of the last write of their row (see CoreMiddleware._register)
+    user_rows: dict = field(default_factory=dict)
+
+    def forget_user(self, user_id: int) -> None:
+        """The user's row changed elsewhere (e.g. marked as having blocked the bot): write it on their next update."""
+        self.user_rows.pop(user_id, None)
 
     @property
     def tz(self) -> ZoneInfo:
@@ -54,16 +60,28 @@ async def build_context(config: Config) -> AppContext:
     await db.connect()
     settings = Settings(db)
     ctx = AppContext(config, db, settings, Texts(db), Buttons(db), Cleaner(db, settings))
-    ui.configure(ctx.cleaner)
+    ui.configure(ctx.cleaner, ctx.forget_user)
     await ctx.settings.load()
     await ctx.texts.load()
     await ctx.buttons.load()
     from . import menu
     await menu.ensure_defaults(ctx)           # the main menu buttons always exist (they can't be deleted)
     if config.owner_id:
-        await db.execute(
-            "INSERT INTO admins(user_id, role, added_at) VALUES(?, 'owner', ?) "
-            "ON CONFLICT(user_id) DO UPDATE SET role='owner'",
-            (config.owner_id, int(time.time())),
-        )
+        await set_config_owner(ctx, config.owner_id)
     return ctx
+
+
+async def set_config_owner(ctx: AppContext, owner_id: int) -> None:
+    """OWNER_ID in the configuration decides who the owner is: changing it hands the bot over, and the previous owner
+    (e.g. a lost or stolen account) loses every right instead of staying owner for good."""
+    now = int(time.time())
+    old = [r["user_id"] for r in await ctx.db.fetchall(
+        "SELECT user_id FROM admins WHERE role='owner' AND user_id<>?", (owner_id,))]
+    await ctx.db.batch(
+        [("DELETE FROM admins WHERE role='owner' AND user_id<>?", (owner_id,)),
+         ("INSERT INTO admins(user_id, role, added_at) VALUES(?, 'owner', ?) "
+          "ON CONFLICT(user_id) DO UPDATE SET role='owner'", (owner_id, now))]
+        + [("INSERT INTO audit_log(ts, user_id, action, detail) VALUES(?,?,?,?)", (now, None, "owner_revoked", str(uid)))
+           for uid in old])
+    for uid in old:
+        log.warning("user %s is no longer an owner (OWNER_ID is %s)", uid, owner_id)

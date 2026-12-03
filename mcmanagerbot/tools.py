@@ -1,6 +1,7 @@
 """Maintenance commands: python -m mcmanagerbot.tools backup|restore|check."""
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
 import sys
@@ -13,6 +14,8 @@ from .config import load_config
 def backup(dest_dir: Path, db_path: Path, keep: int = 14) -> Path:
     dest_dir.mkdir(parents=True, exist_ok=True)
     out = dest_dir / f"mcmanagerbot-{time.strftime('%Y%m%d-%H%M%S')}.db"
+    os.close(os.open(out, os.O_WRONLY | os.O_CREAT, 0o600))      # the database holds private data: owner only
+    os.chmod(out, 0o600)
     src = sqlite3.connect(db_path)
     dst = sqlite3.connect(out)
     with dst:
@@ -25,6 +28,17 @@ def backup(dest_dir: Path, db_path: Path, keep: int = 14) -> Path:
 
 
 def restore(src: Path, db_path: Path) -> None:
+    if src.suffix == ".gz":                     # a backup the bot compressed to fit Telegram's file limit
+        import gzip
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            plain = Path(d) / "restore.db"
+            try:
+                with gzip.open(src, "rb") as f, open(plain, "wb") as out:
+                    shutil.copyfileobj(f, out)
+            except (OSError, EOFError):
+                raise SystemExit("backup file is not a valid MCManagerBot database")
+            return restore(plain, db_path)
     try:
         con = sqlite3.connect(src)
         ok = con.execute("PRAGMA integrity_check").fetchone()[0]
@@ -35,10 +49,13 @@ def restore(src: Path, db_path: Path) -> None:
     if ok != "ok" or not has_schema:
         raise SystemExit("backup file is not a valid MCManagerBot database")
     if db_path.exists():
-        shutil.copy2(db_path, db_path.with_suffix(".db.before-restore"))
+        before = db_path.with_suffix(".db.before-restore")
+        shutil.copy2(db_path, before)
+        os.chmod(before, 0o600)
     for ext in ("-wal", "-shm"):
         Path(str(db_path) + ext).unlink(missing_ok=True)
     shutil.copy2(src, db_path)
+    os.chmod(db_path, 0o600)
 
 
 def main(argv: list[str]) -> int:

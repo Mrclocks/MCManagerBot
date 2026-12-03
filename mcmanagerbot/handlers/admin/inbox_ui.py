@@ -49,7 +49,7 @@ def parse_token(token: str) -> tuple[str, str, int] | None:
     m = _TOKEN.match(token or "")
     if m:
         return m[1], m[2], int(m[3])
-    if token[:1] == "i" and token[1:].isdigit():
+    if token[:1] == "i" and token[1:].isdecimal():
         return "o", "a", int(token[1:])
     return None
 
@@ -187,7 +187,7 @@ async def search(ctx: AppContext, query: str) -> list:
         for r in rows:
             found.setdefault(r["id"], r)
     num = q.lstrip("#")
-    if num.isdigit():
+    if num.isdecimal() and len(num) <= 18:
         add(await ctx.db.fetchall(base + "WHERE t.id=?", (int(num),)))
         add(await ctx.db.fetchall(base + "WHERE t.user_id=? ORDER BY t.updated_at DESC LIMIT ?", (int(num), SEARCH_LIMIT)))
     elif q.startswith("@") and len(q) > 1:

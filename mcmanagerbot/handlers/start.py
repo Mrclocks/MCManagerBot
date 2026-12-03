@@ -74,12 +74,17 @@ async def cmd_donate(msg: Message, ctx: AppContext, state: FSMContext) -> None:
 async def cmd_claim(msg: Message, ctx: AppContext, command: CommandObject) -> None:
     """First-run helper: whoever knows CLAIM_CODE becomes owner (only while no owner exists)."""
     code = ctx.config.claim_code
-    has_owner = await ctx.db.scalar("SELECT 1 FROM admins WHERE role='owner' LIMIT 1")
-    if not code or has_owner or not command.args or not hmac.compare_digest(command.args.strip(), code):
+    if not code or not command.args or not hmac.compare_digest(command.args.strip().encode(), code.encode()):
         return  # silently ignore - don't reveal that the command exists
-    await ctx.db.execute("INSERT INTO admins(user_id, role, added_at) VALUES(?, 'owner', ?)",
-                         (msg.from_user.id, int(time.time())))
+    async with ctx.db.write_lock():              # two claims at once: only the first one wins
+        if await ctx.db.scalar("SELECT 1 FROM admins WHERE role='owner' LIMIT 1"):
+            return
+        # (the claimer may already be an admin: their row becomes the owner's instead of a duplicate)
+        await ctx.db.execute("INSERT INTO admins(user_id, role, added_at) VALUES(?, 'owner', ?) "
+                             "ON CONFLICT(user_id) DO UPDATE SET role='owner'", (msg.from_user.id, int(time.time())))
     await ctx.audit(msg.from_user.id, "claim_owner")
+    from .. import commands
+    await commands.set_for_admin(msg.bot, msg.from_user.id)
     await show(msg, "👑 شما به‌عنوان مالک ربات ثبت شدید.\nبرای ورود به پنل: /admin", kb([ab("🛠 پنل مدیریت", "adm:home")]))
 
 

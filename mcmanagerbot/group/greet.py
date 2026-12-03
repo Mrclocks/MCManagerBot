@@ -1,12 +1,13 @@
 """The bot joining a group, welcoming / saying goodbye, the join captcha and the rules."""
 from __future__ import annotations
 
+import random
 import time
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
-from aiogram.types import CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from ..context import AppContext
 from ..core.htmlutil import esc
@@ -139,8 +140,14 @@ async def start_captcha(bot: Bot, ctx: AppContext, chat: Chat, user, thread: int
     except TelegramAPIError as e:
         log.info("captcha restrict failed in %s: %s", chat.id, e)
         return False
-    line = text("g_captcha", who=Target.of(user), duration=human_duration(conf["captcha_time"]))
-    markup = InlineKeyboardMarkup(inline_keyboard=[[ctx.buttons.make("g_captcha", f"gcap:{user.id}")]])
+    question, answer, choices = captcha_question()
+    line = text("g_captcha", who=Target.of(user), duration=human_duration(conf["captcha_time"]),
+                question=question)
+    raw = ctx.texts.raw("g_captcha")
+    if "{question}" not in raw and "‹question›" not in raw:      # a text edited before the sum existed
+        line += f"\n🔢 <b>{esc(question)}</b>"
+    markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=str(c), callback_data=f"gcap:{user.id}:{c}")
+                                                    for c in choices]])
     try:
         sent = await bot.send_message(chat.id, line, reply_markup=markup, message_thread_id=thread)
     except TelegramAPIError as e:
@@ -148,9 +155,24 @@ async def start_captcha(bot: Bot, ctx: AppContext, chat: Chat, user, thread: int
         await remember_error(ctx, chat.id, [str(getattr(e, "message", e))[:300]])
         sent = None
     # the captcha message is never "the previous welcome": a second newcomer can't remove the first one's button
-    await ctx.db.execute("INSERT OR REPLACE INTO group_captcha(chat_id, user_id, message_id, deadline) VALUES(?,?,?,?)",
-                         (chat.id, user.id, sent.message_id if sent else None, int(time.time()) + conf["captcha_time"]))
+    await ctx.db.execute("INSERT OR REPLACE INTO group_captcha(chat_id, user_id, message_id, deadline, answer) "
+                         "VALUES(?,?,?,?,?)",
+                         (chat.id, user.id, sent.message_id if sent else None, int(time.time()) + conf["captcha_time"],
+                          answer))
     return True
+
+
+_RNG = random.SystemRandom()
+
+
+def captcha_question() -> tuple[str, int, list[int]]:
+    """(question, answer, 4 shuffled choices): a small sum, so pressing the only button is no longer enough."""
+    a, b = _RNG.randint(1, 9), _RNG.randint(1, 9)
+    answer = a + b
+    wrong = _RNG.sample([n for n in range(2, 19) if n != answer], 3)
+    choices = [answer, *wrong]
+    _RNG.shuffle(choices)
+    return f"{a} + {b} = ؟", answer, choices
 
 
 async def member_joined(bot: Bot, ctx: AppContext, chat: Chat, user, adder_id: int | None, thread: int | None) -> None:
@@ -258,19 +280,31 @@ async def on_migrate(msg: Message, ctx: AppContext) -> None:
     await groups(ctx).migrate(msg.chat.id, msg.migrate_to_chat_id)
 
 
-@router.callback_query(F.data.startswith("gcap:"))
+@router.callback_query(F.data.regexp(r"^gcap:\d+(:\d+)?$"))
 async def cb_captcha(cb: CallbackQuery, ctx: AppContext) -> None:
-    uid = int(cb.data.split(":")[1])
+    parts = cb.data.split(":")
+    uid = int(parts[1])
+    picked = int(parts[2]) if len(parts) > 2 else None
     chat = cb.message.chat if cb.message else None
     if chat is None:
         return
     if cb.from_user.id != uid:
         await cb.answer("این دکمه برای عضو جدید است، نه شما. 🙂", show_alert=True)
         return
-    row = await ctx.db.fetchone("SELECT message_id FROM group_captcha WHERE chat_id=? AND user_id=?", (chat.id, uid))
+    row = await ctx.db.fetchone("SELECT message_id, answer FROM group_captcha WHERE chat_id=? AND user_id=?", (chat.id, uid))
     n = await ctx.db.rowcount("DELETE FROM group_captcha WHERE chat_id=? AND user_id=?", (chat.id, uid))
     if not n:
         await cb.answer("قبلاً تایید شده‌اید.")
+        return
+    # (a captcha shown before the sums existed has no answer: its single button still works)
+    if row is not None and row["answer"] is not None and picked != row["answer"]:
+        await cb.answer("❌ جواب درست نبود؛ از گروه حذف شدید. می‌توانید دوباره عضو شوید و امتحان کنید.", show_alert=True)
+        first_time(chat.id, uid, "leave")                 # the kick is not a goodbye
+        try:
+            await punish(cb.bot, chat.id, uid, "kick")
+        except TelegramAPIError as e:
+            log.info("captcha kick failed in %s: %s", chat.id, e)
+        await delete(cb.bot, chat.id, row["message_id"] or cb.message.message_id)
         return
     try:
         await cb.bot.restrict_chat_member(chat.id, uid, await group_permissions(cb.bot, chat.id),

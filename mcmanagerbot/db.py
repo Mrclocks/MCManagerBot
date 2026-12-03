@@ -77,13 +77,16 @@ class Database:
             await self.conn.commit()
             return cur.rowcount
 
-    async def batch(self, statements: Iterable[tuple[str, Sequence[Any]]]) -> None:
-        """Run several statements atomically."""
+    async def batch(self, statements: Iterable[tuple[str, Sequence[Any]]]) -> list[int]:
+        """Run several statements atomically; returns each statement's lastrowid (0 when it inserted nothing)."""
         async with self._lock:
             try:
+                ids = []
                 for sql, params in statements:
-                    await self.conn.execute(sql, params)
+                    cur = await self.conn.execute(sql, params)
+                    ids.append(cur.lastrowid or 0)
                 await self.conn.commit()
+                return ids
             except Exception:
                 await self.conn.rollback()
                 raise
@@ -103,12 +106,21 @@ class Database:
         return default if row is None or row[0] is None else row[0]
 
     async def backup_to(self, dest: str | Path) -> None:
-        """Consistent online backup using SQLite's backup API."""
+        """Consistent online backup using SQLite's backup API. A file database is read through a connection of its
+        own (WAL: a reader never blocks the bot), so the bot keeps answering while a large backup is made."""
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        async with self._lock:
-            target = await aiosqlite.connect(str(dest))
-            try:
-                await self.conn.backup(target)
-            finally:
-                await target.close()
+        target = await aiosqlite.connect(str(dest))
+        try:
+            if self.path == ":memory:":
+                async with self._lock:
+                    await self.conn.backup(target)
+            else:
+                source = await aiosqlite.connect(self.path)
+                try:
+                    await source.execute("PRAGMA busy_timeout=5000")
+                    await source.backup(target)
+                finally:
+                    await source.close()
+        finally:
+            await target.close()

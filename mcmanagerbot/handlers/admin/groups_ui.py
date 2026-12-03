@@ -352,7 +352,7 @@ async def in_value(msg: Message, ctx: AppContext, d: dict, state: FSMContext) ->
     value = None
     if kind == "num":
         lo, hi = opts
-        if raw.isdigit() and lo <= int(raw) <= hi and not (key == "flood_limit" and 0 < int(raw) < FLOOD_MIN):
+        if raw.isdecimal() and lo <= int(raw) <= hi and not (key == "flood_limit" and 0 < int(raw) < FLOOD_MIN):
             value = int(raw)
         else:
             await flash(msg, f"⚠️ یک عدد از {FLOOD_MIN if key == 'flood_limit' else lo} تا {hi} بفرستید"
@@ -587,7 +587,7 @@ async def in_approve(msg: Message, ctx: AppContext, d: dict, state: FSMContext) 
     found = None
     if raw.startswith("@") and len(raw) > 1:
         found = await g.by_username(cid, raw)
-    elif raw.lstrip("-").isdigit() and int(raw) > 0:
+    elif raw.isdecimal() and 0 < int(raw) < 10 ** 18:
         found = (int(raw), await g.name_of(cid, int(raw)) or raw)
     if found is None:
         await flash(msg, "⚠️ کاربر پیدا نشد. آیدی عددی بفرستید یا در گروه روی پیامش <code>/approve</code> بزنید.")

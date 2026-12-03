@@ -151,6 +151,8 @@ async def target_ticket(msg: Message, ctx: AppContext, d: dict) -> tuple[int | N
         return row["id"], None
     if kind not in CONTINUES and await tickets.open_count(ctx, uid, kind) >= ctx.settings.get("ticket_max_open"):
         return None, "too_many"
+    if await tickets.rate_limited(ctx, uid):          # closing and starting again can't flood the admins' chats
+        return None, "ticket_rate"
     return await tickets.create(ctx, uid, kind, cat, tickets.preview_of(msg)), None
 
 
@@ -178,6 +180,11 @@ async def got_message(msg: Message, ctx: AppContext, state: FSMContext, role: st
     if problem == "ticket_wait":
         await ctx.cleaner.hold(msg.chat.id, msg.message_id, 600)         # not sent: keep what was typed for a while
         return await flash(msg, ctx.texts.get("ticket_wait"))
+    if problem == "ticket_rate":
+        await state.clear()
+        await ctx.cleaner.hold(msg.chat.id, msg.message_id, 600)         # not sent: keep what was typed for a while
+        return await show(msg, ctx.texts.get("ticket_rate", count=ctx.settings.get("ticket_new_per_hour")),
+                          kb([mine_btn(ctx)], [home_btn(ctx)]))
     if problem == "too_many":
         await state.clear()
         n = ctx.settings.get("ticket_max_open")

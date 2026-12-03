@@ -72,7 +72,7 @@ async def in_try(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> N
     origin = getattr(msg, "forward_origin", None)
     uid = getattr(getattr(origin, "sender_user", None), "id", None)
     text = (msg.text or "").strip()
-    if uid is None and text.lstrip("-").isdigit():
+    if uid is None and text.lstrip("-").isdecimal() and len(text) <= 20:
         uid = int(text)
     if uid is None:
         await flash(msg, "⚠️ یک آیدی عددی بفرستید.")

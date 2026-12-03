@@ -191,19 +191,24 @@ class Groups:
         if len(self._seen) > 50000:
             self._seen.clear()
         self._seen[key] = (now, user.username, user.full_name)
-        await self.db.execute(
+        ops = []
+        if user.username:            # a username belongs to one person: whoever had it before no longer does
+            ops.append(("UPDATE group_members SET username=NULL WHERE username=? COLLATE NOCASE AND user_id<>?",
+                        (user.username, user.id)))
+        ops.append((
             "INSERT INTO group_members(chat_id, user_id, username, first_name, last_seen) VALUES(?,?,?,?,?) "
             "ON CONFLICT(chat_id, user_id) DO UPDATE SET username=excluded.username, first_name=excluded.first_name, "
             "last_seen=excluded.last_seen",
-            (chat_id, user.id, user.username, user.full_name, int(time.time())))
+            (chat_id, user.id, user.username, user.full_name, int(time.time()))))
+        await self.db.batch(ops)
 
     async def by_username(self, chat_id: int, username: str) -> tuple[int, str] | None:
         username = username.lstrip("@")
         row = await self.db.fetchone("SELECT user_id, first_name FROM group_members WHERE chat_id=? AND "
                                      "username=? COLLATE NOCASE ORDER BY last_seen DESC", (chat_id, username))
         if row is None:
-            row = await self.db.fetchone("SELECT id AS user_id, first_name FROM users WHERE username=? COLLATE NOCASE",
-                                         (username,))
+            row = await self.db.fetchone("SELECT id AS user_id, first_name FROM users WHERE username=? COLLATE NOCASE "
+                                         "ORDER BY last_seen DESC", (username,))
         return (row["user_id"], row["first_name"] or username) if row else None
 
     async def name_of(self, chat_id: int, user_id: int) -> str | None:

@@ -364,7 +364,7 @@ async def target(msg: Message, ctx: AppContext, args: str | None) -> tuple[Targe
         await notice(msg, f"⚠️ کاربر {esc(first)} را نمی‌شناسم. روی پیامش ریپلای کنید یا آیدی عددی‌اش را بفرستید.")
         return None, rest
     num = ascii_digits(first)
-    if num.isdigit() and len(num) >= 5:
+    if num.isdecimal() and 5 <= len(num) <= 18:
         uid = int(num)
         name, username = await groups(ctx).person(msg.chat.id, uid) or (num, None)
         return Target(uid, name or num, username=username), rest

@@ -14,18 +14,23 @@ from aiogram.types import CallbackQuery, Message
 from ...context import AppContext
 from ...core import jdate
 from ...core.htmlutil import esc
+from ...core.perms import can
 from ...core.ticket_defaults import PM_CATEGORY
 from ...core.utils import ascii_digits, fmt_usd
 from ...services import tickets
 from ...services.tickets import CAT_NAME, KIND_ICON, STATUS_NAMES
 from ...ui import ab, flash, kb, show
 from . import origins
-from .guards import guard
+from .guards import Perm, guard
 from .inputs import ask, on_input
 
-router = guard(Router(name="admin-users"), "users")
+# any admin role reaches this router; everything in it needs "users", except viewing a profile, which reviewers of
+# payments ("payments") may do too: the "👤 profile" button of a receipt card
+router = guard(Router(name="admin-users"))
+USERS = Perm("users")
 
-ACTIONS = ("ban", "msg", "tk")
+# "ban" / "unban" say what to do (a toggle pressed on an old screen, or by two admins at once, did the opposite)
+ACTIONS = ("ban", "unban", "msg", "tk")
 _ORIGIN = re.compile(r"^(s|[tp]\d+)(_\w+)?$")
 
 
@@ -37,9 +42,9 @@ def back_of(origin: str) -> str:
     first, rest = origins.split(origin)
     if first == "s":
         return "usr:search"
-    if first[:1] == "t" and first[1:].isdigit():
+    if first[:1] == "t" and first[1:].isdecimal():
         return origins.fit(f"tka:v:{first[1:]}", rest or "c")
-    if first[:1] == "p" and first[1:].isdigit():
+    if first[:1] == "p" and first[1:].isdecimal():
         return origins.fit(f"prq:v:{first[1:]}", rest or "c")
     return "adm:usr"
 
@@ -52,20 +57,20 @@ async def home(event, ctx: AppContext) -> None:
     await show(event, "👥 <b>کاربران</b>\nآخرین کاربران فعال:", kb(*buttons))
 
 
-@router.callback_query(F.data == "adm:usr")
+@router.callback_query(F.data == "adm:usr", USERS)
 async def cb_home(cb: CallbackQuery, ctx: AppContext) -> None:
     await home(cb, ctx)
 
 
-@router.callback_query(F.data == "usr:search")
+@router.callback_query(F.data == "usr:search", USERS)
 async def cb_search(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     await ask(cb, state, "usr_search", "🔎 آیدی عددی، یوزرنیم یا بخشی از نام را بفرستید.", "adm:usr")
 
 
-@on_input("usr_search")
+@on_input("usr_search", perm="users")
 async def in_search(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     q = ascii_digits((msg.text or "").strip()).lstrip("@")
-    if q.isdigit():
+    if q.isdecimal() and len(q) <= 18:
         rows = await ctx.db.fetchall("SELECT * FROM users WHERE id=?", (int(q),))
     else:
         rows = await ctx.db.fetchall("SELECT * FROM users WHERE username LIKE ? OR first_name LIKE ? LIMIT 10",
@@ -78,7 +83,8 @@ async def in_search(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -
           for u in rows], [ab("🔙 بازگشت", "usr:search")]))
 
 
-async def detail(event, ctx: AppContext, uid: int, origin: str = "") -> None:
+async def detail(event, ctx: AppContext, uid: int, origin: str = "", manage: bool = True) -> None:
+    """A user's profile; `manage` = with the buttons that act on them (people with the "users" permission)."""
     u = await ctx.db.fetchone("SELECT * FROM users WHERE id=?", (uid,))
     if not u:
         return await show(event, "این کاربر پیدا نشد.", kb([ab("🔙 بازگشت", back_of(origin))]))
@@ -89,11 +95,14 @@ async def detail(event, ctx: AppContext, uid: int, origin: str = "") -> None:
             f"\nآیدی: <code>{uid}</code>\nعضویت: {jdate.fmt(u['created_at'], ctx.tz)}\n"
             f"آخرین فعالیت: {jdate.fmt(u['last_seen'], ctx.tz)}\nگفتگوها: {n}  |  مجموع پرداخت تاییدشده: {fmt_usd(paid)}\n"
             f"وضعیت: {'⛔️ مسدود' if u['banned'] else '✅ عادی'}" + ("  (ربات را بلاک کرده)" if u["blocked"] else ""))
-    rows = [[ab("📨 ارسال پیام", profile_cb(uid, origin, "msg"))]]
-    if n:
-        rows.append([ab(f"🎫 گفتگوهای کاربر ({n})", profile_cb(uid, origin, "tk"))])
-    if not await ctx.role_of(uid):
-        rows.append([ab("✅ رفع مسدودی" if u["banned"] else "⛔️ مسدود کن", profile_cb(uid, origin, "ban"))])
+    rows = []
+    if manage:
+        rows.append([ab("📨 ارسال پیام", profile_cb(uid, origin, "msg"))])
+        if n:
+            rows.append([ab(f"🎫 گفتگوهای کاربر ({n})", profile_cb(uid, origin, "tk"))])
+        if not await ctx.role_of(uid):
+            rows.append([ab("✅ رفع مسدودی", profile_cb(uid, origin, "unban")) if u["banned"] else
+                         ab("⛔️ مسدود کن", profile_cb(uid, origin, "ban"))])
     rows.append([ab("🔙 بازگشت", back_of(origin))])
     await show(event, text, kb(*rows))
 
@@ -116,11 +125,16 @@ def parse(data: str) -> tuple[int, str, str]:
 
 
 @router.callback_query(F.data.regexp(r"^usr:\d+(:\w+){0,2}$"))
-async def cb_user(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+async def cb_user(cb: CallbackQuery, ctx: AppContext, state: FSMContext, role: str | None) -> None:
     uid, action, origin = parse(cb.data)
-    if action == "ban" and not await ctx.role_of(uid):
-        await ctx.db.execute("UPDATE users SET banned=1-banned WHERE id=?", (uid,))
-        await ctx.audit(cb.from_user.id, "ban_toggle", str(uid))
+    if not can(role, "users"):
+        if action or not can(role, "payments"):
+            return await cb.answer("⛔️ دسترسی این بخش را ندارید.", show_alert=True)
+        return await detail(cb, ctx, uid, origin, manage=False)          # a payment reviewer: the profile only
+    if action in ("ban", "unban") and not await ctx.role_of(uid):
+        banned = 1 if action == "ban" else 0
+        if await ctx.db.rowcount("UPDATE users SET banned=? WHERE id=? AND banned<>?", (banned, uid, banned)):
+            await ctx.audit(cb.from_user.id, action, str(uid))
     elif action == "msg":
         return await ask_message(cb, state, uid, PM_CATEGORY, origin, back=profile_cb(uid, origin))
     elif action == "tk":
@@ -128,7 +142,7 @@ async def cb_user(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
     await detail(cb, ctx, uid, origin)
 
 
-@router.callback_query(F.data.regexp(r"^usrm:\d+:(bot|migration|template)(:\w+)?$"))
+@router.callback_query(F.data.regexp(r"^usrm:\d+:(bot|migration|template)(:\w+)?$"), USERS)
 async def cb_msg_category(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     parts = cb.data.split(":")
     uid, cat = int(parts[1]), parts[2]
@@ -144,7 +158,7 @@ async def ask_message(cb: CallbackQuery, state: FSMContext, uid: int, cat: str, 
               back, uid=uid, cat=cat, origin=origin)
 
 
-@on_input("usr_msg")
+@on_input("usr_msg", perm="users")
 async def in_msg(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     if not tickets.content_type(msg):
         await flash(msg, "⚠️ این نوع پیام قابل ارسال نیست.")

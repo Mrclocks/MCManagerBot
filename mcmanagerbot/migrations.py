@@ -386,7 +386,13 @@ MIGRATIONS: list[str] = [
     );
     ALTER TABLE group_replies ADD COLUMN last_error TEXT NOT NULL DEFAULT '';
     """,
-    # 13: blocklist strikes, trusted (approved) members, when a member joined (newcomer limits)
+    # 13: the captcha is a small sum to solve (its answer is kept); usernames are looked up / cleared across chats
+    """
+    ALTER TABLE group_captcha ADD COLUMN answer INTEGER;
+    CREATE INDEX idx_gmembers_uname ON group_members(username COLLATE NOCASE);
+    CREATE INDEX idx_users_username ON users(username COLLATE NOCASE);
+    """,
+    # 14: blocklist strikes, trusted (approved) members, when a member joined (newcomer limits)
     """
     CREATE TABLE group_strikes (
         chat_id   INTEGER NOT NULL,

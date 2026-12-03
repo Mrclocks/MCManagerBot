@@ -57,9 +57,9 @@ def back_of(origin: str, row) -> str:
     m = _OLD_LIST.match(first)
     if m:                                                    # a queue list of an older version
         return inbox_cb(m[2], KIND_CODE[_KIND_OF[m[1]]])
-    if first[:1] == "u" and first[1:].isdigit():
+    if first[:1] == "u" and first[1:].isdecimal():
         return origins.fit(f"usr:{first[1:]}:tk", rest)
-    if first[:1] == "p" and first[1:].isdigit():
+    if first[:1] == "p" and first[1:].isdecimal():
         return origins.fit(f"prq:v:{first[1:]}", rest or "c")
     if first == "q":
         return "adm:sr:last"
@@ -470,7 +470,7 @@ async def cb_duplicate(cb: CallbackQuery, ctx: AppContext, state: FSMContext) ->
 async def in_duplicate(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     tid, origin = d["tid"], d.get("origin", "c")
     raw = (msg.text or "").strip().lstrip("#")
-    target = await tickets.get(ctx, int(raw)) if raw.isdigit() else None
+    target = await tickets.get(ctx, int(raw)) if raw.isdecimal() and len(raw) <= 18 else None
     if not target or target["id"] == tid:
         await flash(msg, "⚠️ این شماره پیدا نشد؛ شماره‌ی یک گفتگوی دیگر را بفرستید.")
         return await ask(msg, state, "tk_dup", f"🔁 شماره‌ی موردی را که #{tid} تکراریِ آن است بفرستید.",

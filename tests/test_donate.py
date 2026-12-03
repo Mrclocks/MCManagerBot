@@ -147,7 +147,7 @@ async def test_admin_sends_a_payment_request_under_a_conversation(h):
     assert "tka:v:1:p1" in str(card["reply_markup"])              # the card links back to its conversation
 
 
-async def test_manual_wallet_address_is_owner_only_unless_allowed(h):
+async def test_manual_wallet_address_is_owner_only(h):
     await h.ctx.db.execute("INSERT INTO admins(user_id, role, added_at) VALUES(5005, 'admin', 0)")
     await h.press("tk:new:pm")
     await h.say("سلام")
@@ -156,11 +156,24 @@ async def test_manual_wallet_address_is_owner_only_unless_allowed(h):
     assert not any(b[1].startswith("prq:m:") for b in buttons(h))
     await h.press("prq:m:1:1000", uid=5005)
     assert not await req(h)
-    await h.ctx.settings.set("manual_wallet_admins", True)
+    await h.ctx.settings.set("manual_wallet_admins", True)         # the old setting no longer opens it to admins
     await h.press("prq:m:1:1000:c", uid=5005)
     await h.say("TON", uid=5005)
     await h.say("UQ-custom-ton-address-1234567", uid=5005)
     await h.say(".", uid=5005)
+    assert not await req(h)
+    # an admin who was owner when they started typing (or any forged state) can't send it either
+    await h.press("prq:m:1:1000:c", uid=OWNER)
+    await h.say("TON", uid=OWNER)
+    await h.say("UQ-custom-ton-address-1234567", uid=OWNER)
+    await h.ctx.db.execute("UPDATE admins SET role='admin' WHERE user_id=?", (OWNER,))
+    await h.say(".", uid=OWNER)
+    assert not await req(h)
+    await h.ctx.db.execute("UPDATE admins SET role='owner' WHERE user_id=?", (OWNER,))
+    await h.press("prq:m:1:1000:c", uid=OWNER)                     # the owner can
+    await h.say("TON", uid=OWNER)
+    await h.say("UQ-custom-ton-address-1234567", uid=OWNER)
+    await h.say(".", uid=OWNER)
     assert (await req(h))["wallet_address"] == "UQ-custom-ton-address-1234567"
 
 

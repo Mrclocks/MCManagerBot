@@ -3,6 +3,7 @@ input clean-up."""
 from __future__ import annotations
 
 import time
+from collections import deque
 from typing import Any, Awaitable, Callable
 
 from aiogram import BaseMiddleware
@@ -16,6 +17,8 @@ from .ui import send, show
 
 
 DENY_GAP = 60                                    # a banned user hears "you are banned" at most once a minute
+RATE_WINDOW = 60                                 # seconds: the window of the per-user message limit (msg_rate_limit)
+SEEN_EVERY = 600                                 # the user's row is refreshed at most this often (or when they change)
 
 
 class CoreMiddleware(BaseMiddleware):
@@ -23,6 +26,8 @@ class CoreMiddleware(BaseMiddleware):
         self.ctx = ctx
         self._last: dict[int, float] = {}
         self._denied: dict[int, float] = {}
+        self._msgs: dict[int, deque] = {}
+        self._slowed: dict[int, float] = {}
 
     @staticmethod
     def _prune(d: dict[int, float], older_than: float) -> None:
@@ -62,14 +67,7 @@ class CoreMiddleware(BaseMiddleware):
         is_edit = upd is not None and upd.edited_message is not None
 
         ctx = self.ctx
-        now = int(time.time())
-        is_new = await ctx.db.scalar("SELECT 1 FROM users WHERE id=?", (user.id,)) is None
-        await ctx.db.execute(
-            "INSERT INTO users(id, username, first_name, created_at, last_seen) VALUES(?,?,?,?,?) "
-            "ON CONFLICT(id) DO UPDATE SET username=excluded.username, "
-            "first_name=excluded.first_name, last_seen=excluded.last_seen, blocked=0",
-            (user.id, user.username, user.full_name, now, now),
-        )
+        is_new = await self._register(user)
         role = await ctx.role_of(user.id)
         if is_new and ctx.settings.get("notify_new_user"):
             for owner in await ctx.admin_ids("admins"):
@@ -108,6 +106,15 @@ class CoreMiddleware(BaseMiddleware):
                     await ctx.cleaner.drop_input(event.bot, event.chat.id, event.message_id)
                 return None
 
+        # messages per minute (admins exempt): a flood is ignored, the sender is told at most once a minute
+        if role is None and isinstance(event, Message) and not is_edit and self._too_fast(user.id):
+            t = time.monotonic()
+            if t - self._slowed.get(user.id, -RATE_WINDOW) >= RATE_WINDOW:
+                self._slowed[user.id] = t
+                self._prune(self._slowed, t - RATE_WINDOW)
+                await send(event.bot, event.chat.id, ctx.texts.get("slow_down"), kind="notice", ttl=60)
+            return None
+
         # throttle (admins exempt)
         gap = ctx.settings.get("throttle_ms", 600) / 1000
         t = time.monotonic()
@@ -126,6 +133,45 @@ class CoreMiddleware(BaseMiddleware):
         finally:
             if is_cb:
                 await self._ack(event)
+
+    async def _register(self, user) -> bool:
+        """Create / refresh the user's row; True for a new user. An unchanged user is written at most every
+        SEEN_EVERY seconds instead of on every update."""
+        t = time.monotonic()
+        written = self.ctx.user_rows
+        last = written.get(user.id)
+        if last and t - last[0] < SEEN_EVERY and last[1] == user.username and last[2] == user.full_name:
+            return False
+        now = int(time.time())
+        is_new = await self.ctx.db.scalar("SELECT 1 FROM users WHERE id=?", (user.id,)) is None
+        ops = []
+        if user.username:            # a username belongs to one person: whoever had it before no longer does
+            ops.append(("UPDATE users SET username=NULL WHERE username=? COLLATE NOCASE AND id<>?", (user.username, user.id)))
+        ops.append(("INSERT INTO users(id, username, first_name, created_at, last_seen) VALUES(?,?,?,?,?) "
+                    "ON CONFLICT(id) DO UPDATE SET username=excluded.username, "
+                    "first_name=excluded.first_name, last_seen=excluded.last_seen, blocked=0",
+                    (user.id, user.username, user.full_name, now, now)))
+        await self.ctx.db.batch(ops)
+        if len(written) > 50000:
+            written.clear()
+        written[user.id] = (t, user.username, user.full_name)
+        return is_new
+
+    def _too_fast(self, user_id: int) -> bool:
+        limit = self.ctx.settings.get("msg_rate_limit") or 0
+        if limit <= 0:
+            return False
+        t = time.monotonic()
+        q = self._msgs.setdefault(user_id, deque())
+        while q and t - q[0] > RATE_WINDOW:
+            q.popleft()
+        if len(q) >= limit:
+            return True
+        q.append(t)
+        if len(self._msgs) > 5000:
+            for k in [k for k, v in self._msgs.items() if not v or t - v[-1] > RATE_WINDOW]:
+                self._msgs.pop(k, None)
+        return False
 
     @staticmethod
     async def _ack(cb: CallbackQuery, text: str | None = None) -> None:

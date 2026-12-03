@@ -201,7 +201,7 @@ async def cmd_setflood(msg: Message, ctx: AppContext, command: CommandObject) ->
         await g.set(msg.chat.id, flood_limit=0)
         await reply(msg, "✅ ضد فلود خاموش شد.")
         return
-    if not arg.isdigit() or not FLOOD_MIN <= int(arg) <= 50:
+    if not arg.isdecimal() or not FLOOD_MIN <= int(arg) <= 50:
         await notice(msg, "⚠️ یک عدد بین ۳ تا ۵۰ بفرستید یا <code>off</code>.")
         return
     await g.set(msg.chat.id, flood_limit=int(arg))
@@ -356,6 +356,15 @@ def broken_lock(msg: Message, locks, allowed: list[str] = (), linked: int | None
     return None
 
 
+async def _ban_sender_chat(msg: Message) -> None:
+    """Someone writing "as a channel" can't be muted or warned: that channel identity is banned from the group (the
+    person behind it is still subject to the group's rules when they write as themselves)."""
+    try:
+        await msg.bot.ban_chat_sender_chat(msg.chat.id, msg.sender_chat.id)
+    except TelegramAPIError as e:
+        log.info("cannot ban sender chat %s in %s: %s", msg.sender_chat.id, msg.chat.id, e)
+
+
 NOTICE_TTL = 60                                 # seconds a "your message was removed" notice stays
 _notices: dict[tuple[int, int], int] = {}       # (chat, sender) -> their latest notice (only one at a time)
 _linked: dict[int, tuple[float, int | None]] = {}
@@ -407,19 +416,29 @@ async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, conf: dict) -
     await delete(msg.bot, msg.chat.id, msg.message_id)
     mode, limit = conf["blocklist_mode"], max(1, int(conf["bl_strikes"]))
     user = msg.from_user if msg.sender_chat is None else None
-    if user is None or mode not in NEXT:                  # a channel / anonymous sender, or "only delete"
-        if conf["bl_notice"] and (user is not None or msg.sender_chat is not None):
-            await _notice(msg, ctx, text("g_bl_notice", who=Target.sender(msg), strike="", limit=limit, next=""))
+    who = Target.sender(msg)
+    # someone writing "as a channel" can't be warned, muted or kicked: only banning that channel identity is possible
+    counted = mode in NEXT and (user is not None or (msg.sender_chat is not None and mode == "ban"))
+    if who is None or not counted:                        # an unknown sender, "only delete", or nothing to apply
+        if conf["bl_notice"] and who is not None:
+            await _notice(msg, ctx, text("g_bl_notice", who=who, strike="", limit=limit, next=""))
         return
     g = groups(ctx)
-    count = await g.strike(msg.chat.id, user.id)
+    count = await g.strike(msg.chat.id, who.id)
     if count < limit:
         if conf["bl_notice"]:
-            await _notice(msg, ctx, text("g_bl_notice", who=Target.sender(msg), strike=count, limit=limit,
-                                         next=NEXT[mode]))
+            await _notice(msg, ctx, text("g_bl_notice", who=who, strike=count, limit=limit, next=NEXT[mode]))
         return
-    await g.reset_strikes(msg.chat.id, user.id)
+    await g.reset_strikes(msg.chat.id, who.id)
     await _drop_notice(msg)                               # the action message takes its place
+    if user is None:                                      # a channel identity at the limit: banned from the group
+        await _ban_sender_chat(msg)
+        try:
+            await msg.bot.send_message(msg.chat.id, text("g_blocklist", who=who, action=ACTION["ban"], duration=""),
+                                       message_thread_id=msg.message_thread_id if msg.is_topic_message else None)
+        except TelegramAPIError as e:
+            log.info("blocklist message failed in %s: %s", msg.chat.id, e)
+        return
     t = Target.of(user)
     if mode == "warn":
         from .moderation import give_warn
@@ -486,10 +505,16 @@ async def guard(msg: Message, ctx: AppContext, edited: bool = False) -> bool:
     if body and (word := await blocked_word(ctx, chat_id, body)):
         await _blocklist_hit(msg, ctx, word, conf)
         return True
-    if not edited and conf["flood_limit"] and uid is not None and msg.media_group_id is None and \
-            flooding(chat_id, uid, conf["flood_limit"]):
-        await _flood_hit(msg, conf)
-        return True
+    if not edited and conf["flood_limit"] and msg.media_group_id is None:
+        if msg.sender_chat is not None:                  # writing "as a channel" counts too (it used to bypass flood)
+            if flooding(chat_id, msg.sender_chat.id, conf["flood_limit"]):
+                await delete(msg.bot, chat_id, msg.message_id)
+                if conf["flood_mode"] == "ban":
+                    await _ban_sender_chat(msg)
+                return True
+        elif msg.from_user and flooding(chat_id, msg.from_user.id, conf["flood_limit"]):
+            await _flood_hit(msg, conf)
+            return True
     return False
 
 

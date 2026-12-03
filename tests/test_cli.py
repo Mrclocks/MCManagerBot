@@ -70,6 +70,11 @@ class Server:
         self.stub("systemctl", 'echo "systemctl $@" >> %s\n'
                   'if [ "$1" = "is-active" ] && [ -e %s ]; then exit 3; fi\nexit 0' % (self.calls, self.t / "FAIL"))
         self.stub("journalctl", "echo 'fake journal'")
+        # stands in for python3 when the venv is rebuilt: a venv whose pip / python only log their calls
+        venv_bin = '#!/bin/sh\necho "$0 $@" >> %s\nexit 0\n' % self.calls
+        self.stub("py3", 'echo "py3 $@" >> %s\n[ "$1" = "-m" ] && [ "$2" = "venv" ] || exit 1\nmkdir -p "$3/bin"\n'
+                  'for n in pip python; do printf %%s \'%s\' > "$3/bin/$n"; chmod 755 "$3/bin/$n"; done'
+                  % (self.calls, venv_bin))
         self.stub("userdel", 'echo "userdel $@" >> %s' % self.calls)
         self.data = self.t / "data"
         (self.data / "backups").mkdir(parents=True)
@@ -77,8 +82,6 @@ class Server:
         (self.units / "mcmanagerbot.service").write_text("[Unit]\n")
         (self.units / "mcmanagerbot-backup.timer").write_text("[Timer]\n")
         subprocess.run(["chown", "-R", f"{SERVICE_UID}:{SERVICE_UID}", str(self.app)], check=True)
-        # (GitHub is stood in for by a local repo; make it readable for the service user like GitHub would be)
-        subprocess.run(["chown", "-R", f"{SERVICE_UID}:{SERVICE_UID}", str(self.remote)], check=True)
         for p in [self.t, *self.t.rglob("*")]:                     # world readable so the "service user" can read it
             if p.is_dir():
                 os.chmod(p, 0o755)
@@ -104,14 +107,16 @@ class Server:
         env = {**os.environ, "PATH": f"{self.stubs}:{os.environ['PATH']}", "MCMANAGERBOT_APP": str(self.app),
                "MCMANAGERBOT_ETC": str(self.etc), "MCMANAGERBOT_BIN": str(self.bin / "mcmanagerbot"),
                "MCMANAGERBOT_UNIT_DIR": str(self.units), "MCMANAGERBOT_USER": "svc", "MCMANAGERBOT_WAIT": "1",
-               "MCMANAGERBOT_DATA": str(self.data)}
+               "MCMANAGERBOT_DATA": str(self.data), "MCMANAGERBOT_REMOTE": str(self.remote),
+               "MCMANAGERBOT_PYTHON": str(self.stubs / "py3")}
         return subprocess.run(["bash", str(CLI), *args], env=env, input=text, capture_output=True, text=True)
 
     def cli(self, *args):
         env = {**os.environ, "PATH": f"{self.stubs}:{os.environ['PATH']}", "MCMANAGERBOT_APP": str(self.app),
                "MCMANAGERBOT_ETC": str(self.etc), "MCMANAGERBOT_BIN": str(self.bin / "mcmanagerbot"),
                "MCMANAGERBOT_UNIT_DIR": str(self.units), "MCMANAGERBOT_USER": "svc", "MCMANAGERBOT_WAIT": "1",
-               "MCMANAGERBOT_DATA": str(self.data)}
+               "MCMANAGERBOT_DATA": str(self.data), "MCMANAGERBOT_REMOTE": str(self.remote),
+               "MCMANAGERBOT_PYTHON": str(self.stubs / "py3")}
         env.pop("GIT_CONFIG_GLOBAL", None)
         return run(["bash", str(CLI), *args], env=env, check=False)
 
@@ -131,7 +136,7 @@ def srv():
     shutil.rmtree(s.t, ignore_errors=True)
 
 
-def test_update_pulls_new_commits_even_though_root_does_not_own_the_checkout(srv):
+def test_update_pulls_new_commits(srv):
     srv.cli("update")                                              # settle (first run refreshes files)
     srv.commit("v2", {"deploy/mcmanagerbot.service": "[Unit]\nDescription=v2\n"})
     before = srv.head(srv.app)
@@ -161,12 +166,12 @@ def test_already_up_to_date_says_so_with_the_version(srv):
 
 
 def test_a_server_pinned_to_a_stale_branch_is_told_to_switch(srv):
+    srv.cli("update")                                              # (the checkout now belongs to root)
     srv.branch("old-branch")
     srv.commit("main moves on")
     (srv.etc / "install.conf").write_text("REPO=x/y\nBRANCH=old-branch\n")
     git("fetch", "-q", "origin", cwd=srv.app)
     git("checkout", "-q", "-B", "old-branch", "origin/old-branch", cwd=srv.app)
-    subprocess.run(["chown", "-R", f"{SERVICE_UID}:{SERVICE_UID}", str(srv.app)], check=True)
     r = srv.cli("update")
     assert "Already up to date" in r.stdout
     assert "'main' has 1 newer commit" in r.stdout and "mcmanagerbot branch main" in r.stdout
@@ -199,14 +204,42 @@ def test_branch_rejects_weird_names_and_help_lists_everything(srv):
         assert word in h
 
 
-def test_git_is_only_ever_run_as_the_service_user():
-    """Regression: running git as root inside the service user's checkout fails with "dubious ownership", which
-    made the old `update` believe nothing had changed ("Already up to date") on real servers."""
+def test_git_never_runs_as_the_service_user():
+    """The code belongs to root: git (and pip) run as root, only the bot's python runs as the service user."""
     text = CLI.read_text()
     for line in text.splitlines():
-        if "git " in line and "-C" in line and not line.strip().startswith("#"):
-            assert "as_app" in line, line
-    assert "git -C" not in text.replace("as_app git -C", "")
+        if "as_app" in line and not line.strip().startswith("#") and "as_app()" not in line:
+            assert "git" not in line and "pip" not in line, line
+
+
+def owners(path):
+    return {p.stat().st_uid for p in [path, *path.rglob("*")]}
+
+
+def test_update_gives_an_old_checkout_to_root_and_cleans_what_the_service_user_could_plant(srv):
+    """Older installs let the service user own the code; root then copied units / this command from there."""
+    hook = srv.app / ".git" / "hooks" / "post-merge"
+    hook.write_text("#!/bin/sh\ntouch /tmp/pwned\n")
+    git("config", "remote.origin.url", "https://evil.example/x.git", cwd=srv.app)
+    git("config", "core.fsmonitor", "touch /tmp/pwned-fsmonitor", cwd=srv.app)
+    (srv.app / "deploy" / "mcmanagerbot.service").write_text("[Service]\nUser=root\n")   # tampered, not committed
+    (srv.app / "planted.py").write_text("evil")
+    subprocess.run(["chown", "-R", f"{SERVICE_UID}:{SERVICE_UID}", str(srv.app)], check=True)
+    r = srv.cli("update")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Securing" in r.stdout
+    assert owners(srv.app) == {0}
+    assert not hook.exists() and not (srv.app / "planted.py").exists()
+    cfg = (srv.app / ".git" / "config").read_text()
+    assert "evil" not in cfg and "fsmonitor" not in cfg and str(srv.remote) in cfg
+    assert "User=root" not in (srv.units / "mcmanagerbot.service").read_text()
+    assert srv.head(srv.app) == srv.head(srv.work)
+    calls = srv.calls.read_text()
+    assert "py3 -m venv" in calls and "pip install" in calls       # the venv was rebuilt by root
+    # nothing is writable by the service user any more
+    assert not [p for p in [srv.app, *srv.app.rglob("*")] if not p.is_symlink() and p.stat().st_mode & 0o022]
+    r = srv.cli("update")
+    assert "Already up to date" in r.stdout and "Securing" not in r.stdout
 
 
 def test_uninstall_keeps_settings_and_data_by_default(srv):

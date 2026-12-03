@@ -13,10 +13,28 @@ ExecStart=/opt/mcmanagerbot/venv/bin/python -m mcmanagerbot
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
-ProtectSystem=full
+# the code (/opt) and the configuration are read-only for the bot; only its data directory is writable
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mcmanagerbot
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/var/lib/mcmanagerbot
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+# the database, its backups and temporary files are readable by the bot only
+UMask=0077
+Environment=PYTHONDONTWRITEBYTECODE=1
 
 [Install]
 WantedBy=multi-user.target

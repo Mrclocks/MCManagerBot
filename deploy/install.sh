@@ -91,7 +91,10 @@ if [[ $UPDATING -eq 0 ]]; then
   echo
   while true; do
     ask BOT_TOKEN "Bot token (from @BotFather)"
-    resp="$(curl -fsS --max-time 15 "https://api.telegram.org/bot${BOT_TOKEN}/getMe" 2>/dev/null || true)"
+    BOT_TOKEN="$(printf '%s' "$BOT_TOKEN" | tr -d '[:space:]')"
+    [[ $BOT_TOKEN =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || { echo "${c_err}That does not look like a bot token.${c_0}"; continue; }
+    # the token goes to curl on stdin, not on its command line (where every local user could read it in `ps`)
+    resp="$(curl -fsS --max-time 15 -K - <<<"url = \"https://api.telegram.org/bot${BOT_TOKEN}/getMe\"" 2>/dev/null || true)"
     uname="$(printf '%s' "$resp" | python3 -c 'import sys,json
 try:
     d=json.load(sys.stdin); print(d["result"]["username"] if d.get("ok") else "")
@@ -109,7 +112,7 @@ except Exception: print("")')"
   done
   CLAIM_CODE=""
   if [[ -z $OWNER_ID ]]; then
-    CLAIM_CODE="$(python3 -c 'import secrets;print(secrets.token_hex(4))')"
+    CLAIM_CODE="$(python3 -c 'import secrets;print(secrets.token_hex(16))')"
   fi
   ask TZ_NAME "Time zone" "Asia/Tehran"
   python3 -c "import zoneinfo,sys; zoneinfo.ZoneInfo(sys.argv[1])" "$TZ_NAME" 2>/dev/null \
@@ -117,37 +120,55 @@ except Exception: print("")')"
 fi
 
 # ---- 3. user, dirs, code -------------------------------------------------
+# The code belongs to root and is read-only for the bot: a compromised bot can't change what root later runs or
+# installs from there. Only the data directory belongs to the service user (and nobody else can read it).
 say "Creating system user and directories..."
 id -u $USER_NAME >/dev/null 2>&1 || useradd --system --home "$APP" --shell /usr/sbin/nologin $USER_NAME
 mkdir -p "$APP" "$ETC" "$DATA/backups"
 chown -R $USER_NAME:$USER_NAME "$DATA"
+chmod 700 "$DATA" "$DATA/backups"
+find "$DATA" -type f -exec chmod 600 {} +
 if [[ -n $GH_TOKEN ]]; then
   umask 077; printf '%s' "$GH_TOKEN" >"$ETC/git-token"; umask 022
-  chown $USER_NAME:$USER_NAME "$ETC/git-token"; chmod 600 "$ETC/git-token"
+  chown root:root "$ETC/git-token"; chmod 600 "$ETC/git-token"
 else
   rm -f "$ETC/git-token"
 fi
 printf 'REPO=%s\nBRANCH=%s\n' "$REPO" "$BRANCH" >"$ETC/install.conf"
-chown $USER_NAME:$USER_NAME "$APP"
+REMOTE="https://github.com/$REPO.git"
 
 auth=()
 [[ -n $GH_TOKEN ]] && auth=(-c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)")
-git_app() { runuser -u $USER_NAME -- git "${auth[@]+"${auth[@]}"}" "$@"; }
+git_root() { git -c safe.directory="$APP" -c core.hooksPath=/dev/null -c core.fsmonitor=false "${auth[@]+"${auth[@]}"}" "$@"; }
 
 say "Downloading code from GitHub ($REPO @ $BRANCH)..."
 if [[ -d $APP/.git ]]; then
-  git_app -C "$APP" fetch --quiet origin "$BRANCH" || die "Download failed; check the token / repository access."
-  git_app -C "$APP" reset --hard --quiet "origin/$BRANCH"
+  if [[ -n "$(find "$APP" ! -user root -print -quit)" ]]; then
+    # an older install let the service user own the code: take it back and drop anything it could have planted
+    chown -R root:root "$APP"
+    rm -rf "$APP/.git/hooks" "$APP/.git/objects/info/alternates" "$APP/.git/info/grafts" "$APP/venv"
+    mkdir -p "$APP/.git/hooks"
+    printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n' \
+      >"$APP/.git/config"
+    git_root -C "$APP" remote add origin "$REMOTE"
+  fi
+  git_root -C "$APP" remote set-url origin "$REMOTE"
+  git_root -C "$APP" fetch --quiet origin "$BRANCH" || die "Download failed; check the token / repository access."
+  git_root -C "$APP" reset --hard --quiet "origin/$BRANCH"
+  git_root -C "$APP" clean -ffdxq -e venv
 else
-  git_app clone --quiet --branch "$BRANCH" "https://github.com/$REPO.git" "$APP" \
+  rmdir "$APP" 2>/dev/null || true
+  git_root clone --quiet --branch "$BRANCH" "$REMOTE" "$APP" \
     || die "Clone failed; check the repository name, branch and token."
 fi
-ok "Code downloaded ($(git_app -C "$APP" log -1 --format=%h))"
+chown -R root:root "$APP"; chmod -R go-w "$APP"; chmod 755 "$APP"
+ok "Code downloaded ($(git_root -C "$APP" log -1 --format=%h))"
 
 say "Creating the Python environment and installing libraries (may take a minute)..."
-runuser -u $USER_NAME -- python3 -m venv "$APP/venv"
-runuser -u $USER_NAME -- "$APP/venv/bin/pip" install -q --upgrade pip
-runuser -u $USER_NAME -- "$APP/venv/bin/pip" install -q -r "$APP/requirements.txt"
+[[ -x $APP/venv/bin/python ]] || python3 -m venv "$APP/venv"
+"$APP/venv/bin/pip" install -q --upgrade pip
+"$APP/venv/bin/pip" install -q -r "$APP/requirements.txt"
+"$APP/venv/bin/python" -m compileall -q "$APP/mcmanagerbot" >/dev/null 2>&1 || true
 ok "Libraries installed"
 
 # ---- 4. config -----------------------------------------------------------
@@ -185,7 +206,9 @@ else
 fi
 
 # ---- 6. summary ----------------------------------------------------------
-source "$ETC/env" 2>/dev/null || true
+# (read the two values instead of sourcing the file as root)
+OWNER_ID="$(sed -n 's/^OWNER_ID=//p' "$ETC/env" | head -1)"
+CLAIM_CODE="$(sed -n 's/^CLAIM_CODE=//p' "$ETC/env" | head -1)"
 echo
 echo "${c_ok}${c_b}🎉 Installation complete!${c_0}"
 if [[ -z "${OWNER_ID:-}" && -n "${CLAIM_CODE:-}" ]]; then

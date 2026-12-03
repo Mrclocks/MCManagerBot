@@ -38,13 +38,28 @@ DELETE_WINDOW = 47 * 3600          # a little under Telegram's 48h limit for pri
 KINDS = ("screen", "notice", "action", "card", "keep", "hold", "peek", "notif")
 
 
+class Recent(dict):
+    """A dict that keeps only its `cap` most recently set keys (per-chat state held in memory for live screens:
+    without a cap it would grow with every chat the bot ever saw)."""
+
+    def __init__(self, cap: int = 5000):
+        super().__init__()
+        self.cap = cap
+
+    def __setitem__(self, key, value) -> None:
+        super().pop(key, None)                   # re-inserted: now the newest
+        super().__setitem__(key, value)
+        while len(self) > self.cap:
+            super().pop(next(iter(self)))
+
+
 class Cleaner:
     def __init__(self, db: Database, settings):
         self.db = db
         self.settings = settings
-        self.showing: dict[int, int | None] = {}     # chat -> conversation its current screen belongs to (None: other)
-        self.watch: dict[int, tuple] = {}            # admin -> the conversation screen open in their chat (tickets_ui)
-        self.user_watch: dict[int, tuple] = {}       # user -> (conversation, its screen message, last activity)
+        self.showing: dict[int, int | None] = Recent()     # chat -> conversation its current screen belongs to (None: other)
+        self.watch: dict[int, tuple] = Recent()            # admin -> the conversation screen open in their chat (tickets_ui)
+        self.user_watch: dict[int, tuple] = Recent()       # user -> (conversation, its screen message, last activity)
 
     @property
     def enabled(self) -> bool:

@@ -66,7 +66,7 @@ async def in_num(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> N
     role = await ctx.role_of(msg.from_user.id)
     _, _, _, (lo, hi) = SETTINGS[d["key"]]
     t = ascii_digits((msg.text or "").strip())
-    if t.isdigit() and lo <= int(t) <= hi:
+    if t.isdecimal() and lo <= int(t) <= hi:
         await ctx.settings.set(d["key"], int(t))
         await ctx.audit(msg.from_user.id, "setting", f"{d['key']}={t}")
     else:

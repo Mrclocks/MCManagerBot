@@ -14,6 +14,8 @@ DEFAULTS: dict[str, Any] = {
     "groups_open": False,
     "group_rich": True,          # rich messages allowed in groups (off: everything is sent as a simple message)        # may anyone add the bot to their group (False: only the bot's owner / admins)
     "throttle_ms": 400,          # min gap between actions of one user
+    "msg_rate_limit": 30,        # messages one user may send per minute (admins exempt); more are ignored
+    "ticket_new_per_hour": 6,    # new conversations one user may start per hour (closing + reopening can't flood admins)
     "backup_daily": True,        # send a DB backup to the owner every day
     "last_backup_ts": 0,
     "cleanup_enabled": True,     # automatic chat clean-up (see services/cleaner.py)
@@ -21,7 +23,6 @@ DEFAULTS: dict[str, Any] = {
     "cleanup_inputs": True,      # remove the messages users/admins type once they are handled
     "pay_min_amount": 1,         # USD: smallest donation
     "pay_ttl_hours": 24,         # unpaid donations / payment requests expire after this
-    "manual_wallet_admins": False,  # may admins type a wallet address by hand in a payment request?
     "ticket_max_pending": 5,     # user messages allowed in a conversation before an admin answers
     "ticket_max_open": 3,        # open feature requests / bug reports per user (each)
     "ticket_autoclose_days": 3,  # a conversation waiting for the user this long gets a reminder, a day later it closes (0 = off)

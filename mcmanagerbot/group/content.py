@@ -96,7 +96,7 @@ async def cmd_blmode(msg: Message, ctx: "AppContext", command: CommandObject) ->
     mode = parts[0] if parts else ""
     values: dict = {}
     for p in parts[1:]:
-        if p.isdigit() and 1 <= int(p) <= 10:
+        if p.isdecimal() and 1 <= int(p) <= 10:
             values["bl_strikes"] = int(p)
         elif (secs := parse_duration(p)) is not None:
             values["bl_time"] = secs

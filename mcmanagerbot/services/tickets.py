@@ -29,7 +29,8 @@ from aiogram.types import InlineKeyboardMarkup, Message, ReplyParameters
 
 from ..context import AppContext
 from ..core import jdate
-from ..core.htmlutil import Html, as_html, esc, fill, icon_html, plain
+from ..core.htmlutil import Html, as_html, esc, fill, fit_plain, icon_html, plain
+from ..core.htmlutil import preview as cut_html
 from ..core.ticket_defaults import CATEGORIES, KINDS, PM_CATEGORY, text_key
 from ..core.utils import fmt_usd
 from ..ui import ab, kb, send
@@ -92,11 +93,14 @@ def preview_of(msg: Message) -> str:
     return ((label + " " if label else "") + body)[:200] or "—"
 
 
+STORE_HTML = 30000               # stored HTML of one message (formatting / premium emoji make it much longer than the text)
+
+
 def body_of(msg: Message) -> str:
     """The message as one HTML line/paragraph of the merged admin card (label + formatted text)."""
     label = LABELS.get(content_type(msg) or "", "")
-    text = msg.html_text if (msg.text or msg.caption) else ""
-    return ((label + " " if label and text else label) + text)[:3000] or "—"
+    text = cut_html(msg.html_text, STORE_HTML) if (msg.text or msg.caption) else ""
+    return (label + " " if label and text else label) + text or "—"
 
 
 # ---- persistence ----------------------------------------------------------------------
@@ -118,6 +122,25 @@ async def open_count(ctx: AppContext, user_id: int, kind: str) -> int:
                                (user_id, kind), 0)
 
 
+async def created_recently(ctx: AppContext, user_id: int, seconds: int = 3600) -> int:
+    """Conversations the user started in the last `seconds` (not the ones an admin started by writing to them)."""
+    return await ctx.db.scalar(
+        "SELECT COUNT(*) FROM tickets t WHERE t.user_id=? AND t.created_at>=? AND COALESCE((SELECT m.sender FROM "
+        "ticket_msgs m WHERE m.ticket_id=t.id ORDER BY m.id LIMIT 1), 'user')<>'admin'",
+        (user_id, int(time.time()) - seconds), 0)
+
+
+async def rate_limited(ctx: AppContext, user_id: int) -> int | None:
+    """The hourly limit of new conversations when the user has reached it, else None."""
+    limit = ctx.settings.get("ticket_new_per_hour") or 0
+    if limit > 0 and await created_recently(ctx, user_id) >= limit:
+        return limit
+    return None
+
+
+ADMIN_SUBJECT = "پیام مدیریت"
+
+
 async def create(ctx: AppContext, user_id: int, kind: str, category: str, subject: str, status: str = "open") -> int:
     now = int(time.time())
     return await ctx.db.execute("INSERT INTO tickets(user_id, kind, category, status, subject, created_at, updated_at) "
@@ -135,7 +158,7 @@ def file_of(msg: Message) -> str | None:
 
 async def add_msg(ctx: AppContext, tid: int, sender: str, chat_id: int, message_id: int, preview: str,
                   admin_id: int | None = None, body: str = "", msg: Message | None = None,
-                  copies: list[int] | None = None, html: str | None = None, req_id: int | None = None) -> None:
+                  copies: list[int] | None = None, html: str | None = None, req_id: int | None = None) -> int:
     """Store a conversation message. With `msg` its type, file and formatted text are kept as well, so the whole
     conversation can be shown again (files included) even after the chat copies are gone.
     sender 'note' = an internal note of an admin: never sent, does not change the status."""
@@ -146,11 +169,18 @@ async def add_msg(ctx: AppContext, tid: int, sender: str, chat_id: int, message_
     ops = [("INSERT INTO ticket_msgs(ticket_id, sender, admin_id, chat_id, message_id, preview, body, created_at, "
             "ctype, file_id, html, copies, req_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (tid, sender, admin_id, chat_id, message_id, preview, body, now, ctype, file_of(msg) if msg else None,
-             html[:3000], ",".join(map(str, copies or [])), req_id))]
+             cut_html(html, STORE_HTML), ",".join(map(str, copies or [])), req_id))]   # (never cut inside a tag)
     if sender != "note":
         ops.append(("UPDATE tickets SET status=?, updated_at=?, reminded_at=NULL WHERE id=? AND status<>'closed'",
                     ("open" if sender == "user" else "answered", now, tid)))
-    await ctx.db.batch(ops)
+    return (await ctx.db.batch(ops))[0]                          # the stored message's id
+
+
+async def status_from_messages(ctx: AppContext, tid: int) -> str:
+    """What a conversation's status is by its messages: waiting for us after a user message, else for the user."""
+    last = await ctx.db.scalar("SELECT sender FROM ticket_msgs WHERE ticket_id=? AND sender<>'note' "
+                               "ORDER BY id DESC LIMIT 1", (tid,))
+    return "answered" if last == "admin" else "open"
 
 
 async def unanswered(ctx: AppContext, tid: int) -> int:
@@ -356,17 +386,18 @@ async def _answer(bot: Bot, ctx: AppContext, tid: int, admin_id: int, *, msg: Me
     if not row:
         return False
     if msg is not None:
-        await add_msg(ctx, tid, "admin", msg.chat.id, msg.message_id, preview_of(msg), admin_id=admin_id,
-                      body=body_of(msg), msg=msg, copies=[1])
+        mid = await add_msg(ctx, tid, "admin", msg.chat.id, msg.message_id, preview_of(msg), admin_id=admin_id,
+                            body=body_of(msg), msg=msg, copies=[1])
     else:
-        await add_msg(ctx, tid, "admin", admin_id, 0, plain(html).replace("\n", " ")[:200], admin_id=admin_id,
-                      body=html[:3000], html=html, copies=[1])
+        mid = await add_msg(ctx, tid, "admin", admin_id, 0, plain(html).replace("\n", " ")[:200], admin_id=admin_id,
+                      body=cut_html(html, STORE_HTML), html=html, copies=[1])
     # (copies = "can be taken back": an answer the admin wrote, not a stage notice or a payment request)
     if not await notify_user(bot, ctx, tid, title=title):
-        mid = await ctx.db.scalar("SELECT MAX(id) FROM ticket_msgs WHERE ticket_id=?", (tid,))
-        await ctx.db.batch([("DELETE FROM ticket_msgs WHERE id=?", (mid,)),
-                            ("UPDATE tickets SET status=?, updated_at=? WHERE id=?",
-                             (row["status"], row["updated_at"], tid))])
+        # exactly this answer is taken out (a user message that arrived meanwhile stays), and the status follows
+        # the messages that remain
+        await ctx.db.execute("DELETE FROM ticket_msgs WHERE id=?", (mid,))
+        await ctx.db.execute("UPDATE tickets SET status=? WHERE id=? AND status<>'closed'",
+                             (await status_from_messages(ctx, tid), tid))
         return False
     await retire_cards(bot, ctx, tid)                                 # answered: the cards leave the admins' chats
     await ctx.audit(admin_id, "ticket_reply", f"#{tid}" + audit)
@@ -400,7 +431,7 @@ async def canned_text(ctx: AppContext, cid: int, tid: int) -> str | None:
 
 async def admin_message(bot: Bot, ctx: AppContext, user_id: int, category: str, msg: Message) -> int | None:
     """An admin writes to a user first (users panel): it becomes a personal-message conversation the user can answer."""
-    tid = await create(ctx, user_id, "pm", category, "پیام مدیریت", status="answered")
+    tid = await create(ctx, user_id, "pm", category, ADMIN_SUBJECT, status="answered")
     header = ctx.texts.get("admin_message") + f" — #{tid}"
     if await admin_reply(bot, ctx, tid, msg, header=header):
         return tid
@@ -608,14 +639,16 @@ async def peek(bot: Bot, ctx: AppContext, r, chat_id: int, under: int | None, ad
         who = "👤 کاربر" if admin_view else "👤 شما"
     else:
         who = f"🛡 {names.get(r['admin_id'], 'مدیریت')}" if admin_view else "🛡 پشتیبانی"
-    caption = f"{who} · {jdate.fmt(r['created_at'], ctx.tz)}" + (f"\n{r['html']}" if r["html"] else "")
+    # a caption may show 1024 characters: the message's own text is shortened as text (cutting its HTML could leave a
+    # tag open, and Telegram would refuse the whole file)
+    caption = f"{who} · {jdate.fmt(r['created_at'], ctx.tz)}" + (f"\n{fit_plain(r['html'], 900)}" if r["html"] else "")
     sender_of = {"photo": bot.send_photo, "video": bot.send_video, "document": bot.send_document,
                  "animation": bot.send_animation, "audio": bot.send_audio, "voice": bot.send_voice,
                  "sticker": bot.send_sticker, "video_note": bot.send_video_note}
     reply = ReplyParameters(message_id=under, allow_sending_without_reply=True) if under else None
     try:
         if r["file_id"]:
-            kw = {} if r["ctype"] in ("sticker", "video_note") else {"caption": caption[:1000]}
+            kw = {} if r["ctype"] in ("sticker", "video_note") else {"caption": caption}
             m = await sender_of[r["ctype"]](chat_id, r["file_id"], reply_parameters=reply, **kw)
             mid = m.message_id
         else:                                                    # stored before files were kept: copy the original
@@ -646,10 +679,8 @@ async def take_back(bot: Bot, ctx: AppContext, row_id: int, admin_id: int) -> bo
         return False
     tid = r["ticket_id"]
     await ctx.db.execute("DELETE FROM ticket_msgs WHERE id=?", (row_id,))
-    prev = await ctx.db.scalar("SELECT sender FROM ticket_msgs WHERE ticket_id=? AND sender<>'note' "
-                               "ORDER BY id DESC LIMIT 1", (tid,))
     await ctx.db.execute("UPDATE tickets SET status=? WHERE id=? AND status<>'closed'",
-                         ("answered" if prev == "admin" else "open", tid))
+                         (await status_from_messages(ctx, tid), tid))
     row = await get(ctx, tid)
     if not await unread(ctx, row):
         await drop_user_notif(bot, ctx, row)

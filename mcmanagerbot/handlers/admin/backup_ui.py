@@ -5,8 +5,8 @@ from aiogram import F, Router
 from aiogram.types import BufferedInputFile, CallbackQuery
 
 from ...context import AppContext
-from ...services.backup import make_backup_bytes
-from ...ui import ab, kb, show
+from ...services.backup import TOO_LARGE, make_backup_bytes
+from ...ui import ab, flash, kb, show
 from .guards import guard
 
 router = guard(Router(name="admin-backup"), "backup")
@@ -37,5 +37,7 @@ async def cb_auto(cb: CallbackQuery, ctx: AppContext) -> None:
 @router.callback_query(F.data == "adm:bk:now")
 async def cb_now(cb: CallbackQuery, ctx: AppContext) -> None:
     data, name = await make_backup_bytes(ctx)
+    if data is None:
+        return await flash(cb.message, TOO_LARGE, seconds=30) if cb.message else None
     await cb.bot.send_document(cb.from_user.id, BufferedInputFile(data, name), caption="💾 بکاپ دیتابیس")
     await ctx.audit(cb.from_user.id, "backup_download")
