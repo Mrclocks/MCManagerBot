@@ -113,7 +113,8 @@ async def send_welcome(bot: Bot, ctx: AppContext, chat: Chat, user, thread: int 
             pass
     errors: list[str] = []
     sent = await deliver(bot, ctx, chat.id, Content(html=rtl(fill(conf["welcome"], user, chat.title or "", count)),
-                                                    rich=conf["welcome_rich"]), thread_id=thread, errors=errors)
+                                                    rich=bool(conf["welcome_rich"])),
+                         thread_id=thread, errors=errors, warnings=errors)
     await remember_error(ctx, chat.id, errors)
     if sent is not None and conf["clean_welcome"]:
         await delete(bot, chat.id, conf["last_welcome"])
@@ -427,8 +428,10 @@ async def send_rules(msg: Message, ctx: AppContext) -> None:
     to = r.message_id if r is not None and not r.forum_topic_created else msg.message_id
     content = Content(html=conf["rules"], title=head, rich=True) if conf["rules_rich"] else \
         Content(html=f"{head}\n\n{conf['rules']}")
+    errors: list[str] = []
     await deliver(msg.bot, ctx, msg.chat.id, content, reply_to=to,
-                  thread_id=msg.message_thread_id if msg.is_topic_message else None)
+                  thread_id=msg.message_thread_id if msg.is_topic_message else None, errors=errors, warnings=errors)
+    await remember_error(ctx, msg.chat.id, errors)
 
 
 @router.message(Command("setrules", prefix=PREFIX))

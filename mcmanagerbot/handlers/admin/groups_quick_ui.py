@@ -14,7 +14,7 @@ from ...context import AppContext
 from ...core.htmlutil import esc, normalize_vars, plain, split_icon, typed_html, unknown_vars, var_lines
 from ...group.common import groups, human_duration
 from ...group.render import (ALIGN_FA, ALIGNS, KIND_FA, KINDS, NO_CAPTION, STYLE_FA, STYLES, Btn, deliver,
-                              length_problem)
+                              length_problem, rich_on)
 from ...group.replies import MATCH_FA, MEDIA, VARS, buttons_of, clean_triggers, content_of, triggers_of
 from ...ui import ab, flash, kb, show
 from .guards import guard
@@ -69,6 +69,8 @@ async def list_screen(event, ctx: AppContext, scope: int) -> None:
     rows = [[ab(f"{ONOFF[bool(r['enabled'])]} {' / '.join(triggers_of(r))[:40]}"
                 f"{' ✨' if r['rich'] else ''}", f"adm:gqi:{r['id']}")] for r in rows_db]
     rows.append([ab("➕ پاسخ سریع جدید", f"adm:gq:{scope}:new")])
+    if rows_db:
+        rows.append([ab("✨ همه ریچ", f"adm:gqa:{scope}:1"), ab("📄 همه ساده", f"adm:gqa:{scope}:0")])
     if scope != 0:
         off = {r["reply_id"] for r in await ctx.db.fetchall("SELECT reply_id FROM group_reply_off WHERE chat_id=?",
                                                              (scope,))}
@@ -82,7 +84,7 @@ async def list_screen(event, ctx: AppContext, scope: int) -> None:
     rows.append([ab("🔙 بازگشت", back_of_scope(scope))])
     lines = [f"⚡️ <b>پاسخ‌های سریع — {esc(title)}</b>", "",
              "عضو گروه کلید را می‌نویسد (مثلاً <code>#باگ</code>) و ربات پیام شما را با دکمه‌هایش می‌فرستد.",
-             "🟢 فعال · ⚪️ خاموش · ✨ ریچ"]
+             "🟢 فعال · ⚪️ خاموش · ✨ ریچ (بقیه ساده‌اند؛ شکل هر پاسخ داخل خودش عوض می‌شود)"]
     if scope != 0:
         lines.append("پاسخ اختصاصی این گروه بر پاسخ مشترک با همان کلید مقدم است. "
                      "با زدن روی یک پاسخ مشترک 🌐، آن فقط در همین گروه خاموش / روشن می‌شود.")
@@ -95,6 +97,25 @@ async def list_screen(event, ctx: AppContext, scope: int) -> None:
 @router.callback_query(F.data.regexp(r"^adm:gq:-?\d+$"))
 async def cb_list(cb: CallbackQuery, ctx: AppContext) -> None:
     await list_screen(cb, ctx, int(cb.data.split(":")[2]))
+
+
+@router.callback_query(F.data.regexp(r"^adm:gqa:-?\d+:[01]$"))
+async def cb_all_look(cb: CallbackQuery, ctx: AppContext) -> None:
+    """Every reply of this list (one group's, or the shared ones) rich or simple at once."""
+    _, _, scope, rich = cb.data.split(":")
+    scope = int(scope)
+    if await scope_title(ctx, scope) is None:
+        return await list_screen(cb, ctx, 0)
+    if scope == 0:
+        await ctx.db.execute("UPDATE group_replies SET rich=? WHERE chat_id IS NULL", (int(rich),))
+    else:
+        await ctx.db.execute("UPDATE group_replies SET rich=? WHERE chat_id=?", (int(rich), scope))
+    groups(ctx).changed()
+    await ctx.audit(cb.from_user.id, "quick_all_look", f"{scope} rich={rich}")
+    if rich == "1" and not rich_on(ctx):
+        await cb.answer("⚠️ کلید «✨ اجازه‌ی پیام ریچ» در فهرست گروه‌ها خاموش است؛ تا روشنش نکنید ساده می‌مانند.",
+                        show_alert=True)
+    await list_screen(cb, ctx, scope)
 
 
 @router.callback_query(F.data.regexp(r"^adm:gqo:-\d+:\d+$"))
@@ -182,9 +203,12 @@ async def item_screen(event, ctx: AppContext, rid: int) -> None:
     scope = scope_of(r)
     btns = buttons_of(r)
     rich = bool(r["rich"])
+    look = "✨ ریچ" if rich else "📄 ساده"
     lines = [f"⚡️ <b>{esc(' / '.join(triggers_of(r)))}</b> — {esc(await scope_title(ctx, scope) or '')}",
-             f"🎨 شکل: <b>{'✨ ریچ' if rich else '📄 ساده'}</b>"
+             f"🎨 شکل: <b>{look}</b>"
              + (f" · 📎 {MEDIA_FA.get(r['ctype'], r['ctype'])}" if r["ctype"] else "") + f" · 🔘 دکمه‌ها: {len(btns)}"]
+    if rich and not rich_on(ctx):
+        lines.append("<i>⚠️ کلید اصلی «✨ پیام ریچ» (فهرست گروه‌ها) خاموش است؛ این پاسخ فعلاً ساده فرستاده می‌شود.</i>")
     if rich and r["ctype"] and r["ctype"] not in ("photo", "video", "animation"):
         lines.append("<i>⚠️ پیام ریچ فقط عکس، ویدیو و گیف را نشان می‌دهد؛ این پاسخ ساده فرستاده می‌شود.</i>")
     if r["last_error"]:
@@ -201,7 +225,7 @@ async def item_screen(event, ctx: AppContext, rid: int) -> None:
     lines.append("<i>👁 پیش‌نمایش، پیام را همان‌طور که در گروه دیده می‌شود برایتان می‌فرستد.</i>")
     b, s = f"adm:gqi:{rid}", f"adm:gqs:{rid}"
     rows = [[ab("✏️ کلیدها", f"adm:gqe:{rid}:triggers"), ab("✏️ متن / رسانه", f"adm:gqe:{rid}:body")],
-            [ab(f"🔘 دکمه‌ها ({len(btns)})", f"adm:gqb:{rid}"), ab(f"🎨 شکل: {'✨ ریچ' if rich else '📄 ساده'}", f"{s}:rich:t")]]
+            [ab(f"🔘 دکمه‌ها ({len(btns)})", f"adm:gqb:{rid}"), ab(f"🎨 شکل: {look}", f"{s}:rich:t")]]
     if rich:
         rows.append([ab("✏️ تیتر" + (" ✓" if r["title"] else ""), f"adm:gqe:{rid}:title"),
                      ab("✏️ پاورقی" + (" ✓" if r["footer"] else ""), f"adm:gqe:{rid}:footer")])

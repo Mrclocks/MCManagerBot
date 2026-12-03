@@ -80,7 +80,7 @@ def value_label(key: str, v) -> str:
     if kind == "toggle":
         return ONOFF[bool(v)]
     if kind == "cycle":
-        return opts.get(v, str(v))
+        return opts.get(v, str(v))                       # (a None default look is labelled "🌐 پیش‌فرض")
     if kind == "dur":
         if key == "warn_expire" and not v:
             return "هرگز"
@@ -128,7 +128,7 @@ async def list_screen(event, ctx: AppContext) -> None:
     rows += [[ab("⚡️ پاسخ‌های سریع مشترک (همه‌ی گروه‌ها)", "adm:gq:0")],
              [ab("✍️ متن‌ها و دکمه‌های گروه", "adm:lk:group")],
              [ab(f"👥 افزودن ربات: {'همه' if ctx.settings.get('groups_open') else 'فقط ادمین‌های ربات'}", "adm:gr:open")],
-             [ab(f"✨ پیام ریچ در گروه‌ها: {ONOFF[bool(ctx.settings.get('group_rich', True))]}", "adm:gr:rich")],
+             [ab(f"✨ اجازه‌ی پیام ریچ: {ONOFF[bool(ctx.settings.get('group_rich', True))]}", "adm:gr:rich")],
              [ab("🔙 بازگشت", "adm:set")]]
     lines = ["👥 <b>مدیریت گروه‌ها</b>", ""]
     if rows_db:
@@ -137,7 +137,10 @@ async def list_screen(event, ctx: AppContext) -> None:
         lines.append("هنوز گروهی ثبت نشده. ربات را به گروه اضافه کنید و مدیرش کنید؛ گروه خودکار اینجا می‌آید.")
     lines += ["", "<b>⚡️ پاسخ‌های سریع مشترک</b> — در همه‌ی گروه‌ها کار می‌کنند (مثل <code>#باگ</code>).",
               "<b>👥 افزودن ربات</b> — چه کسی می‌تواند ربات را به گروه اضافه کند؛ در غیر این صورت ربات خارج می‌شود.",
-              "<b>✨ پیام ریچ</b> — کلید اصلی: اگر خاموش باشد همه‌چیز به‌صورت پیام ساده فرستاده می‌شود."]
+              "<b>✨ اجازه‌ی پیام ریچ</b> — کلید اصلی؛ خودش چیزی را ریچ نمی‌کند. ریچ را در هر بخش جدا روشن کنید: "
+              "هر پاسخ سریع («🎨 شکل» داخل همان پاسخ، یا «همه ریچ» در فهرست پاسخ‌ها)، خوش‌آمد، قوانین و راهنمای هر "
+              "گروه. اگر این کلید خاموش شود همه‌چیز موقتاً ساده فرستاده می‌شود. پیام‌های مدیریتی (اخطار، بن، کپچا) "
+              "همیشه ساده‌اند چون دکمه‌شان بعد از زدن، پیام را ویرایش می‌کند."]
     await show(event, "\n".join(lines), kb(*rows))
 
 

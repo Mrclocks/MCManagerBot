@@ -959,3 +959,31 @@ async def test_every_input_has_a_permission():
     from mcmanagerbot.handlers.admin import inputs
     for action in inputs.HANDLERS:
         inputs.perm_of(action)
+
+
+async def test_rich_is_off_by_default_and_switched_per_section(h):
+    from mcmanagerbot.group.common import groups
+    await setup_group(h)
+    assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM group_replies WHERE rich=1")
+    conf = await groups(h.ctx).conf(GROUP)
+    assert not conf["welcome_rich"] and not conf["rules_rich"] and not conf["help_rich"]
+    await say(h, MEMBER, "#باگ")
+    assert not calls(h, "SendRichMessage")
+    await h.press("adm:gqa:0:1", uid=OWNER)                      # all shared replies rich
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_replies WHERE chat_id IS NULL AND rich=0") == 0
+    await say(h, MEMBER, "#درخواست")
+    assert calls(h, "SendRichMessage")
+    await h.press("adm:gqa:0:0", uid=OWNER)
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_replies WHERE rich=1") == 0
+
+
+async def test_refused_rich_message_is_reported_in_the_panel(h):
+    await setup_group(h)
+    rid = await h.ctx.db.scalar("SELECT id FROM group_replies WHERE triggers='#باگ'")
+    await h.press(f"adm:gqs:{rid}:rich:t", uid=OWNER)
+    h.session.reject_rich = True
+    await say(h, MEMBER, "#باگ")
+    assert calls(h, "SendMessage")[-1]["reply_markup"]["inline_keyboard"][0][0]["style"] == "danger"
+    assert "ریچ" in await h.ctx.db.scalar("SELECT last_error FROM group_replies WHERE id=?", (rid,))
+    await h.press(f"adm:gqi:{rid}", uid=OWNER)
+    assert "RICH_MESSAGE_INVALID" in h.screen()[0]
