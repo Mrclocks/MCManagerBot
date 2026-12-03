@@ -170,16 +170,6 @@ def user_mention(user: User) -> str:
     return mention(user.id, user.full_name)
 
 
-def handle(user: User | None = None, chat=None) -> str:
-    """How a notice names someone: their @username (Telegram links it), else their name linked to the profile.
-    `chat`: a message sent as a channel (named by the channel's @username or title)."""
-    if chat is not None:
-        return f"@{esc(chat.username)}" if chat.username else f"<b>{esc(chat.title or chat.id)}</b>"
-    if user is None:
-        return ""
-    return f"@{esc(user.username)}" if user.username else user_mention(user)
-
-
 def rough_duration(seconds: int) -> str:
     """A remaining time, rounded up to what people say (25 ساعت, 3 روز, 15 دقیقه)."""
     seconds = max(int(seconds), 1)
@@ -318,10 +308,42 @@ class Target:
     id: int
     name: str
     is_bot: bool = False
+    username: str | None = None
+    first: str | None = None
+    channel: bool = False               # a message sent as a channel
+
+    @classmethod
+    def of(cls, user: User) -> "Target":
+        return cls(user.id, user.full_name, user.is_bot, user.username, user.first_name)
+
+    @classmethod
+    def of_chat(cls, chat) -> "Target":
+        return cls(chat.id, chat.title or str(chat.id), False, chat.username, chat.title, channel=True)
+
+    @classmethod
+    def sender(cls, msg: Message) -> "Target | None":
+        """Who wrote the message: a person, or the channel it was sent as."""
+        if msg.sender_chat is not None:
+            return cls.of_chat(msg.sender_chat)
+        return cls.of(msg.from_user) if msg.from_user else None
 
     @property
     def mention(self) -> str:
+        if self.channel:
+            return f'<a href="https://t.me/{esc(self.username)}">{esc(self.name)}</a>' if self.username else \
+                f"<b>{esc(self.name)}</b>"
         return mention(self.id, self.name)
+
+    @property
+    def handle(self) -> str:
+        """@username (Telegram links it), else the name linked to the profile."""
+        return f"@{esc(self.username)}" if self.username else self.mention
+
+    def values(self) -> dict:
+        """The person shortcodes every group text understands."""
+        from ..core.htmlutil import Html
+        return {"mention": Html(self.mention), "username": Html(self.handle), "first": self.first or self.name,
+                "fullname": self.name, "id": str(self.id)}
 
 
 async def target(msg: Message, ctx: AppContext, args: str | None) -> tuple[Target | None, str]:
@@ -334,21 +356,22 @@ async def target(msg: Message, ctx: AppContext, args: str | None) -> tuple[Targe
             raw = (msg.text or "").encode("utf-16-le")          # entity offsets count UTF-16 units, not characters
             end = (ent.offset + ent.length) * 2
             after = raw[end:].decode("utf-16-le", "ignore").strip() if len(raw) >= end else rest
-            return Target(ent.user.id, ent.user.full_name, ent.user.is_bot), after
+            return Target.of(ent.user), after
     if first.startswith("@") and len(first) > 1:
         found = await groups(ctx).by_username(msg.chat.id, first)
         if found:
-            return Target(found[0], found[1]), rest
+            return Target(found[0], found[1], username=first[1:]), rest
         await notice(msg, f"⚠️ کاربر {esc(first)} را نمی‌شناسم. روی پیامش ریپلای کنید یا آیدی عددی‌اش را بفرستید.")
         return None, rest
     num = ascii_digits(first)
     if num.isdigit() and len(num) >= 5:
         uid = int(num)
-        return Target(uid, await groups(ctx).name_of(msg.chat.id, uid) or num), rest
+        name, username = await groups(ctx).person(msg.chat.id, uid) or (num, None)
+        return Target(uid, name or num, username=username), rest
     r = msg.reply_to_message
     # in a forum every message "replies" to its topic's first service message: that is not a real reply
     if r is not None and r.from_user is not None and r.sender_chat is None and not r.forum_topic_created:
-        return Target(r.from_user.id, r.from_user.full_name, r.from_user.is_bot), (args or "").strip()
+        return Target.of(r.from_user), (args or "").strip()
     await notice(msg, "⚠️ روی پیام کاربر ریپلای کنید یا یوزرنیم / آیدی عددی‌اش را بعد از دستور بنویسید.")
     return None, (args or "").strip()
 
@@ -363,7 +386,7 @@ async def protected(msg: Message, t: Target) -> bool:
         return True
     if t.id == ANON_ADMIN or await is_admin(msg.bot, msg.chat.id, t.id):
         from .texts import html
-        await notice(msg, text("g_protected", user=html(t.mention)))
+        await notice(msg, text("g_protected", who=t))
         return True
     return False
 

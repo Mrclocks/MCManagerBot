@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboard
 
 from ..context import AppContext
 from ..core.htmlutil import esc
-from .common import (ANON_ADMIN, MUTED, PREFIX, anonymous_admin, command_html, delete, fill, forget_admins, group_permissions,
+from .common import (ANON_ADMIN, Target, MUTED, PREFIX, anonymous_admin, command_html, delete, fill, forget_admins, group_permissions,
                      groups,
                      human_duration, is_admin,
                      log, notice, parse_duration, punish, reply, require, rtl, text, user_mention)
@@ -139,7 +139,7 @@ async def start_captcha(bot: Bot, ctx: AppContext, chat: Chat, user, thread: int
     except TelegramAPIError as e:
         log.info("captcha restrict failed in %s: %s", chat.id, e)
         return False
-    line = text("g_captcha", user=html(user_mention(user)), duration=human_duration(conf["captcha_time"]))
+    line = text("g_captcha", who=Target.of(user), duration=human_duration(conf["captcha_time"]))
     markup = InlineKeyboardMarkup(inline_keyboard=[[ctx.buttons.make("g_captcha", f"gcap:{user.id}")]])
     try:
         sent = await bot.send_message(chat.id, line, reply_markup=markup, message_thread_id=thread)

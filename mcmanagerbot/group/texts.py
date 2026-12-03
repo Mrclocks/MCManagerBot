@@ -17,11 +17,12 @@ from ..core.texts import GROUPS as TEXT_GROUPS, TextDef, register as register_te
 TEXT_GROUPS["group"] = "👥 مدیریت گروه"
 BTN_GROUPS["group"] = "👥 مدیریت گروه"
 
-U = {"user": "کاربر (لینک به پروفایل)"}
-UN = {"user": "کاربر (یوزرنیم؛ اگر نداشته باشد نام با لینک)"}
+P = {"username": "یوزرنیم (اگر نداشته باشد نام با لینک)", "mention": "نام با لینک به پروفایل",
+     "first": "نام کوچک", "fullname": "نام کامل", "id": "آیدی عددی"}
+U = UN = {"user": "کاربر (یوزرنیم؛ اگر نداشته باشد نام با لینک)", **P}
 R = {"reason": "دلیل (اگر نوشته نشود، آن خط حذف می‌شود)"}
 D = {"duration": "مدت (برای همیشه، آن خط حذف می‌شود)"}
-A = {"admin": "مدیری که این کار را کرد"}
+A = {"admin": "مدیری که این کار را کرد (یوزرنیم؛ اگر نداشته باشد نام با لینک)"}
 
 _DEFS = [
     TextDef("g_intro", "group", "پیام ورود ربات به گروه",
@@ -112,9 +113,14 @@ NEXT = {"warn": "یک اخطار می‌گیرید", "mute": "بی‌صدا می
 ACTION = {"ban": "از گروه مسدود شد", "mute": "بی‌صدا شد", "kick": "از گروه اخراج شد"}
 
 
-def gtext(ctx: AppContext, key: str, **values: object) -> str:
+def gtext(ctx: AppContext, key: str, who=None, **values: object) -> str:
     """A group text with its values; lines whose optional value is empty are dropped. Values ending in _html or
-    given as Html are put in as HTML (mentions), everything else is escaped."""
+    given as Html are put in as HTML (mentions), everything else is escaped. `who` (a Target): the person the text
+    is about, for {user} {username} {mention} {first} {fullname} {id}."""
+    if who is not None:
+        person = who.values()
+        person["user"] = person["username"]              # one way everywhere: @username, else the linked name
+        values = {**person, **values}
     lines = []
     for line in ctx.texts.raw(key).split("\n"):
         names = re.findall(r"\{(\w+)\}|‹(\w+)›", line)

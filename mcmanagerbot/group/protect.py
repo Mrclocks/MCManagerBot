@@ -15,7 +15,7 @@ from aiogram.types import Message, TelegramObject
 from ..context import AppContext
 from ..core.htmlutil import esc
 from ..core.utils import ascii_digits
-from .common import (MODE_FA, PREFIX, Target, delete, groups, handle, human_duration, is_admin, log, notice, punish,
+from .common import (MODE_FA, PREFIX, Target, delete, groups, human_duration, is_admin, log, notice, punish,
                      reply, require, rough_duration, sender_is_admin, target, text)
 from .content import blocked_word
 from .replies import run as run_replies
@@ -271,7 +271,7 @@ async def cmd_approve(msg: Message, ctx: AppContext, command: CommandObject) -> 
         await notice(msg, "🛡 مدیران گروه (و خود ربات) همیشه معاف‌اند؛ نیازی به این کار نیست.")
         return
     await groups(ctx).approve(msg.chat.id, t.id, t.name, msg.from_user.id if msg.from_user else None)
-    await reply(msg, text("g_approved", user=html(t.mention)))
+    await reply(msg, text("g_approved", who=t))
 
 
 @router.message(Command("unapprove", "disapprove", prefix=PREFIX))
@@ -282,9 +282,9 @@ async def cmd_unapprove(msg: Message, ctx: AppContext, command: CommandObject) -
     if t is None:
         return
     if await groups(ctx).unapprove(msg.chat.id, t.id):
-        await reply(msg, text("g_unapproved", user=html(t.mention)))
+        await reply(msg, text("g_unapproved", who=t))
     else:
-        await notice(msg, f"ℹ️ کاربر {t.mention} در فهرست مورد اعتمادها نبود.")
+        await notice(msg, f"ℹ️ کاربر {t.handle} در فهرست مورد اعتمادها نبود.")
 
 
 @router.message(Command("approved", prefix=PREFIX))
@@ -386,10 +386,6 @@ async def _notice(msg: Message, ctx: AppContext, html_text: str) -> None:
     await ctx.cleaner.track(msg.chat.id, sent.message_id, "notice", NOTICE_TTL)
 
 
-def _who(msg: Message) -> str:
-    return handle(chat=msg.sender_chat) if msg.sender_chat is not None else handle(msg.from_user)
-
-
 async def linked_chat(bot, chat_id: int) -> int | None:
     """The channel linked to this group (its posts and its admins writing as it are not "someone else's channel")."""
     hit = _linked.get(chat_id)
@@ -413,18 +409,18 @@ async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, conf: dict) -
     user = msg.from_user if msg.sender_chat is None else None
     if user is None or mode not in NEXT:                  # a channel / anonymous sender, or "only delete"
         if conf["bl_notice"] and (user is not None or msg.sender_chat is not None):
-            await _notice(msg, ctx, text("g_bl_notice", user=html(_who(msg)), strike="", limit=limit, next=""))
+            await _notice(msg, ctx, text("g_bl_notice", who=Target.sender(msg), strike="", limit=limit, next=""))
         return
     g = groups(ctx)
     count = await g.strike(msg.chat.id, user.id)
     if count < limit:
         if conf["bl_notice"]:
-            await _notice(msg, ctx, text("g_bl_notice", user=html(_who(msg)), strike=count, limit=limit,
+            await _notice(msg, ctx, text("g_bl_notice", who=Target.sender(msg), strike=count, limit=limit,
                                          next=NEXT[mode]))
         return
     await g.reset_strikes(msg.chat.id, user.id)
     await _drop_notice(msg)                               # the action message takes its place
-    t = Target(user.id, user.full_name)
+    t = Target.of(user)
     if mode == "warn":
         from .moderation import give_warn
         await give_warn(msg, ctx, t, f"{limit} بار استفاده از کلمه‌ی ممنوع", None)
@@ -436,7 +432,7 @@ async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, conf: dict) -
         log.info("blocklist action failed in %s: %s", msg.chat.id, e)
         return
     try:
-        await msg.bot.send_message(msg.chat.id, text("g_blocklist", user=html(_who(msg)), action=ACTION[mode],
+        await msg.bot.send_message(msg.chat.id, text("g_blocklist", who=Target.sender(msg), action=ACTION[mode],
                                                      duration=human_duration(seconds) if seconds else ""),
                                    message_thread_id=msg.message_thread_id if msg.is_topic_message else None)
     except TelegramAPIError as e:
@@ -476,7 +472,7 @@ async def guard(msg: Message, ctx: AppContext, edited: bool = False) -> bool:
     if lock:
         await delete(msg.bot, chat_id, msg.message_id)
         if conf["lock_notice"]:
-            await _notice(msg, ctx, text("g_locked", user=html(_who(msg)),
+            await _notice(msg, ctx, text("g_locked", who=Target.sender(msg),
                                          lock=NOTICE_NAME.get(lock, LOCKS.get(lock, lock))))
         return True
     if uid is not None and conf["newbie_time"]:
@@ -485,7 +481,7 @@ async def guard(msg: Message, ctx: AppContext, edited: bool = False) -> bool:
         if left > 0 and broken_lock(msg, NEWBIE_LOCKS, conf["allowed_links"]):
             await delete(msg.bot, chat_id, msg.message_id)
             if conf["lock_notice"]:
-                await _notice(msg, ctx, text("g_newbie", user=html(_who(msg)), duration=rough_duration(left)))
+                await _notice(msg, ctx, text("g_newbie", who=Target.sender(msg), duration=rough_duration(left)))
             return True
     if body and (word := await blocked_word(ctx, chat_id, body)):
         await _blocklist_hit(msg, ctx, word, conf)
@@ -535,7 +531,7 @@ async def _flood_hit(msg: Message, conf: dict) -> None:
         return
     await delete(msg.bot, msg.chat.id, msg.message_id)
     try:
-        await msg.bot.send_message(msg.chat.id, text("g_flood", user=html(Target(user.id, user.full_name).mention),
+        await msg.bot.send_message(msg.chat.id, text("g_flood", who=Target.of(user),
                                                      action=ACTION[mode],
                                                      duration=human_duration(seconds) if seconds else ""))
     except TelegramAPIError:

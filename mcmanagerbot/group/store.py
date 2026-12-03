@@ -207,10 +207,16 @@ class Groups:
         return (row["user_id"], row["first_name"] or username) if row else None
 
     async def name_of(self, chat_id: int, user_id: int) -> str | None:
-        row = await self.db.fetchone("SELECT first_name FROM group_members WHERE chat_id=? AND user_id=?", (chat_id, user_id))
-        if row is None:
-            row = await self.db.fetchone("SELECT first_name FROM users WHERE id=?", (user_id,))
-        return row["first_name"] if row else None
+        found = await self.person(chat_id, user_id)
+        return found[0] if found else None
+
+    async def person(self, chat_id: int, user_id: int) -> tuple[str, str | None] | None:
+        """(name, username) of someone the bot has seen in this group or in private."""
+        row = await self.db.fetchone("SELECT first_name, username FROM group_members WHERE chat_id=? AND user_id=?",
+                                     (chat_id, user_id))
+        if row is None or not row["first_name"]:
+            row = await self.db.fetchone("SELECT first_name, username FROM users WHERE id=?", (user_id,)) or row
+        return (row["first_name"] or "", row["username"]) if row else None
 
     # ---- newcomers --------------------------------------------------------------------------------------
     async def joined(self, chat_id: int, user_id: int, when: int | None) -> None:

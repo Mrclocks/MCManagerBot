@@ -10,7 +10,7 @@ from aiogram.types import InlineKeyboardMarkup, Message
 
 from ..context import AppContext
 from ..core.htmlutil import esc
-from .common import (MODE_FA, anonymous_admin, PREFIX, forget_admins, groups, human_duration, mention, notice, reply, require,
+from .common import (MODE_FA, Target, anonymous_admin, PREFIX, forget_admins, groups, human_duration, mention, notice, reply, require,
                      sender_is_admin, target, text)
 from .render import Content, deliver
 from .texts import html
@@ -168,8 +168,8 @@ async def _report(msg: Message, ctx: AppContext) -> None:
         admins = []
     tags = "".join(f'<a href="tg://user?id={a.user.id}">​</a>' for a in admins
                    if not a.user.is_bot and not getattr(a, "is_anonymous", False))
-    who = mention(r.from_user.id, r.from_user.full_name) if r.from_user and r.sender_chat is None else "این پیام"
-    await reply(r, text("g_report", user=html(who)) + tags)
+    who = Target.sender(r)
+    await reply(r, (text("g_report", who=who) if who else text("g_report", user=html("این پیام"))) + tags)
 
 
 @router.message(Command("report", prefix=PREFIX))

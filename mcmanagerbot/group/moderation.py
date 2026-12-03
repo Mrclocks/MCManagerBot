@@ -16,7 +16,8 @@ router = Router(name="group-moderation")
 
 
 def admin_name(msg: Message) -> str:
-    return "" if msg.from_user is None or msg.sender_chat else msg.from_user.full_name
+    """{admin}: the admin as everyone else is named (@username, else the linked name); "" for an anonymous admin."""
+    return "" if msg.from_user is None or msg.sender_chat else html(Target.of(msg.from_user).handle)
 
 
 async def _act(msg: Message, ctx: AppContext, command: CommandObject, mode: str, timed: bool) -> None:
@@ -43,7 +44,7 @@ async def _act(msg: Message, ctx: AppContext, command: CommandObject, mode: str,
     if command.command.startswith("s"):                                 # sban / smute / skick: silently
         await delete(msg.bot, msg.chat.id, msg.message_id)
         return
-    await reply(msg, text(f"g_{mode}", user=html(t.mention), duration=human_duration(seconds) if seconds else "",
+    await reply(msg, text(f"g_{mode}", who=t, duration=human_duration(seconds) if seconds else "",
                           reason=rest, admin=admin_name(msg)))
 
 
@@ -81,7 +82,7 @@ async def cmd_kickme(msg: Message, ctx: AppContext) -> None:
         return
     try:
         await punish(msg.bot, msg.chat.id, msg.from_user.id, "kick")
-        await reply(msg, text("g_kickme", user=html(Target(msg.from_user.id, msg.from_user.full_name).mention)))
+        await reply(msg, text("g_kickme", who=Target.of(msg.from_user)))
     except TelegramAPIError as e:
         await notice(msg, telegram_error(e))
 
@@ -98,7 +99,7 @@ async def cmd_unban(msg: Message, ctx: AppContext, command: CommandObject) -> No
     except TelegramAPIError as e:
         await notice(msg, telegram_error(e))
         return
-    await reply(msg, text("g_unban", user=html(t.mention)))
+    await reply(msg, text("g_unban", who=t))
 
 
 @router.message(Command("unmute", prefix=PREFIX))
@@ -114,7 +115,7 @@ async def cmd_unmute(msg: Message, ctx: AppContext, command: CommandObject) -> N
     except TelegramAPIError as e:
         await notice(msg, telegram_error(e))
         return
-    await reply(msg, text("g_unmute", user=html(t.mention)))
+    await reply(msg, text("g_unmute", who=t))
 
 
 # ---- warnings ------------------------------------------------------------------------------------------
@@ -134,16 +135,16 @@ async def give_warn(msg: Message, ctx: AppContext, t: Target, reason: str, by_id
         try:
             await punish(msg.bot, msg.chat.id, t.id, mode, seconds if mode != "kick" else 0)
         except TelegramAPIError as e:
-            await notice(msg, f"⚠️ کاربر {t.mention} به سقف {limit} اخطار رسید ولی: {telegram_error(e)}")
+            await notice(msg, f"⚠️ کاربر {t.handle} به سقف {limit} اخطار رسید ولی: {telegram_error(e)}")
             return
         lift = None
         if mode in ("ban", "mute"):                  # an admin can take it back with one tap
             lift = InlineKeyboardMarkup(inline_keyboard=[[ctx.buttons.make("g_unpunish", f"gw:up:{t.id}:{mode}")]])
-        await reply(msg, text("g_warn_limit", user=html(t.mention), limit=limit, action=ACTION[mode],
+        await reply(msg, text("g_warn_limit", who=t, limit=limit, action=ACTION[mode],
                               duration=human_duration(seconds) if seconds and mode != "kick" else "", reason=reason),
                     reply_markup=lift)
         return
-    await reply(msg, text("g_warn", user=html(t.mention), count=count, limit=limit, reason=reason),
+    await reply(msg, text("g_warn", who=t, count=count, limit=limit, reason=reason),
                 reply_markup=_unwarn_kb(ctx, wid))
 
 
@@ -171,7 +172,7 @@ async def cb_unwarn(cb: CallbackQuery, ctx: AppContext) -> None:
     await cb.answer("✅ اخطار حذف شد." if uid else "این اخطار قبلاً حذف شده است.")
     if uid is not None:
         try:
-            await cb.message.edit_text(f"{cb.message.html_text}\n\n" + text("g_warn_removed", admin=cb.from_user.full_name))
+            await cb.message.edit_text(f"{cb.message.html_text}\n\n" + text("g_warn_removed", admin=html(Target.of(cb.from_user).handle)))
         except TelegramAPIError:
             pass
 
@@ -195,7 +196,7 @@ async def cb_unpunish(cb: CallbackQuery, ctx: AppContext) -> None:
         return
     await cb.answer("✅ انجام شد.")
     try:
-        await cb.message.edit_text(f"{cb.message.html_text}\n\n" + text("g_unpunished", admin=cb.from_user.full_name))
+        await cb.message.edit_text(f"{cb.message.html_text}\n\n" + text("g_unpunished", admin=html(Target.of(cb.from_user).handle)))
     except TelegramAPIError:
         pass
 
@@ -209,10 +210,10 @@ async def cmd_unwarn(msg: Message, ctx: AppContext, command: CommandObject) -> N
         return
     g = groups(ctx)
     if await g.unwarn_last(msg.chat.id, t.id):
-        await reply(msg, text("g_unwarn", user=html(t.mention), count=await g.warn_count(msg.chat.id, t.id),
+        await reply(msg, text("g_unwarn", who=t, count=await g.warn_count(msg.chat.id, t.id),
                               limit=await g.get(msg.chat.id, "warn_limit")))
     else:
-        await reply(msg, text("g_no_warns", user=html(t.mention)))
+        await reply(msg, text("g_no_warns", who=t))
 
 
 @router.message(Command("resetwarns", "resetwarn", prefix=PREFIX))
@@ -223,7 +224,7 @@ async def cmd_resetwarns(msg: Message, ctx: AppContext, command: CommandObject) 
     if t is None:
         return
     n = await groups(ctx).reset_warns(msg.chat.id, t.id)
-    await reply(msg, text("g_resetwarns" if n else "g_no_warns", user=html(t.mention)))
+    await reply(msg, text("g_resetwarns" if n else "g_no_warns", who=t))
 
 
 @router.message(Command("warns", prefix=PREFIX))
@@ -233,16 +234,16 @@ async def cmd_warns(msg: Message, ctx: AppContext, command: CommandObject) -> No
         if t is None:
             return
     elif msg.from_user and msg.sender_chat is None:
-        t = Target(msg.from_user.id, msg.from_user.full_name)
+        t = Target.of(msg.from_user)
     else:
         return
     g = groups(ctx)
     rows = await g.warns(msg.chat.id, t.id)
     limit = await g.get(msg.chat.id, "warn_limit")
     if not rows:
-        await reply(msg, text("g_no_warns", user=html(t.mention)))
+        await reply(msg, text("g_no_warns", who=t))
         return
-    lines = [f"⚠️ اخطارهای کاربر {t.mention}: {len(rows)}/{limit}"]
+    lines = [f"⚠️ اخطارهای کاربر {t.handle}: {len(rows)}/{limit}"]
     lines += [f"{i}. {esc(r['reason']) or '<i>بدون دلیل</i>'}" for i, r in enumerate(rows, 1)]
     await reply(msg, "\n".join(lines))
 

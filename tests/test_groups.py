@@ -202,7 +202,7 @@ async def test_ban_needs_a_group_admin_and_the_refusal_is_private(h):
     ban = calls(h, "BanChatMember")[-1]
     assert ban["user_id"] == STRANGER and ban["chat_id"] == GROUP
     text = public(h)[-1]
-    assert "مسدود" in text and "📝 دلیل: spam bot" in text and f"👮 توسط: U{ADMIN}" in text
+    assert "مسدود" in text and "📝 دلیل: spam bot" in text and f"👮 توسط: @user{ADMIN}" in text
     assert "⏳ مدت" not in text, "the duration line is left out for a permanent ban"
 
 
@@ -274,7 +274,7 @@ async def test_warn_texts_and_button_are_editable(h):
     await h.ctx.buttons.set_label("g_unwarn", "بخشش")
     target = await say(h, MEMBER, "x")
     await say(h, ADMIN, "/warn", reply_to=target)
-    assert public(h)[-1].startswith('\u200f<tg-emoji emoji-id="5">⚡️</tg-emoji> <a href="tg://user?id=4004">U4004</a> — 1/4'), \
+    assert public(h)[-1].startswith('\u200f<tg-emoji emoji-id="5">⚡️</tg-emoji> @user4004 — 1/4'), \
         "a line starting with a Latin name gets a right-to-left mark"
     assert "🧾" not in public(h)[-1]
     assert last_markup(h)[0]["text"] == "بخشش"
@@ -1204,3 +1204,18 @@ async def test_new_settings_in_the_panel(h):
     assert MEMBER not in await groups(h.ctx).approved_ids(GROUP)
     await h.press(f"adm:gs:{GROUP}:newbie_time:+", uid=OWNER)
     assert await groups(h.ctx).get(GROUP, "newbie_time") == 3600
+
+
+async def test_every_group_text_names_people_the_same_way_and_has_the_person_shortcodes(h):
+    await setup_group(h)
+    await h.ctx.texts.set("g_warn", "{user} | {mention} | {username} | {first} | {fullname} | {id}")
+    await say(h, ADMIN, "/warn", reply_to=gmsg(MEMBER, "x"))
+    assert public(h)[-1] == ('\u200f@user4004 | <a href="tg://user?id=4004">U4004</a> | @user4004 | U4004 | U4004 | 4004')
+    # someone without a username: the name linked to the profile
+    nameless = Message(message_id=next(_ids), date=datetime.now(), chat=Chat(id=GROUP, type="supergroup"),
+                       from_user=User(id=8008, is_bot=False, first_name="Sara"), text="x")
+    await say(h, ADMIN, "/ban", reply_to=nameless)
+    assert '<a href="tg://user?id=8008">Sara</a>' in public(h)[-1] and "@user3003" in public(h)[-1]
+    from mcmanagerbot.core.texts import TEXT_DEFS
+    for key in ("g_warn", "g_ban", "g_flood", "g_captcha", "g_bl_notice", "g_locked", "g_report"):
+        assert {"user", "username", "mention", "first", "fullname", "id"} <= set(TEXT_DEFS[key].variables), key
