@@ -9,7 +9,9 @@ from aiogram import BaseMiddleware, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, ChatMemberUpdated, Message, TelegramObject
 
-from .common import GROUP_TYPES, bind, groups
+from aiogram.filters import Command
+
+from .common import COMMAND_NAMES, GROUP_TYPES, bind, clean_after, groups
 
 
 def chat_type(event: TelegramObject) -> str | None:
@@ -78,7 +80,33 @@ def build_group_router() -> Router:
         observer.middleware(gate)
     root.message.middleware(protect.Guard())           # after the gate: locks / blocklist / flood before commands
     root.edited_message.middleware(protect.Guard(edited=True))
+    root.message.middleware(CleanCommands())
     for mod in (greet, moderation, content, replies, protect, misc):
         root.include_router(mod.router)
     root.include_router(protect.watch)              # last: every message no command took
+    COMMAND_NAMES.update(command_names(root))
     return root
+
+
+def command_names(router: Router) -> set[str]:
+    """Every command a group router answers (for cleaning commands up)."""
+    names: set[str] = set()
+    for handler in router.message.handlers:
+        for f in handler.filters or []:
+            if isinstance(f.callback, Command):
+                names |= {c.lower() for c in f.callback.commands if isinstance(c, str)}
+    for sub in router.sub_routers:
+        names |= command_names(sub)
+    return names
+
+
+class CleanCommands(BaseMiddleware):
+    """A group that cleans up commands: the command message goes after the group's time (the bot's answer is
+    tracked where it is sent)."""
+
+    async def __call__(self, handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+                       event: TelegramObject, data: dict[str, Any]) -> Any:
+        result = await handler(event, data)
+        if isinstance(event, Message) and (ttl := await clean_after(event)):
+            await data["ctx"].cleaner.track(event.chat.id, event.message_id, "notice", ttl)
+        return result

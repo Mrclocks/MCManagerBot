@@ -38,16 +38,24 @@ DEFAULT_CONF: dict[str, Any] = {
     "locks": [],
     "captcha_on": False,
     "captcha_time": 180,          # seconds to press the button before being removed
-    "blocklist_mode": "delete",   # delete | warn | mute | ban
+    "blocklist_mode": "warn",     # what happens at bl_strikes: delete (nothing more) | warn | mute | kick | ban
+    "bl_strikes": 3,              # banned words written this many times (within STRIKE_WINDOW) -> blocklist_mode
+    "bl_time": 86400,             # seconds of a blocklist mute / ban; 0 = forever
+    "bl_notice": True,            # "your message was removed" in the group (disappears after a minute)
+    "lock_notice": True,          # the same for locked content
+    "allowed_links": [],          # links / domains / @channels a link lock lets through
+    "newbie_time": 0,             # seconds a newcomer may only send plain text; 0 = off
+    "clean_commands": 0,          # seconds after which commands and the bot's answers to them are removed; 0 = keep
     "last_error": "",             # the latest message the bot could not send in this group (shown in the panel)
 }
+STRIKE_WINDOW = 86400             # a strike older than this is forgotten (the count starts again)
 CACHE_TTL = 120                   # seconds the blocklist / quick replies of a group are kept in memory
 SEEN_EVERY = 6 * 3600             # a member's name is written again at most this often (unless it changed)
 
 
 # every table that belongs to one group (a group's quick replies with chat_id NULL belong to all groups)
 TABLES = ("groups", "group_members", "group_warns", "group_replies", "group_blocklist", "group_captcha",
-          "group_reply_off")
+          "group_reply_off", "group_strikes", "group_approved")
 
 
 class Groups:
@@ -60,15 +68,19 @@ class Groups:
         self._words: dict[int, tuple[float, list[str]]] = {}
         self._replies: dict[int, tuple[float, list]] = {}
         self._seen: dict[tuple[int, int], tuple[float, str | None, str]] = {}
+        self._approved: dict[int, tuple[float, set[int]]] = {}
+        self._joined: dict[tuple[int, int], int] = {}
 
     def changed(self, chat_id: int | None = None) -> None:
         """The blocklist or the quick replies changed (None: for every group, e.g. a shared reply)."""
         if chat_id is None:
             self._words.clear()
             self._replies.clear()
+            self._approved.clear()
         else:
             self._words.pop(chat_id, None)
             self._replies.pop(chat_id, None)
+            self._approved.pop(chat_id, None)
 
     async def words(self, chat_id: int) -> list[str]:
         hit = self._words.get(chat_id)
@@ -136,6 +148,7 @@ class Groups:
             await self.db.execute(f"DELETE FROM {table} WHERE chat_id=?", (chat_id,))
         self._known.discard(chat_id)
         self._conf.pop(chat_id, None)
+        self._joined.clear()
         self.changed(chat_id)
 
     async def migrate(self, old: int, new: int) -> None:
@@ -146,6 +159,7 @@ class Groups:
         await self.db.execute("UPDATE groups SET active=1 WHERE chat_id=?", (new,))
         self._known.discard(old)
         self._conf.pop(old, None)
+        self._joined.clear()
         self.changed(old)
         self.changed(new)
 
@@ -197,6 +211,66 @@ class Groups:
         if row is None:
             row = await self.db.fetchone("SELECT first_name FROM users WHERE id=?", (user_id,))
         return row["first_name"] if row else None
+
+    # ---- newcomers --------------------------------------------------------------------------------------
+    async def joined(self, chat_id: int, user_id: int, when: int | None) -> None:
+        """When this member (last) joined; None = not a newcomer (e.g. added by an admin)."""
+        await self.db.execute(
+            "INSERT INTO group_members(chat_id, user_id, last_seen, joined_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id, user_id) DO UPDATE SET joined_at=excluded.joined_at",
+            (chat_id, user_id, int(time.time()), when))
+        if len(self._joined) > 50000:
+            self._joined.clear()
+        self._joined[(chat_id, user_id)] = when or 0
+
+    async def joined_at(self, chat_id: int, user_id: int) -> int:
+        """Unix time the member joined (0 = unknown / long ago / added by an admin)."""
+        key = (chat_id, user_id)
+        if key not in self._joined:
+            if len(self._joined) > 50000:
+                self._joined.clear()
+            self._joined[key] = await self.db.scalar(
+                "SELECT joined_at FROM group_members WHERE chat_id=? AND user_id=?", key, 0) or 0
+        return self._joined[key]
+
+    # ---- trusted members (exempt from locks, blocklist, flood and newcomer limits) ------------------------
+    async def approved_ids(self, chat_id: int) -> set[int]:
+        hit = self._approved.get(chat_id)
+        if hit and time.monotonic() - hit[0] < CACHE_TTL:
+            return hit[1]
+        ids = {r["user_id"] for r in await self.db.fetchall("SELECT user_id FROM group_approved WHERE chat_id=?",
+                                                             (chat_id,))}
+        self._approved[chat_id] = (time.monotonic(), ids)
+        return ids
+
+    async def approve(self, chat_id: int, user_id: int, name: str, by_id: int | None) -> bool:
+        """True when the member was not approved yet."""
+        new = user_id not in await self.approved_ids(chat_id)
+        await self.db.execute("INSERT INTO group_approved(chat_id, user_id, name, by_id, ts) VALUES(?,?,?,?,?) "
+                              "ON CONFLICT(chat_id, user_id) DO UPDATE SET name=excluded.name",
+                              (chat_id, user_id, name or "", by_id, int(time.time())))
+        self._approved.pop(chat_id, None)
+        return new
+
+    async def unapprove(self, chat_id: int, user_id: int) -> bool:
+        n = await self.db.rowcount("DELETE FROM group_approved WHERE chat_id=? AND user_id=?", (chat_id, user_id))
+        self._approved.pop(chat_id, None)
+        return n > 0
+
+    # ---- blocklist strikes ---------------------------------------------------------------------------------
+    async def strike(self, chat_id: int, user_id: int, now: int | None = None) -> int:
+        """One more banned-word message from this member; returns how many within STRIKE_WINDOW (this one included)."""
+        now = int(time.time()) if now is None else now
+        row = await self.db.fetchone("SELECT count, ts FROM group_strikes WHERE chat_id=? AND user_id=?",
+                                     (chat_id, user_id))
+        count = row["count"] + 1 if row and now - row["ts"] < STRIKE_WINDOW else 1
+        await self.db.execute("INSERT INTO group_strikes(chat_id, user_id, count, ts) VALUES(?,?,?,?) "
+                              "ON CONFLICT(chat_id, user_id) DO UPDATE SET count=excluded.count, ts=excluded.ts",
+                              (chat_id, user_id, count, now))
+        return count
+
+    async def reset_strikes(self, chat_id: int, user_id: int) -> None:
+        await self.db.execute("DELETE FROM group_strikes WHERE chat_id=? AND user_id=?", (chat_id, user_id))
 
     # ---- warnings --------------------------------------------------------------------------------------
     async def _since(self, chat_id: int) -> int:

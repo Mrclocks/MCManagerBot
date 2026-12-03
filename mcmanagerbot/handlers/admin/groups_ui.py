@@ -14,7 +14,7 @@ from ...core.utils import ascii_digits
 from ...group.render import length_problem
 from ...group.common import RIGHTS_FA, groups, human_duration, parse_duration
 from ...group.content import add_words, remove_words, split_words
-from ...group.protect import FLOOD_MIN, FLOOD_WINDOW, LOCKS, MEDIA_LOCKS
+from ...group.protect import FLOOD_MIN, FLOOD_WINDOW, LOCKS, MEDIA_LOCKS, clean_allowed
 from ...group.store import DEFAULT_BLOCKLIST, DEFAULT_CONF
 from ...ui import ab, flash, kb, show
 from .guards import guard
@@ -25,8 +25,7 @@ router = guard(Router(name="admin-groups"), "settings")
 ONOFF = {True: "🟢 روشن", False: "⚪️ خاموش"}
 LOOK = {False: "📄 ساده", True: "✨ ریچ"}
 PUNISH = {"ban": "🚫 بن", "mute": "🔇 میوت", "kick": "👢 کیک"}
-BL_MODES = {"delete": "🗑 فقط حذف پیام", "warn": "⚠️ حذف + اخطار", "mute": "🔇 حذف + میوت", "kick": "👢 حذف + کیک",
-            "ban": "🚫 حذف + بن"}
+BL_MODES = {"warn": "⚠️ اخطار", "mute": "🔇 میوت", "kick": "👢 کیک", "ban": "🚫 بن", "delete": "🗑 هیچ (فقط حذف)"}
 
 # key -> (kind, button label, options / steps, explanation)
 #   toggle: tap switches · cycle: tap moves to the next option · num: ➖/➕ (lo, hi) · dur: ➖/➕ over the steps
@@ -47,7 +46,21 @@ SPEC: dict[str, tuple] = {
     "flood_limit": ("num", "🌊 حداکثر پیام", (0, 50), f"بیشتر از این تعداد پیام در {FLOOD_WINDOW} ثانیه = فلود (۰ = خاموش)."),
     "flood_mode": ("cycle", "🔨 مجازات", PUNISH, "کاری که با فلودکننده انجام می‌شود."),
     "flood_time": ("dur", "⏳ مدت مجازات", (0, 300, 600, 1800, 3600, 21600, 86400, 604800), "مدت بن یا میوت فلود (همیشه = دائمی)."),
-    "blocklist_mode": ("cycle", "🔨 برخورد", BL_MODES, "پیام در همه‌ی حالت‌ها پاک می‌شود."),
+    "bl_notice": ("toggle", "📢 پیام هشدار", None,
+                  "بعد از حذف، در گروه نوشته می‌شود «کاربر @یوزرنیم، پیام شما به‌دلیل داشتن کلمه‌ی ممنوع حذف شد» "
+                  "(بعد از یک دقیقه پاک می‌شود)."),
+    "blocklist_mode": ("cycle", "🔨 برخورد بعد از تکرار", BL_MODES,
+                       "پیام همیشه پاک می‌شود؛ این کار وقتی انجام می‌شود که کاربر به تعداد دفعات برسد."),
+    "bl_strikes": ("num", "🔁 تعداد دفعات", (1, 10),
+                   "چندمین بار در ۲۴ ساعت، برخورد انجام شود (بعدش شمارش از صفر شروع می‌شود)."),
+    "bl_time": ("dur", "⏳ مدت مجازات", (0, 3600, 21600, 86400, 259200, 604800, 2592000),
+                "مدت میوت یا بن (همیشه = دائمی)."),
+    "lock_notice": ("toggle", "📢 پیام هشدار", None, ""),
+    "newbie_time": ("dur", "🆕 محدودیت عضو جدید", (0, 3600, 21600, 43200, 86400, 259200, 604800),
+                    "عضو تازه در این مدت فقط پیام متنی ساده می‌فرستد؛ لینک، فوروارد و رسانه‌اش پاک می‌شود "
+                    "(خاموش = بدون محدودیت). کسی که مدیر اضافه‌اش کرده معاف است."),
+    "clean_commands": ("dur", "🧹 پاک شدن دستورها", (0, 60, 300, 900, 1800, 3600),
+                       "دستورهایی مثل /ban و /warn و جواب ربات به آن‌ها بعد از این مدت پاک شوند (خاموش = می‌مانند)."),
     "rules_rich": ("cycle", "🎨 شکل قوانین", LOOK, "نمایش /rules به‌صورت ساده یا ریچ."),
     "help_rich": ("cycle", "🎨 شکل راهنما", LOOK, "نمایش /help به‌صورت ساده یا ریچ."),
     "private_notices": ("toggle", "🙈 پیام خطا فقط برای خود شخص", None,
@@ -58,16 +71,30 @@ SPEC: dict[str, tuple] = {
 # section -> (title, keys, description)
 SECTIONS: dict[str, tuple[str, tuple[str, ...], str]] = {
     "w": ("👋 خوش‌آمد و خداحافظی", ("welcome_on", "welcome_rich", "clean_welcome", "clean_service", "goodbye_on"), ""),
-    "c": ("🤖 کپچا", ("captcha_on", "captcha_time"), ""),
+    "c": ("🤖 کپچا و عضو جدید", ("captcha_on", "captcha_time", "newbie_time"), ""),
     "wr": ("⚠️ اخطار", ("warn_limit", "warn_mode", "warn_time", "warn_expire"), ""),
     "f": ("🌊 ضد فلود", ("flood_limit", "flood_mode", "flood_time"), ""),
-    "bl": ("🔞 کلمات ممنوع", ("blocklist_mode",), ""),
+    "bl": ("🔞 کلمات ممنوع", ("bl_notice", "blocklist_mode", "bl_strikes", "bl_time"), ""),
     "r": ("📜 قوانین", ("rules_rich",), ""),
-    "d": ("🎨 نمایش پیام‌ها", ("help_rich", "private_notices"),
+    "d": ("🎨 نمایش پیام‌ها", ("help_rich", "private_notices", "clean_commands"),
           "متن پیام‌ها (اخطار، بن، کپچا و …) و دکمه‌هایشان در فهرست گروه‌ها ← «✍️ متن‌ها و دکمه‌های گروه» ویرایش می‌شوند."),
 }
-# where each key lives (for "back" after typing a value)
-SECTION_OF = {k: sec for sec, (_, keys, _) in SECTIONS.items() for k in keys}
+# where each key lives (for "back" after typing a value); "locks" = the locks screen
+SECTION_OF = {k: sec for sec, (_, keys, _) in SECTIONS.items() for k in keys} | {"lock_notice": "locks"}
+# a setting that only matters for some choices is shown only then (fewer buttons)
+SHOWN_IF = {
+    "warn_time": lambda c: c["warn_mode"] in ("ban", "mute"),
+    "flood_time": lambda c: c["flood_mode"] in ("ban", "mute"),
+    "bl_strikes": lambda c: c["blocklist_mode"] != "delete",
+    "bl_time": lambda c: c["blocklist_mode"] in ("ban", "mute"),
+    "captcha_time": lambda c: c["captcha_on"],
+}
+ZERO = {"warn_expire": "هرگز", "newbie_time": "خاموش", "clean_commands": "خاموش"}     # a 0 duration means...
+MAX_DUR = {"captcha_time": 86400, "clean_commands": 86400}
+
+
+def visible(keys, conf: dict) -> list[str]:
+    return [k for k in keys if SHOWN_IF.get(k, lambda c: True)(conf)]
 
 WELCOME_VARS = {"first": "نام کوچک", "last": "نام خانوادگی", "fullname": "نام کامل", "username": "یوزرنیم (یا لینک نام)",
                 "mention": "نام با لینک", "id": "آیدی عددی", "chatname": "نام گروه", "count": "تعداد اعضا"}
@@ -82,8 +109,8 @@ def value_label(key: str, v) -> str:
     if kind == "cycle":
         return opts.get(v, str(v))                       # (a None default look is labelled "🌐 پیش‌فرض")
     if kind == "dur":
-        if key == "warn_expire" and not v:
-            return "هرگز"
+        if not v and key in ZERO:
+            return ZERO[key]
         return human_duration(int(v))
     if key == "flood_limit" and not v:
         return "خاموش"
@@ -189,6 +216,7 @@ async def group_screen(event, ctx: AppContext, cid: int) -> None:
     conf = await groups(ctx).conf(cid)
     words = await ctx.db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=?", (cid,), 0)
     own = await ctx.db.scalar("SELECT COUNT(*) FROM group_replies WHERE chat_id=?", (cid,), 0)
+    trusted = await ctx.db.scalar("SELECT COUNT(*) FROM group_approved WHERE chat_id=?", (cid,), 0)
     flood = f"{conf['flood_limit']} پیام" if conf["flood_limit"] else "خاموش"
     lines = [f"👥 <b>{esc(g['title'] or cid)}</b>", f"🆔 <code>{cid}</code>",
              await rights_line(event.bot, cid) if g["active"] else "⚪️ ربات الان در این گروه نیست.", "",
@@ -200,11 +228,11 @@ async def group_screen(event, ctx: AppContext, cid: int) -> None:
                       f"<code>{esc(conf['last_error'])}</code>",
                   "<i>معمولاً یعنی ربات اجازه‌ی ارسال ندارد یا متن قالب نادرستی دارد. با اولین ارسال موفق پاک می‌شود.</i>"]
     b = f"adm:g:{cid}"
-    rows = [[ab("👋 خوش‌آمد و خداحافظی", f"{b}:w"), ab("🤖 کپچا", f"{b}:c")],
+    rows = [[ab("👋 خوش‌آمد و خداحافظی", f"{b}:w"), ab("🤖 کپچا و عضو جدید", f"{b}:c")],
             [ab("⚠️ اخطار", f"{b}:wr"), ab("🔐 قفل‌ها", f"adm:gl:{cid}")],
             [ab("🌊 ضد فلود", f"{b}:f"), ab("🔞 کلمات ممنوع", f"{b}:bl")],
             [ab("⚡️ پاسخ سریع", f"adm:gq:{cid}"), ab("📜 قوانین", f"{b}:r")],
-            [ab("🎨 نمایش پیام‌ها", f"{b}:d")],
+            [ab(f"✅ مورد اعتماد ({trusted})", f"adm:ga:{cid}"), ab("🎨 نمایش پیام‌ها", f"{b}:d")],
             [ab("🗑 حذف کامل گروه", f"{b}:del"), ab("🔙 بازگشت", "adm:gr")]]
     await show(event, "\n".join(lines), kb(*rows))
 
@@ -216,6 +244,7 @@ async def section_screen(event, ctx: AppContext, cid: int, sec: str) -> None:
     conf = await groups(ctx).conf(cid)
     lines = [f"{title}", "برای تغییر روی هر مورد بزنید؛ ➖ / ➕ کم و زیاد می‌کند و لمس عدد، مقدار دقیق را می‌پرسد.", ""]
     lines += [f"• <b>{SPEC[k][1]}</b>: {SPEC[k][3]}" for k in keys]
+    keys = visible(keys, conf)
     rows = setting_rows(cid, conf, keys)
     if sec == "w":
         lines += ["", "<b>متن خوش‌آمد:</b>", preview(conf["welcome"], 1200), "", "<b>متن خداحافظی:</b>",
@@ -310,6 +339,8 @@ async def cb_set(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     if new != cur:
         await groups(ctx).set(cid, **{key: new})
         await ctx.audit(cb.from_user.id, "group_setting", f"{cid} {key}={new}")
+    if sec == "locks":
+        return await locks_screen(cb, ctx, cid)
     await section_screen(cb, ctx, cid, sec)
 
 
@@ -328,7 +359,7 @@ async def in_value(msg: Message, ctx: AppContext, d: dict, state: FSMContext) ->
                              + (" (۰ = خاموش)." if key == "flood_limit" else "."))
     else:
         secs = 0 if raw == "0" else parse_duration(raw)
-        hi = 86400 if key == "captcha_time" else 366 * 86400
+        hi = MAX_DUR.get(key, 366 * 86400)
         if secs is not None and ((secs == 0 and 0 in opts) or 30 <= secs <= hi):
             value = secs
         else:
@@ -341,22 +372,29 @@ async def in_value(msg: Message, ctx: AppContext, d: dict, state: FSMContext) ->
 
 # ---- locks -------------------------------------------------------------------------------------------------------
 LOCK_ORDER = ("link", "forward", "photo", "video", "gif", "sticker", "voice", "videonote", "audio", "document", "poll",
-              "contact", "location", "game", "inline", "mention", "bots", "english", "emoji", "text", "all")
+              "contact", "location", "game", "inline", "mention", "bots", "channel", "english", "emoji", "text", "all")
 
 
 async def locks_screen(event, ctx: AppContext, cid: int) -> None:
     if await group_row(ctx, cid) is None:
         return await list_screen(event, ctx)
-    locks = await groups(ctx).get(cid, "locks")
+    conf = await groups(ctx).conf(cid)
+    locks = conf["locks"]
     # red = locked, green = free (the words say it too, for apps that don't show button colours)
     cells = [ab(f"{LOCKS[k]}: {'قفل' if k in locks else 'آزاد'}", f"adm:gl:{cid}:{k}",
                 "danger" if k in locks else "success") for k in LOCK_ORDER]
     rows = [cells[i:i + 2] for i in range(0, len(cells), 2)]
     rows += [[ab("⛔️ قفل همه‌ی رسانه‌ها", f"adm:gl:{cid}:_media", "danger"),
               ab("✅ آزاد کردن همه", f"adm:gl:{cid}:_none", "success")],
+             [ab(f"📢 پیام هشدار: {ONOFF[bool(conf['lock_notice'])]}", f"adm:gs:{cid}:lock_notice:t")],
+             [ab(f"🔗 لینک‌های مجاز ({len(conf['allowed_links'])})", f"adm:gk:{cid}")],
              [ab("🔙 بازگشت", f"adm:g:{cid}")]]
     await show(event, "🔐 <b>قفل‌ها</b>\n🔴 قرمز = قفل · 🟢 سبز = آزاد. با هر لمس وضعیت عوض می‌شود.\n"
-                      "پیام قفل‌شده‌ی اعضا خودکار پاک می‌شود؛ مدیران گروه معاف‌اند.\n\n"
+                      "پیام قفل‌شده‌ی اعضا خودکار پاک می‌شود؛ مدیران گروه و کاربران مورد اعتماد معاف‌اند.\n\n"
+                      "• <b>📢 پیام هشدار</b>: بعد از حذف، در گروه نوشته می‌شود «کاربر @یوزرنیم، ارسال لینک در این گروه "
+                      "مجاز نیست» (بعد از یک دقیقه پاک می‌شود).\n"
+                      "• <b>🔗 لینک‌های مجاز</b>: لینک‌ها و کانال‌هایی که با قفل لینک و منشن پاک نمی‌شوند.\n"
+                      "• <b>هویت کانال</b>: پیامی که کسی با اسم کانالش در گروه می‌فرستد (کانال متصل به گروه معاف است).\n"
                       "<i>«همه‌ی پیام‌ها» یعنی فقط مدیران می‌توانند پیام بدهند.</i>", kb(*rows))
 
 
@@ -456,3 +494,107 @@ async def in_words(msg: Message, ctx: AppContext, d: dict, state: FSMContext) ->
         await flash(msg, f"✅ {n} کلمه {'اضافه' if d['add'] else 'حذف'} شد.", seconds=5)
     await section_screen(msg, ctx, cid, "bl")
 
+
+
+# ---- allowed links ------------------------------------------------------------------------------------------------
+async def links_screen(event, ctx: AppContext, cid: int) -> None:
+    if await group_row(ctx, cid) is None:
+        return await list_screen(event, ctx)
+    allowed = await groups(ctx).get(cid, "allowed_links")
+    rows = [[ab(f"❌ {e}", f"adm:gk:{cid}:x:{i}")] for i, e in enumerate(allowed)]
+    rows += [[ab("➕ افزودن", f"adm:gk:{cid}:add")], [ab("🔙 بازگشت", f"adm:gl:{cid}")]]
+    await show(event, "🔗 <b>لینک‌های مجاز</b>\n"
+                      "وقتی قفل لینک یا منشن روشن است، این‌ها پاک نمی‌شوند (مثلاً کانال یا سایت خود گروه).\n\n"
+                      "• <code>@MyChannel</code> یا <code>t.me/MyChannel</code> ← فقط همین کانال (لینک و منشنش)\n"
+                      "• <code>example.com</code> ← این سایت و زیردامنه‌هایش\n\n"
+                      + (f"{len(allowed)} مورد؛ برای حذف روی هر کدام بزنید." if allowed else "<i>(خالی)</i>"),
+               kb(*rows))
+
+
+@router.callback_query(F.data.regexp(r"^adm:gk:-?\d+(:add|:x:\d+)?$"))
+async def cb_links(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    parts = cb.data.split(":")
+    cid = int(parts[2])
+    if await group_row(ctx, cid) is None:
+        return await list_screen(cb, ctx)
+    if len(parts) > 3 and parts[3] == "add":
+        return await ask(cb, state, "gr_links", "🔗 لینک، دامنه یا @کانال مجاز را بفرستید؛ چند مورد را با فاصله، "
+                         "ویرگول یا خط جدید جدا کنید.\nمثال: <code>@MyChannel example.com</code>", f"adm:gk:{cid}",
+                         cid=cid)
+    if len(parts) > 4:
+        allowed = await groups(ctx).get(cid, "allowed_links")
+        i = int(parts[4])
+        if i < len(allowed):
+            gone = allowed.pop(i)
+            await groups(ctx).set(cid, allowed_links=allowed)
+            await ctx.audit(cb.from_user.id, "group_setting", f"{cid} allowed_links -{gone}")
+    await links_screen(cb, ctx, cid)
+
+
+@on_input("gr_links")
+async def in_links(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    import re
+    cid = d["cid"]
+    entries = [clean_allowed(w) for w in re.split(r"[\s,،]+", msg.text or "") if w]
+    good = [e for e in entries if e]
+    if not good:
+        await flash(msg, "⚠️ لینک معتبری پیدا نشد. مثال: <code>@MyChannel</code> یا <code>example.com</code>")
+    elif await group_row(ctx, cid) is not None:
+        allowed = list(dict.fromkeys(await groups(ctx).get(cid, "allowed_links") + good))[:100]
+        await groups(ctx).set(cid, allowed_links=allowed)
+        await ctx.audit(msg.from_user.id, "group_setting", f"{cid} allowed_links +{' '.join(good)}")
+        bad = len(entries) - len(good)
+        await flash(msg, f"✅ {len(good)} مورد اضافه شد." + (f" ({bad} مورد معتبر نبود.)" if bad else ""), seconds=6)
+    await links_screen(msg, ctx, cid)
+
+
+# ---- trusted members ----------------------------------------------------------------------------------------------
+async def approved_screen(event, ctx: AppContext, cid: int) -> None:
+    if await group_row(ctx, cid) is None:
+        return await list_screen(event, ctx)
+    people = await ctx.db.fetchall("SELECT user_id, name FROM group_approved WHERE chat_id=? ORDER BY ts", (cid,))
+    rows = [[ab(f"❌ {p['name'] or p['user_id']}", f"adm:ga:{cid}:x:{p['user_id']}")] for p in people[:60]]
+    rows += [[ab("➕ افزودن", f"adm:ga:{cid}:add")], [ab("🔙 بازگشت", f"adm:g:{cid}")]]
+    await show(event, "✅ <b>کاربران مورد اعتماد</b>\n"
+                      "از قفل‌ها، کلمات ممنوع، ضد فلود و محدودیت عضو جدید معاف‌اند (ولی مدیر نیستند).\n"
+                      "در گروه: ریپلای روی پیام کاربر و <code>/approve</code> · برداشتن: <code>/unapprove</code>\n\n"
+                      + (f"{len(people)} نفر؛ برای برداشتن روی هر کدام بزنید." if people else "<i>(هنوز کسی نیست)</i>"),
+               kb(*rows))
+
+
+@router.callback_query(F.data.regexp(r"^adm:ga:-?\d+(:add|:x:\d+)?$"))
+async def cb_approved(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    parts = cb.data.split(":")
+    cid = int(parts[2])
+    if await group_row(ctx, cid) is None:
+        return await list_screen(cb, ctx)
+    if len(parts) > 3 and parts[3] == "add":
+        return await ask(cb, state, "gr_approve", "✅ آیدی عددی یا @یوزرنیم کاربر را بفرستید.\n"
+                         "<i>یوزرنیم فقط برای کسی پیدا می‌شود که ربات قبلاً در این گروه دیده باشد؛ "
+                         "مطمئن‌ترین راه ریپلای و <code>/approve</code> در خود گروه است.</i>", f"adm:ga:{cid}", cid=cid)
+    if len(parts) > 4:
+        uid = int(parts[4])
+        if await groups(ctx).unapprove(cid, uid):
+            await ctx.audit(cb.from_user.id, "group_setting", f"{cid} unapprove {uid}")
+    await approved_screen(cb, ctx, cid)
+
+
+@on_input("gr_approve")
+async def in_approve(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    cid = d["cid"]
+    raw = ascii_digits((msg.text or "").strip())
+    g = groups(ctx)
+    found = None
+    if raw.startswith("@") and len(raw) > 1:
+        found = await g.by_username(cid, raw)
+    elif raw.lstrip("-").isdigit() and int(raw) > 0:
+        found = (int(raw), await g.name_of(cid, int(raw)) or raw)
+    if found is None:
+        await flash(msg, "⚠️ کاربر پیدا نشد. آیدی عددی بفرستید یا در گروه روی پیامش <code>/approve</code> بزنید.")
+    elif found[0] == msg.bot.id:
+        await flash(msg, "⚠️ ربات خودش معاف است.")
+    elif await group_row(ctx, cid) is not None:
+        await g.approve(cid, found[0], found[1], msg.from_user.id)
+        await ctx.audit(msg.from_user.id, "group_setting", f"{cid} approve {found[0]}")
+        await flash(msg, f"✅ {esc(found[1])} مورد اعتماد شد.", seconds=6)
+    await approved_screen(msg, ctx, cid)

@@ -9,7 +9,9 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 
 from ..core.htmlutil import esc
-from .common import MODE_FA, PREFIX, contains_word, groups, normalize, notice, reply, require
+from ..core.utils import ascii_digits
+from .common import (MODE_FA, PREFIX, contains_word, groups, human_duration, normalize, notice, parse_duration, reply,
+                     require)
 
 if TYPE_CHECKING:
     from ..context import AppContext
@@ -68,26 +70,48 @@ async def cmd_bl(msg: Message, ctx: "AppContext") -> None:
     if not await require(msg):                      # the list itself is offensive: admins only
         return
     rows = await ctx.db.fetchall("SELECT word FROM group_blocklist WHERE chat_id=? ORDER BY word", (msg.chat.id,))
-    mode = await groups(ctx).get(msg.chat.id, "blocklist_mode")
     if not rows:
         await reply(msg, "ℹ️ فهرست کلمات ممنوع خالی است. <code>/addblocklist کلمه</code>")
         return
-    await reply(msg, f"🚫 <b>کلمات ممنوع</b> ({len(rows)}) — برخورد: {MODE_FA[mode]}\n"
+    await reply(msg, f"🚫 <b>کلمات ممنوع</b> ({len(rows)}) — برخورد: {describe_mode(await groups(ctx).conf(msg.chat.id))}\n"
                 + "، ".join(f"<tg-spoiler>{esc(r['word'])}</tg-spoiler>" for r in rows))
+
+
+def describe_mode(conf: dict) -> str:
+    """What happens to someone who writes a banned word, in one line."""
+    mode = conf["blocklist_mode"]
+    if mode == "delete":
+        return "فقط حذف پیام"
+    extra = f" ({human_duration(conf['bl_time'])})" if mode in ("mute", "ban") and conf["bl_time"] else ""
+    return f"حذف پیام؛ با {conf['bl_strikes']} بار تکرار در ۲۴ ساعت ← {MODE_FA[mode]}{extra}"
 
 
 @router.message(Command("blocklistmode", "blacklistmode", prefix=PREFIX))
 async def cmd_blmode(msg: Message, ctx: "AppContext", command: CommandObject) -> None:
+    """/blocklistmode warn 3 · /blocklistmode mute 3 1d · /blocklistmode delete"""
     if not await require(msg, "can_restrict_members"):
         return
-    mode = (command.args or "").strip().lower()
+    g = groups(ctx)
+    parts = ascii_digits((command.args or "").strip().lower()).split()
+    mode = parts[0] if parts else ""
+    values: dict = {}
+    for p in parts[1:]:
+        if p.isdigit() and 1 <= int(p) <= 10:
+            values["bl_strikes"] = int(p)
+        elif (secs := parse_duration(p)) is not None:
+            values["bl_time"] = secs
+        elif p in ("0", "forever", "همیشه"):
+            values["bl_time"] = 0
+        else:
+            mode = ""
     if mode not in BL_MODES:
-        cur = await groups(ctx).get(msg.chat.id, "blocklist_mode")
-        await reply(msg, f"برخورد فعلی با کلمات ممنوع: <b>{MODE_FA[cur]}</b>\n"
-                         "تغییر: <code>/blocklistmode delete|warn|mute|kick|ban</code> (پیام در همه‌ی حالت‌ها حذف می‌شود)")
+        await reply(msg, f"🚫 برخورد فعلی با کلمات ممنوع: <b>{describe_mode(await g.conf(msg.chat.id))}</b>\n"
+                         "تغییر: <code>/blocklistmode warn 3</code> (بار سوم اخطار) · <code>/blocklistmode mute 3 1d</code> · "
+                         "<code>kick</code> · <code>ban</code> · <code>delete</code> (فقط حذف)\n"
+                         "پیام در همه‌ی حالت‌ها حذف می‌شود و شمارش بعد از ۲۴ ساعت بی‌تخلفی از نو شروع می‌شود.")
         return
-    await groups(ctx).set(msg.chat.id, blocklist_mode=mode)
-    await reply(msg, f"✅ برخورد با کلمات ممنوع: <b>{MODE_FA[mode]}</b>")
+    await g.set(msg.chat.id, blocklist_mode=mode, **values)
+    await reply(msg, f"✅ برخورد با کلمات ممنوع: <b>{describe_mode(await g.conf(msg.chat.id))}</b>")
 
 
 _PUNCT = re.compile(r"[^\w\s]|_")

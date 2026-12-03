@@ -122,6 +122,8 @@ def _fresh_memory():
     from mcmanagerbot.group import misc
     misc._reported.clear()
     protect._flood.clear()
+    protect._notices.clear()
+    protect._linked.clear()
     yield
 
 
@@ -301,22 +303,61 @@ async def test_locks_delete_member_messages_but_not_admin_ones(h):
     assert m2.message_id not in deleted and m3.message_id not in deleted
 
 
-async def test_default_blocklist_only_deletes(h):
+async def test_default_blocklist_deletes_tells_by_username_and_warns_the_third_time(h):
     await setup_group(h)
-    hits = [await say(h, MEMBER, "اینجا تبلیغ نکن"), await say(h, MEMBER, "ای كس‌كش"), await say(h, MEMBER, "KIR")]
+    hits = [await say(h, MEMBER, "اینجا تبلیغ نکن"), await say(h, MEMBER, "ای كس‌كش")]
     ok = [await say(h, MEMBER, "مادرم سلام رساند"), await say(h, MEMBER, "کونکشی"), await say(h, ADMIN, "تبلیغ مجاز")]
     deleted = [d["message_id"] for d in calls(h, "DeleteMessage")]
-    assert hits[0].message_id in deleted and hits[1].message_id in deleted
+    assert all(m.message_id in deleted for m in hits)
     assert all(m.message_id not in deleted for m in ok)
-    assert not calls(h, "BanChatMember") and not calls(h, "RestrictChatMember")
+    notices = public(h)
+    assert len(notices) == 2 and all("@user4004" in t and "کلمه‌ی ممنوع" in t for t in notices)
+    assert "دفعه‌ی 1 از 3" in notices[0] and "دفعه‌ی 2 از 3" in notices[1] and "اخطار" in notices[1]
     assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM group_warns")
-    assert not public(h), "deleting is silent"
+    # the previous notice of the same person is replaced, not stacked
+    first_notice = [d for n, d in h.session.calls if n == "SendMessage"][0]
+    assert len(calls(h, "DeleteMessage")) == 3          # 2 messages + the first notice
+    await say(h, MEMBER, "تبلیغ")
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_warns WHERE user_id=?", (MEMBER,)) == 1
+    assert "اخطار" in public(h)[-1] and "3 بار" in public(h)[-1]
+    assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM group_strikes"), "the count starts again"
+    assert first_notice
+
+
+async def test_blocklist_strikes_expire_after_a_day(h):
+    from mcmanagerbot.group.common import groups
+    await setup_group(h)
+    g = groups(h.ctx)
+    assert await g.strike(GROUP, MEMBER, now=1000) == 1
+    assert await g.strike(GROUP, MEMBER, now=2000) == 2
+    assert await g.strike(GROUP, MEMBER, now=2000 + 86400) == 1
+
+
+async def test_blocklist_only_delete_and_mute_modes(h):
+    from mcmanagerbot.group.common import groups
+    await setup_group(h)
+    await say(h, ADMIN, "/blocklistmode delete")
+    await say(h, MEMBER, "تبلیغ")
+    assert "دفعه" not in public(h)[-1] and "کلمه‌ی ممنوع" in public(h)[-1]
+    await groups(h.ctx).set(GROUP, bl_notice=False)
+    n = len(public(h))
+    await say(h, MEMBER, "تبلیغ")
+    assert len(public(h)) == n, "no notice when it is switched off"
+    await say(h, ADMIN, "/blocklistmode mute 2 1h")
+    conf = await groups(h.ctx).conf(GROUP)
+    assert (conf["blocklist_mode"], conf["bl_strikes"], conf["bl_time"]) == ("mute", 2, 3600)
+    await say(h, MEMBER, "تبلیغ")
+    assert not calls(h, "RestrictChatMember")
+    await say(h, MEMBER, "تبلیغ")
+    r = calls(h, "RestrictChatMember")[-1]
+    assert r["user_id"] == MEMBER and r["permissions"]["can_send_messages"] is False and r.get("until_date")
+    assert "بی‌صدا" in public(h)[-1] and "@user4004" in public(h)[-1]
 
 
 async def test_blocklist_can_warn(h):
     await setup_group(h)
     await say(h, ADMIN, "/addblocklist casino")
-    await say(h, ADMIN, "/blocklistmode warn")
+    await say(h, ADMIN, "/blocklistmode warn 1")
     m = await say(h, MEMBER, "best CASINO here")
     assert m.message_id in [d["message_id"] for d in calls(h, "DeleteMessage")]
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_warns WHERE user_id=?", (MEMBER,)) == 1
@@ -1024,3 +1065,142 @@ async def test_text_mention_target_after_emoji_keeps_the_reason(h):
     msg = gmsg(OWNER, text, entities=[ent])
     t, rest = await common.target(msg, h.ctx, "😀 Ali spam here")
     assert t.id == 777001 and rest == "spam here"
+
+
+# ---- notices, allowed links, channel identity, newcomers, trusted members, command clean-up -----------------------
+async def test_lock_notice_names_the_user_and_can_be_switched_off(h):
+    from mcmanagerbot.group.common import groups
+    await setup_group(h)
+    await say(h, ADMIN, "/lock forward")
+    h.session.calls.clear()
+    fwd = await say(h, MEMBER, "hi", forward_origin={"type": "hidden_user", "date": datetime.now(),
+                                                      "sender_user_name": "x"})
+    assert fwd.message_id in [d["message_id"] for d in calls(h, "DeleteMessage")]
+    assert "@user4004" in public(h)[-1] and "فوروارد" in public(h)[-1]
+    tracked = await h.ctx.db.fetchone("SELECT delete_after FROM tracked WHERE chat_id=? ORDER BY created_at DESC LIMIT 1",
+                                      (GROUP,))
+    assert tracked and tracked["delete_after"] - time.time() <= 61, "the notice goes after a minute"
+    await groups(h.ctx).set(GROUP, lock_notice=False)
+    n = len(public(h))
+    await say(h, MEMBER, "hi", forward_origin={"type": "hidden_user", "date": datetime.now(), "sender_user_name": "x"})
+    assert len(public(h)) == n
+
+
+async def test_allowed_links_pass_the_link_and_mention_locks(h):
+    await setup_group(h)
+    await say(h, ADMIN, "/lock link mention")
+    await say(h, ADMIN, "/allowlink @MyChannel example.com")
+    ok = [await say(h, MEMBER, "join t.me/MyChannel please"), await say(h, MEMBER, "https://shop.example.com/x"),
+          await say(h, MEMBER, "see @mychannel", entities=[MessageEntity(type="mention", offset=4, length=10)]),
+          await say(h, MEMBER, "https://telegram.me/s/MyChannel/5")]
+    bad = [await say(h, MEMBER, "https://evil.com"), await say(h, MEMBER, "t.me/MyChannel and t.me/Other"),
+           await say(h, MEMBER, "see @other", entities=[MessageEntity(type="mention", offset=4, length=6)]),
+           await say(h, MEMBER, "click", entities=[MessageEntity(type="text_link", offset=0, length=5,
+                                                                 url="https://notexample.com")]),
+           await say(h, MEMBER, "https://example.com.evil.io")]
+    deleted = [d["message_id"] for d in calls(h, "DeleteMessage")]
+    assert all(m.message_id not in deleted for m in ok)
+    assert all(m.message_id in deleted for m in bad)
+    await say(h, ADMIN, "/rmallowlink example.com")
+    m = await say(h, MEMBER, "https://shop.example.com/x")
+    assert m.message_id in [d["message_id"] for d in calls(h, "DeleteMessage")]
+
+
+async def test_channel_identity_lock_spares_the_linked_channel(h):
+    from mcmanagerbot.group import protect
+    await setup_group(h)
+    await say(h, ADMIN, "/lock channel")
+    protect._linked[GROUP] = (time.monotonic(), -1009)
+    other = gmsg(MEMBER, "ad", sender_chat=Chat(id=-1008, type="channel", title="Ads", username="adsch"))
+    own = gmsg(MEMBER, "news", sender_chat=Chat(id=-1009, type="channel", title="Ours"))
+    await feed(h, other)
+    await feed(h, own)
+    deleted = [d["message_id"] for d in calls(h, "DeleteMessage")]
+    assert other.message_id in deleted and own.message_id not in deleted
+    assert "@adsch" in public(h)[-1] and "هویت کانال" in public(h)[-1]
+
+
+async def test_newcomers_may_only_send_plain_text_for_a_while(h):
+    from mcmanagerbot.group.common import groups
+    await setup_group(h)
+    await groups(h.ctx).set(GROUP, newbie_time=86400)
+    newbie = User(id=6006, is_bot=False, first_name="Neo", username="neo")
+    await feed(h, gmsg(6006, new_chat_members=[newbie]))
+    text_ok = await say(h, 6006, "سلام به همه")
+    link = await say(h, 6006, "https://spam.example")
+    deleted = [d["message_id"] for d in calls(h, "DeleteMessage")]
+    assert text_ok.message_id not in deleted and link.message_id in deleted
+    assert "عضو جدید" in public(h)[-1] and "24 ساعت" in public(h)[-1]
+    # an old member and someone an admin added are not newcomers
+    old = await say(h, MEMBER, "https://site.example")
+    await feed(h, gmsg(ADMIN, new_chat_members=[User(id=7007, is_bot=False, first_name="Guest")]))
+    guest = await say(h, 7007, "https://site.example")
+    deleted = [d["message_id"] for d in calls(h, "DeleteMessage")]
+    assert old.message_id not in deleted and guest.message_id not in deleted
+    # the time is over
+    await groups(h.ctx).joined(GROUP, 6006, int(time.time()) - 90000)
+    later = await say(h, 6006, "https://ok.example")
+    assert later.message_id not in [d["message_id"] for d in calls(h, "DeleteMessage")]
+
+
+async def test_trusted_members_skip_the_checks(h):
+    await setup_group(h)
+    target = gmsg(MEMBER, "hello")
+    await say(h, MEMBER, "/approve", reply_to=target)
+    assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM group_approved"), "members can't approve"
+    await say(h, ADMIN, "/approve", reply_to=target)
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_approved WHERE user_id=?", (MEMBER,)) == 1
+    assert "مورد اعتماد" in public(h)[-1]
+    m = await say(h, MEMBER, "تبلیغ")
+    assert m.message_id not in [d["message_id"] for d in calls(h, "DeleteMessage")]
+    await say(h, ADMIN, "/approve", reply_to=gmsg(ADMIN, "x"))
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_approved") == 1, "admins need no approval"
+    await say(h, ADMIN, "/unapprove", reply_to=target)
+    m = await say(h, MEMBER, "تبلیغ")
+    assert m.message_id in [d["message_id"] for d in calls(h, "DeleteMessage")]
+
+
+async def test_commands_and_answers_are_cleaned_up_when_wanted(h):
+    from mcmanagerbot.group.common import groups
+    await setup_group(h)
+    cmd = await say(h, MEMBER, "/warns")
+    assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM tracked WHERE chat_id=? AND message_id=?",
+                                     (GROUP, cmd.message_id)), "off by default"
+    await groups(h.ctx).set(GROUP, clean_commands=300)
+    cmd = await say(h, MEMBER, "/warns")
+    answer = [d for n, d in h.session.calls if n == "SendMessage"][-1]
+    rows = await h.ctx.db.fetchall("SELECT message_id, delete_after FROM tracked WHERE chat_id=?", (GROUP,))
+    ids = {r["message_id"]: r["delete_after"] for r in rows}
+    assert cmd.message_id in ids and 290 < ids[cmd.message_id] - time.time() <= 301
+    assert len(ids) >= 2, "the bot's answer goes too"
+    chat = await say(h, MEMBER, "!!! wow")
+    assert chat.message_id not in {r["message_id"] for r in await h.ctx.db.fetchall("SELECT message_id FROM tracked")}
+    assert answer
+
+
+async def test_new_settings_in_the_panel(h):
+    from mcmanagerbot.group.common import groups
+    await setup_group(h)
+    await h.press(f"adm:g:{GROUP}:bl", uid=OWNER)
+    text, rows = h.screen()
+    labels = [b[0] for row in rows for b in row]
+    assert any("پیام هشدار" in x for x in labels) and any("تعداد دفعات" in x for x in labels)
+    assert not any("مدت مجازات" in x for x in labels), "no duration for a warning"
+    await h.press(f"adm:gs:{GROUP}:blocklist_mode:t", uid=OWNER)          # warn -> mute
+    labels = [b[0] for row in h.screen()[1] for b in row]
+    assert any("مدت مجازات" in x for x in labels)
+    await h.press(f"adm:gs:{GROUP}:lock_notice:t", uid=OWNER)
+    assert await groups(h.ctx).get(GROUP, "lock_notice") is False
+    assert "قفل‌ها" in h.screen()[0]
+    await h.press(f"adm:gk:{GROUP}:add", uid=OWNER)
+    await h.say("@MyChannel https://Example.com/page nonsense", uid=OWNER)
+    assert await groups(h.ctx).get(GROUP, "allowed_links") == ["t.me/mychannel", "example.com"]
+    await h.press(f"adm:gk:{GROUP}:x:0", uid=OWNER)
+    assert await groups(h.ctx).get(GROUP, "allowed_links") == ["example.com"]
+    await h.press(f"adm:ga:{GROUP}:add", uid=OWNER)
+    await h.say("4004", uid=OWNER)
+    assert MEMBER in await groups(h.ctx).approved_ids(GROUP)
+    await h.press(f"adm:ga:{GROUP}:x:{MEMBER}", uid=OWNER)
+    assert MEMBER not in await groups(h.ctx).approved_ids(GROUP)
+    await h.press(f"adm:gs:{GROUP}:newbie_time:+", uid=OWNER)
+    assert await groups(h.ctx).get(GROUP, "newbie_time") == 3600

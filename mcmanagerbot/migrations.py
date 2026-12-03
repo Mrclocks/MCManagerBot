@@ -386,4 +386,23 @@ MIGRATIONS: list[str] = [
     );
     ALTER TABLE group_replies ADD COLUMN last_error TEXT NOT NULL DEFAULT '';
     """,
+    # 13: blocklist strikes, trusted (approved) members, when a member joined (newcomer limits)
+    """
+    CREATE TABLE group_strikes (
+        chat_id   INTEGER NOT NULL,
+        user_id   INTEGER NOT NULL,
+        count     INTEGER NOT NULL DEFAULT 0,
+        ts        INTEGER NOT NULL,                 -- the latest strike
+        PRIMARY KEY (chat_id, user_id)
+    );
+    CREATE TABLE group_approved (
+        chat_id   INTEGER NOT NULL,
+        user_id   INTEGER NOT NULL,
+        name      TEXT NOT NULL DEFAULT '',
+        by_id     INTEGER,
+        ts        INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, user_id)
+    );
+    ALTER TABLE group_members ADD COLUMN joined_at INTEGER;
+    """,
 ]

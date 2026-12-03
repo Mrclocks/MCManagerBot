@@ -162,6 +162,8 @@ async def member_joined(bot: Bot, ctx: AppContext, chat: Chat, user, adder_id: i
     conf = await g.conf(chat.id)
     await g.seen(chat.id, user)
     adder_admin = adder_id is not None and adder_id != user.id and await is_admin(bot, chat.id, adder_id)
+    if not user.is_bot:                                  # the newcomer limits count from now (not for admins' guests)
+        await g.joined(chat.id, user.id, None if adder_admin else int(time.time()))
     if user.is_bot:
         if "bots" in conf["locks"] and not adder_admin:
             try:

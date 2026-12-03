@@ -170,18 +170,65 @@ def user_mention(user: User) -> str:
     return mention(user.id, user.full_name)
 
 
+def handle(user: User | None = None, chat=None) -> str:
+    """How a notice names someone: their @username (Telegram links it), else their name linked to the profile.
+    `chat`: a message sent as a channel (named by the channel's @username or title)."""
+    if chat is not None:
+        return f"@{esc(chat.username)}" if chat.username else f"<b>{esc(chat.title or chat.id)}</b>"
+    if user is None:
+        return ""
+    return f"@{esc(user.username)}" if user.username else user_mention(user)
+
+
+def rough_duration(seconds: int) -> str:
+    """A remaining time, rounded up to what people say (25 ساعت, 3 روز, 15 دقیقه)."""
+    seconds = max(int(seconds), 1)
+    for unit, name in ((86400, "روز"), (3600, "ساعت")):
+        if seconds >= 2 * unit:
+            return f"{-(-seconds // unit)} {name}"
+    if seconds >= 2 * 3600 or seconds > 3600:
+        return f"{-(-seconds // 3600)} ساعت"
+    return f"{-(-seconds // 60)} دقیقه"
+
+
+# ---- commands (cleaned up after a while when the group wants that) ------------------------------------------
+COMMAND_NAMES: set[str] = set()                 # every group command (filled when the group router is built)
+_CMD = re.compile(r"^[/!]([A-Za-z0-9_]+)(?:@(\w+))?(?:\s|$)")
+
+
+async def our_command(msg: Message) -> bool:
+    """The message is one of this bot's group commands (not another bot's /start@OtherBot, not "!!!")."""
+    m = _CMD.match(msg.text or msg.caption or "")
+    if not m or m.group(1).lower() not in COMMAND_NAMES:
+        return False
+    if m.group(2):
+        me = await msg.bot.me()
+        return m.group(2).lower() == (me.username or "").lower()
+    return True
+
+
+async def clean_after(msg: Message) -> int:
+    """Seconds after which this command and the bot's answer to it are removed (0 = they stay)."""
+    if not _CTX or not await our_command(msg) or not await groups(_CTX[0]).known(msg.chat.id):
+        return 0
+    return int(await groups(_CTX[0]).get(msg.chat.id, "clean_commands") or 0)
+
+
 async def reply(msg: Message, text: str, **kw) -> Message | None:
     text = rtl(text)
+    sent = None
     try:
-        return await msg.reply(text, **kw)
+        sent = await msg.reply(text, **kw)
     except TelegramBadRequest:                      # the message to reply to is already gone
         try:
-            return await msg.bot.send_message(msg.chat.id, text, **kw)
+            sent = await msg.bot.send_message(msg.chat.id, text, **kw)
         except TelegramAPIError as e:
             log.warning("cannot send to group %s: %s", msg.chat.id, e)
     except TelegramAPIError as e:
         log.warning("cannot send to group %s: %s", msg.chat.id, e)
-    return None
+    if sent is not None and (ttl := await clean_after(msg)):
+        await _CTX[0].cleaner.track(msg.chat.id, sent.message_id, "notice", ttl)
+    return sent
 
 
 async def delete(bot: Bot, chat_id: int, message_id: int | None) -> bool:

@@ -15,11 +15,11 @@ from aiogram.types import Message, TelegramObject
 from ..context import AppContext
 from ..core.htmlutil import esc
 from ..core.utils import ascii_digits
-from .common import (MODE_FA, PREFIX, Target, delete, groups, human_duration, log, notice, punish, reply, require,
-                     sender_is_admin, text)
+from .common import (MODE_FA, PREFIX, Target, delete, groups, handle, human_duration, is_admin, log, notice, punish,
+                     reply, require, rough_duration, sender_is_admin, target, text)
 from .content import blocked_word
 from .replies import run as run_replies
-from .texts import ACTION, html
+from .texts import ACTION, NEXT, html
 
 router = Router(name="group-protect")      # commands
 watch = Router(name="group-watch")         # every other message (must be the last group router)
@@ -46,15 +46,84 @@ LOCKS: dict[str, str] = {
     "bots": "افزودن ربات",
     "english": "متن انگلیسی",
     "emoji": "ایموجی پریمیوم",
+    "channel": "هویت کانال",
 }
+# how a lock is named in "sending … is not allowed here"
+NOTICE_NAME = {"all": "پیام", "inline": "پیام ربات‌های اینلاین", "channel": "پیام با هویت کانال", "mention": "منشن",
+               "english": "متن انگلیسی", "link": "لینک"}
 ALIASES = {"url": "link", "links": "link", "fwd": "forward", "forwards": "forward", "stickers": "sticker",
            "animation": "gif", "file": "document", "files": "document", "bot": "bots", "music": "audio",
            "photos": "photo", "videos": "video", "voices": "voice", "polls": "poll", "media": "media",
            "لینک": "link", "فوروارد": "forward", "عکس": "photo", "ویدیو": "video", "گیف": "gif",
-           "استیکر": "sticker", "ویس": "voice", "فایل": "document", "ربات": "bots", "همه": "all"}
+           "استیکر": "sticker", "ویس": "voice", "فایل": "document", "ربات": "bots", "همه": "all",
+           "کانال": "channel", "channels": "channel"}
 MEDIA_LOCKS = ("photo", "video", "gif", "sticker", "voice", "videonote", "audio", "document")
 _LINK = re.compile(r"(https?://|www\.|t\.me/|telegram\.me/|\b[\w-]+\.(com|ir|org|net|me|io|xyz|info)\b)", re.I)
 _LATIN = re.compile(r"[A-Za-z]{3,}")
+_URL_TOKEN = re.compile(r"\S*(?:https?://|www\.|t\.me/|telegram\.me/|\b[\w-]+\.(?:com|ir|org|net|me|io|xyz|info)\b)\S*",
+                        re.I)
+# what a newcomer may not send while newbie_time lasts (plain text only)
+NEWBIE_LOCKS = ("link", "forward", "inline", "contact", "location", "poll", "game") + MEDIA_LOCKS
+
+
+# ---- allowed links (a link lock lets these through) ------------------------------------------------------------------
+def link_key(link: str) -> tuple[str, str]:
+    """(host, first path part) of a link, an @username or a t.me link: t.me/s/x and telegram.me/x are t.me/x."""
+    s = (link or "").strip().strip("()[]<>«»\"'.,،!؟?:;").lower()
+    if s.startswith("@"):
+        return "t.me", s[1:]
+    s = re.sub(r"^[a-z][a-z0-9+.-]*://", "", s)
+    host, _, path = s.partition("/")
+    host = host.rsplit("@", 1)[-1].split(":")[0]
+    if host.startswith("www."):
+        host = host[4:]
+    if host in ("telegram.me", "telegram.dog"):
+        host = "t.me"
+    parts = [p for p in re.split(r"[/?#]", path) if p]
+    first = parts[0] if parts else ""
+    if host == "t.me" and first == "s" and len(parts) > 1:
+        first = parts[1]
+    return host, first
+
+
+def clean_allowed(entry: str) -> str | None:
+    """A typed allowed link as stored: t.me/name for Telegram, otherwise the domain. None if it is not a link."""
+    host, first = link_key(entry)
+    if host == "t.me" and first:
+        return f"t.me/{first}"
+    if "." in host and re.fullmatch(r"[a-z0-9.-]+", host or "") and not host.startswith("."):
+        return host
+    return None
+
+
+def link_allowed(link: str, allowed: list[str]) -> bool:
+    host, first = link_key(link)
+    for entry in allowed:
+        a_host, a_first = link_key(entry)
+        if a_host == "t.me" and a_first:
+            if host == "t.me" and first == a_first:
+                return True
+        elif a_host and (host == a_host or host.endswith("." + a_host)):
+            return True
+    return False
+
+
+def _entities(msg: Message):
+    """(entity, the text it is in) for the text and the caption."""
+    for ents, body in ((msg.entities, msg.text), (msg.caption_entities, msg.caption)):
+        for e in ents or []:
+            yield e, body or ""
+
+
+def links_in(msg: Message) -> list[str]:
+    body = msg.text or msg.caption or ""
+    out = [m.group(0) for m in _URL_TOKEN.finditer(body)]
+    for e, src in _entities(msg):
+        if e.type == "text_link" and e.url:
+            out.append(e.url)
+        elif e.type == "url":
+            out.append(e.extract_from(src))
+    return out
 
 
 def _parse_locks(args: str | None) -> tuple[list[str], list[str]]:
@@ -109,7 +178,8 @@ async def cmd_unlock(msg: Message, ctx: AppContext, command: CommandObject) -> N
 @router.message(Command("locks", prefix=PREFIX))
 async def cmd_locks(msg: Message, ctx: AppContext) -> None:
     locks = await groups(ctx).get(msg.chat.id, "locks")
-    lines = ["🔐 <b>قفل‌های گروه</b>"] + [f"{'🔒' if k in locks else '🔓'} {v} — <code>{k}</code>" for k, v in LOCKS.items()]
+    lines = ["🔐 <b>قفل‌های گروه</b> (🔴 قفل · 🟢 آزاد)"] + [f"{'🔴' if k in locks else '🟢'} {v} — <code>{k}</code>"
+                                                         for k, v in LOCKS.items()]
     lines.append("\n<code>/lock نوع</code> · <code>/unlock نوع</code> (مدیران قفل‌ها را دور می‌زنند)")
     await reply(msg, "\n".join(lines))
 
@@ -151,6 +221,85 @@ async def cmd_floodmode(msg: Message, ctx: AppContext, command: CommandObject) -
     await reply(msg, f"✅ برخورد با فلود: <b>{MODE_FA[mode]}</b>")
 
 
+# ---- allowed links ----------------------------------------------------------------------------------------
+@router.message(Command("allowlink", "addallowlink", prefix=PREFIX))
+async def cmd_allowlink(msg: Message, ctx: AppContext, command: CommandObject) -> None:
+    if not await require(msg, "can_delete_messages"):
+        return
+    entries = [clean_allowed(w) for w in re.split(r"[\s,،]+", command.args or "") if w]
+    good = [e for e in entries if e]
+    if not good:
+        await notice(msg, "⚠️ مثال: <code>/allowlink @MyChannel example.com</code>\n"
+                          "با قفل لینک، این لینک‌ها و کانال‌ها پاک نمی‌شوند.")
+        return
+    g = groups(ctx)
+    allowed = list(dict.fromkeys(await g.get(msg.chat.id, "allowed_links") + good))[:100]
+    await g.set(msg.chat.id, allowed_links=allowed)
+    await reply(msg, "✅ لینک مجاز: " + "، ".join(f"<code>{esc(e)}</code>" for e in good))
+
+
+@router.message(Command("rmallowlink", "unallowlink", prefix=PREFIX))
+async def cmd_rmallowlink(msg: Message, ctx: AppContext, command: CommandObject) -> None:
+    if not await require(msg, "can_delete_messages"):
+        return
+    gone = {clean_allowed(w) for w in re.split(r"[\s,،]+", command.args or "") if w} - {None}
+    g = groups(ctx)
+    allowed = await g.get(msg.chat.id, "allowed_links")
+    kept = [e for e in allowed if e not in gone]
+    await g.set(msg.chat.id, allowed_links=kept)
+    await reply(msg, f"✅ {len(allowed) - len(kept)} لینک از فهرست مجاز حذف شد." if len(kept) < len(allowed) else
+                "⚠️ این لینک‌ها در فهرست مجاز نبودند. فهرست: /allowlinks")
+
+
+@router.message(Command("allowlinks", "allowlist", prefix=PREFIX))
+async def cmd_allowlinks(msg: Message, ctx: AppContext) -> None:
+    allowed = await groups(ctx).get(msg.chat.id, "allowed_links")
+    await reply(msg, "🔗 <b>لینک‌های مجاز</b>\n" + ("\n".join(f"• <code>{esc(e)}</code>" for e in allowed) or
+                                                   "<i>(خالی)</i>") +
+                "\n\nافزودن: <code>/allowlink @کانال یا دامنه</code> · حذف: <code>/rmallowlink …</code>")
+
+
+# ---- trusted members ---------------------------------------------------------------------------------------
+@router.message(Command("approve", prefix=PREFIX))
+async def cmd_approve(msg: Message, ctx: AppContext, command: CommandObject) -> None:
+    if not await require(msg, "can_restrict_members"):
+        return
+    t, _ = await target(msg, ctx, command.args)
+    if t is None:
+        return
+    if t.id == msg.bot.id or await is_admin(msg.bot, msg.chat.id, t.id):
+        await notice(msg, "🛡 مدیران گروه (و خود ربات) همیشه معاف‌اند؛ نیازی به این کار نیست.")
+        return
+    await groups(ctx).approve(msg.chat.id, t.id, t.name, msg.from_user.id if msg.from_user else None)
+    await reply(msg, text("g_approved", user=html(t.mention)))
+
+
+@router.message(Command("unapprove", "disapprove", prefix=PREFIX))
+async def cmd_unapprove(msg: Message, ctx: AppContext, command: CommandObject) -> None:
+    if not await require(msg, "can_restrict_members"):
+        return
+    t, _ = await target(msg, ctx, command.args)
+    if t is None:
+        return
+    if await groups(ctx).unapprove(msg.chat.id, t.id):
+        await reply(msg, text("g_unapproved", user=html(t.mention)))
+    else:
+        await notice(msg, f"ℹ️ کاربر {t.mention} در فهرست مورد اعتمادها نبود.")
+
+
+@router.message(Command("approved", prefix=PREFIX))
+async def cmd_approved(msg: Message, ctx: AppContext) -> None:
+    if not await require(msg):
+        return
+    rows = await ctx.db.fetchall("SELECT user_id, name FROM group_approved WHERE chat_id=? ORDER BY ts", (msg.chat.id,))
+    if not rows:
+        await reply(msg, "ℹ️ هنوز کسی مورد اعتماد نشده. روی پیام کاربر ریپلای کنید: <code>/approve</code>")
+        return
+    from .common import mention
+    await reply(msg, "✅ <b>کاربران مورد اعتماد</b> (معاف از قفل‌ها، کلمات ممنوع، فلود و محدودیت عضو جدید)\n" +
+                "\n".join(f"• {mention(r['user_id'], r['name'] or r['user_id'])}" for r in rows[:100]))
+
+
 # ---- the watcher -------------------------------------------------------------------------------------------
 FLOOD_WINDOW = 10                               # seconds
 FLOOD_MIN = 3                                   # the smallest flood limit (fewer would punish normal chatting)
@@ -171,12 +320,15 @@ def flooding(chat_id: int, user_id: int, limit: int, now: float | None = None) -
     return False
 
 
-def broken_lock(msg: Message, locks: list[str]) -> str | None:
-    """The first lock this message breaks."""
+def broken_lock(msg: Message, locks, allowed: list[str] = (), linked: int | None = None) -> str | None:
+    """The first lock this message breaks. `allowed`: links / @channels the link and mention locks let through;
+    `linked`: the group's own channel (it may always post as itself)."""
     if not locks:
         return None
     if "all" in locks:
         return "all"
+    if "channel" in locks and msg.sender_chat is not None and msg.sender_chat.id not in (msg.chat.id, linked):
+        return "channel"
     text = msg.text or msg.caption or ""
     bare_command = bool(re.fullmatch(r"[/!][\w@]+", text.strip()))   # /rules, !report: not "text" to lock
     checks = {
@@ -190,31 +342,105 @@ def broken_lock(msg: Message, locks: list[str]) -> str | None:
         "inline": msg.via_bot is not None,
         "english": bool(_LATIN.search(re.sub(r"(https?://\S+|@\w+|[/!]\w+)", "", text))),
     }
-    ents = (msg.entities or []) + (msg.caption_entities or [])
-    checks["link"] = any(e.type in ("url", "text_link") for e in ents) or bool(_LINK.search(text))
-    checks["mention"] = any(e.type in ("mention", "text_mention") for e in ents)
-    checks["emoji"] = any(e.type == "custom_emoji" for e in ents)
+    ents = list(_entities(msg))
+    if "link" in locks:
+        links = links_in(msg)
+        checks["link"] = any(not link_allowed(x, allowed) for x in links) or (not links and bool(_LINK.search(text)))
+    checks["mention"] = any(e.type == "text_mention" or (e.type == "mention" and not link_allowed(e.extract_from(src),
+                                                                                                  allowed))
+                            for e, src in ents)
+    checks["emoji"] = any(e.type == "custom_emoji" for e, _ in ents)
     for k in locks:
         if checks.get(k):
             return k
     return None
 
 
-async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, mode: str) -> None:
-    await delete(msg.bot, msg.chat.id, msg.message_id)
-    user = msg.from_user
-    if mode == "delete" or user is None or msg.sender_chat is not None:
+NOTICE_TTL = 60                                 # seconds a "your message was removed" notice stays
+_notices: dict[tuple[int, int], int] = {}       # (chat, sender) -> their latest notice (only one at a time)
+_linked: dict[int, tuple[float, int | None]] = {}
+
+
+def _sender_key(msg: Message) -> int:
+    return msg.sender_chat.id if msg.sender_chat is not None else (msg.from_user.id if msg.from_user else 0)
+
+
+async def _drop_notice(msg: Message) -> None:
+    old = _notices.pop((msg.chat.id, _sender_key(msg)), None)
+    if old:
+        await delete(msg.bot, msg.chat.id, old)
+
+
+async def _notice(msg: Message, ctx: AppContext, html_text: str) -> None:
+    """A short public notice about a removed message; it replaces the sender's previous one and goes by itself."""
+    await _drop_notice(msg)
+    try:
+        sent = await msg.bot.send_message(msg.chat.id, html_text,
+                                          message_thread_id=msg.message_thread_id if msg.is_topic_message else None)
+    except TelegramAPIError as e:
+        log.info("notice in %s failed: %s", msg.chat.id, e)
         return
+    if len(_notices) > 20000:
+        _notices.clear()
+    _notices[(msg.chat.id, _sender_key(msg))] = sent.message_id
+    await ctx.cleaner.track(msg.chat.id, sent.message_id, "notice", NOTICE_TTL)
+
+
+def _who(msg: Message) -> str:
+    return handle(chat=msg.sender_chat) if msg.sender_chat is not None else handle(msg.from_user)
+
+
+async def linked_chat(bot, chat_id: int) -> int | None:
+    """The channel linked to this group (its posts and its admins writing as it are not "someone else's channel")."""
+    hit = _linked.get(chat_id)
+    if hit and time.monotonic() - hit[0] < 3600:
+        return hit[1]
+    try:
+        linked = getattr(await bot.get_chat(chat_id), "linked_chat_id", None)
+    except TelegramAPIError:
+        linked = None
+    if len(_linked) > 5000:
+        _linked.clear()
+    _linked[chat_id] = (time.monotonic(), linked)
+    return linked
+
+
+async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, conf: dict) -> None:
+    """The message goes. The member is told (it disappears after a minute); the n-th time within a day the group's
+    action follows and the count starts again."""
+    await delete(msg.bot, msg.chat.id, msg.message_id)
+    mode, limit = conf["blocklist_mode"], max(1, int(conf["bl_strikes"]))
+    user = msg.from_user if msg.sender_chat is None else None
+    if user is None or mode not in NEXT:                  # a channel / anonymous sender, or "only delete"
+        if conf["bl_notice"] and (user is not None or msg.sender_chat is not None):
+            await _notice(msg, ctx, text("g_bl_notice", user=html(_who(msg)), strike="", limit=limit, next=""))
+        return
+    g = groups(ctx)
+    count = await g.strike(msg.chat.id, user.id)
+    if count < limit:
+        if conf["bl_notice"]:
+            await _notice(msg, ctx, text("g_bl_notice", user=html(_who(msg)), strike=count, limit=limit,
+                                         next=NEXT[mode]))
+        return
+    await g.reset_strikes(msg.chat.id, user.id)
+    await _drop_notice(msg)                               # the action message takes its place
     t = Target(user.id, user.full_name)
     if mode == "warn":
         from .moderation import give_warn
-        await give_warn(msg, ctx, t, f"کلمه‌ی ممنوع: {word}", None)
+        await give_warn(msg, ctx, t, f"{limit} بار استفاده از کلمه‌ی ممنوع", None)
+        return
+    seconds = int(conf["bl_time"]) if mode in ("mute", "ban") else 0
+    try:
+        await punish(msg.bot, msg.chat.id, user.id, mode, seconds)
+    except TelegramAPIError as e:
+        log.info("blocklist action failed in %s: %s", msg.chat.id, e)
         return
     try:
-        await punish(msg.bot, msg.chat.id, user.id, mode)
-        await msg.bot.send_message(msg.chat.id, text("g_blocklist", user=html(t.mention), action=ACTION[mode]))
+        await msg.bot.send_message(msg.chat.id, text("g_blocklist", user=html(_who(msg)), action=ACTION[mode],
+                                                     duration=human_duration(seconds) if seconds else ""),
+                                   message_thread_id=msg.message_thread_id if msg.is_topic_message else None)
     except TelegramAPIError as e:
-        log.info("blocklist action failed: %s", e)
+        log.info("blocklist message failed in %s: %s", msg.chat.id, e)
 
 
 SERVICE = ("new_chat_members", "left_chat_member", "migrate_to_chat_id", "migrate_from_chat_id", "pinned_message",
@@ -224,7 +450,7 @@ SERVICE = ("new_chat_members", "left_chat_member", "migrate_to_chat_id", "migrat
 
 
 async def guard(msg: Message, ctx: AppContext, edited: bool = False) -> bool:
-    """Locks, blocklist and flood for one message (new or edited), before any command sees it.
+    """Locks, newcomer limits, blocklist and flood for one message (new or edited), before any command sees it.
     Returns True when the message was removed (nothing else should handle it)."""
     if any(getattr(msg, k, None) for k in SERVICE) or msg.is_automatic_forward:
         return False
@@ -234,18 +460,38 @@ async def guard(msg: Message, ctx: AppContext, edited: bool = False) -> bool:
         await g.seen(chat_id, msg.from_user)
     conf = await g.conf(chat_id)
     body = msg.text or msg.caption or ""
-    if not conf["locks"] and not conf["flood_limit"] and not (body and await g.words(chat_id)):
+    if not conf["locks"] and not conf["flood_limit"] and not conf["newbie_time"] and \
+            not (body and await g.words(chat_id)):
         return False                                     # nothing to check: no admin lookup either
     if await sender_is_admin(msg):
         return False
-    if broken_lock(msg, conf["locks"]):
+    uid = msg.from_user.id if msg.from_user and msg.sender_chat is None else None
+    if uid is not None and uid in await g.approved_ids(chat_id):
+        return False                                     # a trusted member
+    locks = conf["locks"]
+    linked = None
+    if "channel" in locks and msg.sender_chat is not None and msg.sender_chat.id != chat_id:
+        linked = await linked_chat(msg.bot, chat_id)
+    lock = broken_lock(msg, locks, conf["allowed_links"], linked)
+    if lock:
         await delete(msg.bot, chat_id, msg.message_id)
+        if conf["lock_notice"]:
+            await _notice(msg, ctx, text("g_locked", user=html(_who(msg)),
+                                         lock=NOTICE_NAME.get(lock, LOCKS.get(lock, lock))))
         return True
+    if uid is not None and conf["newbie_time"]:
+        since = await g.joined_at(chat_id, uid)
+        left = since + int(conf["newbie_time"]) - int(time.time()) if since else 0
+        if left > 0 and broken_lock(msg, NEWBIE_LOCKS, conf["allowed_links"]):
+            await delete(msg.bot, chat_id, msg.message_id)
+            if conf["lock_notice"]:
+                await _notice(msg, ctx, text("g_newbie", user=html(_who(msg)), duration=rough_duration(left)))
+            return True
     if body and (word := await blocked_word(ctx, chat_id, body)):
-        await _blocklist_hit(msg, ctx, word, conf["blocklist_mode"])
+        await _blocklist_hit(msg, ctx, word, conf)
         return True
-    if not edited and conf["flood_limit"] and msg.from_user and msg.sender_chat is None and \
-            msg.media_group_id is None and flooding(chat_id, msg.from_user.id, conf["flood_limit"]):
+    if not edited and conf["flood_limit"] and uid is not None and msg.media_group_id is None and \
+            flooding(chat_id, uid, conf["flood_limit"]):
         await _flood_hit(msg, conf)
         return True
     return False

@@ -43,9 +43,12 @@ HELP = """دستورها با <code>/</code> یا <code>!</code> کار می‌�
 دکمه‌ها، حالت ریچ و بقیه‌ی تنظیمات پاسخ‌های سریع از پنل ربات (<code>/admin</code>).
 
 🔐 <b>محافظت</b>
-<code>/lock نوع</code> · <code>/unlock نوع</code> · <code>/locks</code>
-<code>/addblocklist کلمه</code> · <code>/rmblocklist کلمه</code> · <code>/blocklist</code> · <code>/blocklistmode</code>
+<code>/lock نوع</code> · <code>/unlock نوع</code> · <code>/locks</code> (مثلاً <code>link</code>، <code>forward</code>، <code>channel</code>)
+<code>/allowlink @کانال یا دامنه</code> · <code>/rmallowlink</code> · <code>/allowlinks</code> (لینک‌هایی که قفل لینک پاک نمی‌کند)
+<code>/addblocklist کلمه</code> · <code>/rmblocklist کلمه</code> · <code>/blocklist</code>
+<code>/blocklistmode warn 3</code> (بار سوم اخطار؛ یا <code>mute 3 1d</code>، <code>kick</code>، <code>ban</code>، <code>delete</code>)
 <code>/setflood 7|off</code> · <code>/setfloodmode mute|kick|ban</code>
+<code>/approve</code> · <code>/unapprove</code> · <code>/approved</code> (کاربر مورد اعتماد: معاف از قفل، کلمه‌ی ممنوع و فلود)
 
 ℹ️ <b>دیگر</b>
 <code>/report</code> یا <code>@admin</code> (ریپلای) · <code>/admins</code> · <code>/id</code> · <code>/info</code>
@@ -210,16 +213,22 @@ async def cmd_settings(msg: Message, ctx: AppContext) -> None:
     onoff = lambda v: "✅ روشن" if v else "❌ خاموش"  # noqa: E731
     quick = len(await groups(ctx).replies(msg.chat.id))      # without shared replies switched off here
     words = await ctx.db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=?", (msg.chat.id,), 0)
+    trusted = len(await groups(ctx).approved_ids(msg.chat.id))
+    from .content import describe_mode
     warn_time = f" ({human_duration(c['warn_time'])})" if c["warn_time"] else ""
     flood = f"{c['flood_limit']} پیام در {FLOOD_WINDOW} ثانیه ← {MODE_FA[c['flood_mode']]}" if c["flood_limit"] else "❌ خاموش"
     await reply(msg, "\n".join([
         f"⚙️ <b>تنظیمات {esc(msg.chat.title or 'گروه')}</b>", "",
         f"👋 خوش‌آمد: {onoff(c['welcome_on'])} · خداحافظی: {onoff(c['goodbye_on'])}",
         f"🧹 پاک کردن خوش‌آمد قبلی: {onoff(c['clean_welcome'])} · پیام‌های سرویس: {onoff(c['clean_service'])}",
-        f"🤖 کپچا: {onoff(c['captcha_on'])} ({human_duration(c['captcha_time'])})",
+        f"🤖 کپچا: {onoff(c['captcha_on'])} ({human_duration(c['captcha_time'])})"
+        + (f" · 🆕 محدودیت عضو جدید: {human_duration(c['newbie_time'])}" if c["newbie_time"] else ""),
         f"⚠️ اخطار: سقف {c['warn_limit']} ← {MODE_FA[c['warn_mode']]}{warn_time}",
         f"🌊 ضد فلود: {flood}",
-        f"🔐 قفل‌ها: {'، '.join(LOCKS[k] for k in c['locks'] if k in LOCKS) or 'هیچ'}",
-        f"🚫 کلمات ممنوع: {words} ({MODE_FA[c['blocklist_mode']]})",
+        f"🔐 قفل‌ها: {'، '.join(LOCKS[k] for k in c['locks'] if k in LOCKS) or 'هیچ'}"
+        + (f" · لینک مجاز: {len(c['allowed_links'])}" if c["allowed_links"] else ""),
+        f"🚫 کلمات ممنوع: {words} ({describe_mode(c)})",
+        f"✅ مورد اعتماد: {trusted} · 🧹 پاک شدن دستورها: "
+        + (human_duration(c["clean_commands"]) if c["clean_commands"] else "❌ خاموش"),
         f"⚡️ پاسخ سریع: {quick} · 📜 قوانین: {'دارد' if c['rules'] else 'ندارد'}",
         "", "راهنما: /help"]))
