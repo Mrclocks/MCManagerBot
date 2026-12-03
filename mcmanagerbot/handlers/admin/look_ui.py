@@ -28,6 +28,8 @@ SECTIONS: dict[str, tuple] = {
     "join": ("📣 عضویت اجباری", None, ("join",), (), ("join",)),
     "group": ("👥 مدیریت گروه", None, ("group",), (), ("group",)),
 }
+# sections that live in their own part of the panel, not in 🎨 appearance (section -> where "back" leads)
+OWN_PLACE = {"group": "adm:gr"}
 _SYSTEM_STAGES = ("_off", "_too_many", "_gone", "_receipt_bad", "_bad_amount", "_cancelled", "_expired")
 _SYSTEM_KEYS = {"g_admins_only", "g_need_right", "g_bot_right", "g_protected", "g_no_rules", "g_bots_locked", "maintenance", "banned", "menu_gone", "unknown", "ticket_bad", "ticket_gone", "ticket_wait",
                 "my_tickets_empty", "force_join_missing"}
@@ -83,7 +85,7 @@ def section_of_group(group: str) -> str:
 
 
 async def look_screen(event, ctx: AppContext) -> None:
-    secs = [ab(spec[0], f"adm:lk:{s}") for s, spec in SECTIONS.items()]
+    secs = [ab(spec[0], f"adm:lk:{s}") for s, spec in SECTIONS.items() if s not in OWN_PLACE]
     rows = [[ab("🧩 منوی اصلی و زیرمنوها", "adm:menu:0")]]
     rows += [secs[i:i + 2] for i in range(0, len(secs), 2)]
     rows += [[ab("🤖 پروفایل ربات", "adm:bp")], [ab("🔙 بازگشت", "adm:set")]]
@@ -114,7 +116,7 @@ async def section_screen(event, ctx: AppContext, sec: str, system: bool = False)
         n = sum(is_system(k) for k in section_texts(sec))
         if n:
             rows.append([ab(f"⚠️ پیام‌های سیستمی ({n})", f"adm:lk:{sec}:s")])
-    rows.append([ab("🔙 بازگشت", f"adm:lk:{sec}" if system else "adm:c:look")])
+    rows.append([ab("🔙 بازگشت", f"adm:lk:{sec}" if system else OWN_PLACE.get(sec, "adm:c:look"))])
     head = f"{title}" + (" — ⚠️ پیام‌های سیستمی" if system else "")
     note = ("پیام‌های خطا، محدودیت و حالت‌های خاص؛ معمولاً نیازی به تغییر ندارند." if system else
             "✍️ = متن پیام  •  🔘 = دکمه  •  ✏️ = ویرایش‌شده")

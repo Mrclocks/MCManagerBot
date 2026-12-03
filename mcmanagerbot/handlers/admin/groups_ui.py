@@ -64,7 +64,7 @@ SECTIONS: dict[str, tuple[str, tuple[str, ...], str]] = {
     "bl": ("🔞 کلمات ممنوع", ("blocklist_mode",), ""),
     "r": ("📜 قوانین", ("rules_rich",), ""),
     "d": ("🎨 نمایش پیام‌ها", ("help_rich", "private_notices"),
-          "متن پیام‌ها (اخطار، بن، کپچا و …) و دکمه‌هایشان در «🎨 ظاهر ربات ← 👥 مدیریت گروه» ویرایش می‌شوند."),
+          "متن پیام‌ها (اخطار، بن، کپچا و …) و دکمه‌هایشان در فهرست گروه‌ها ← «✍️ متن‌ها و دکمه‌های گروه» ویرایش می‌شوند."),
 }
 # where each key lives (for "back" after typing a value)
 SECTION_OF = {k: sec for sec, (_, keys, _) in SECTIONS.items() for k in keys}
@@ -339,13 +339,16 @@ async def locks_screen(event, ctx: AppContext, cid: int) -> None:
     if await group_row(ctx, cid) is None:
         return await list_screen(event, ctx)
     locks = await groups(ctx).get(cid, "locks")
-    cells = [ab(f"{'🔒' if k in locks else '🔓'} {LOCKS[k]}", f"adm:gl:{cid}:{k}") for k in LOCK_ORDER]
+    # red = locked, green = free (the words say it too, for apps that don't show button colours)
+    cells = [ab(f"{LOCKS[k]}: {'قفل' if k in locks else 'آزاد'}", f"adm:gl:{cid}:{k}",
+                "danger" if k in locks else "success") for k in LOCK_ORDER]
     rows = [cells[i:i + 2] for i in range(0, len(cells), 2)]
-    rows += [[ab("🔒 همه‌ی رسانه‌ها", f"adm:gl:{cid}:_media"), ab("🔓 باز کردن همه", f"adm:gl:{cid}:_none")],
+    rows += [[ab("⛔️ قفل همه‌ی رسانه‌ها", f"adm:gl:{cid}:_media", "danger"),
+              ab("✅ آزاد کردن همه", f"adm:gl:{cid}:_none", "success")],
              [ab("🔙 بازگشت", f"adm:g:{cid}")]]
-    await show(event, "🔐 <b>قفل‌ها</b>\nبا هر لمس، آن نوع پیام قفل 🔒 یا باز 🔓 می‌شود. پیام قفل‌شده‌ی اعضا خودکار پاک "
-                      "می‌شود؛ مدیران گروه معاف‌اند.\n\n<i>«همه‌ی پیام‌ها» یعنی فقط مدیران می‌توانند پیام بدهند.</i>",
-               kb(*rows))
+    await show(event, "🔐 <b>قفل‌ها</b>\n🔴 قرمز = قفل · 🟢 سبز = آزاد. با هر لمس وضعیت عوض می‌شود.\n"
+                      "پیام قفل‌شده‌ی اعضا خودکار پاک می‌شود؛ مدیران گروه معاف‌اند.\n\n"
+                      "<i>«همه‌ی پیام‌ها» یعنی فقط مدیران می‌توانند پیام بدهند.</i>", kb(*rows))
 
 
 @router.callback_query(F.data.regexp(r"^adm:gl:-?\d+$"))
