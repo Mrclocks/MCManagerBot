@@ -97,7 +97,9 @@ def setting_rows(cid: int, conf: dict, keys) -> list:
         base = f"adm:gs:{cid}:{k}"
         shown = f"{label}: {value_label(k, conf[k])}"
         if kind in ("num", "dur"):
-            rows.append([ab("➖", f"{base}:-"), ab(shown, f"{base}:n"), ab("➕", f"{base}:+")])
+            # the label gets its own row (three buttons in a row cut it short on phones); ➖ / ➕ under it
+            rows.append([ab(shown, f"{base}:n")])
+            rows.append([ab("➖", f"{base}:-", "danger"), ab("➕", f"{base}:+", "success")])
         else:
             rows.append([ab(shown, f"{base}:t")])
     return rows

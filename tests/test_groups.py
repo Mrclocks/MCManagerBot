@@ -987,3 +987,14 @@ async def test_refused_rich_message_is_reported_in_the_panel(h):
     assert "ریچ" in await h.ctx.db.scalar("SELECT last_error FROM group_replies WHERE id=?", (rid,))
     await h.press(f"adm:gqi:{rid}", uid=OWNER)
     assert "RICH_MESSAGE_INVALID" in h.screen()[0]
+
+
+async def test_steppers_keep_their_label_on_its_own_row(h):
+    await setup_group(h)
+    for screen in (f"adm:g:{GROUP}:wr", f"adm:gqi:{await h.ctx.db.scalar('SELECT MIN(id) FROM group_replies')}"):
+        await h.press(screen, uid=OWNER)
+        rows = h.screen()[1]
+        for i, row in enumerate(rows):
+            if any(t == "➖" for t, _, _ in row):
+                assert [(t, s) for t, _, s in row] == [("➖", "danger"), ("➕", "success")]
+                assert len(rows[i - 1]) == 1, "the label is alone above ➖ / ➕"
