@@ -21,11 +21,10 @@ COMMANDS_FA = {
     "help": "❓ راهنمای استفاده از ربات",
     "cancel": "✖️ لغو عملیات جاری و بازگشت به منو",
 }
-# groups: what every member sees, and what the group's admins see
+# groups: commands members can use (not listed for them) and the list the group's admins see
 GROUP_FA = {
     "rules": "📜 قوانین گروه",
-    "notes": "📝 یادداشت‌ها",
-    "filters": "🔁 فیلترها",
+    "notes": "⚡️ پاسخ‌های سریع",
     "warns": "⚠️ اخطارهای من / کاربر",
     "report": "🚨 گزارش پیام به مدیران (ریپلای)",
     "id": "🆔 آیدی",
@@ -66,9 +65,11 @@ def admin_commands() -> list[BotCommand]:
 
 async def apply_defaults(bot: Bot) -> None:
     """Defaults for everyone, plus the 'Menu' button."""
-    for scope in (BotCommandScopeDefault(), BotCommandScopeAllPrivateChats()):
-        await bot.set_my_commands(user_commands(), scope=scope)
-    await bot.set_my_commands(_cmds(GROUP_FA), scope=BotCommandScopeAllGroupChats())
+    await bot.set_my_commands(user_commands(), scope=BotCommandScopeAllPrivateChats())
+    # in groups only the group's admins get a command list: ordinary members see none (the default scope is what
+    # Telegram falls back to for them, so it must be empty too)
+    for scope in (BotCommandScopeAllGroupChats(), BotCommandScopeDefault()):
+        await bot.delete_my_commands(scope=scope)
     await bot.set_my_commands(_cmds(GROUP_ADMIN_FA), scope=BotCommandScopeAllChatAdministrators())
     await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
 

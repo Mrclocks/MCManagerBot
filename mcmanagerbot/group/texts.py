@@ -28,20 +28,20 @@ _DEFS = [
             "🛡 برای کار کامل، مرا <b>مدیر گروه</b> کنید و دسترسی‌های حذف پیام، محدود کردن اعضا و سنجاق را بدهید.\n"
             "📖 فهرست دستورها: /help"),
     TextDef("g_ban", "group", "مسدود شدن (بن)",
-            "🚫 {user} از گروه <b>مسدود</b> شد.\n⏳ مدت: {duration}\n📝 دلیل: {reason}\n👮 توسط: {admin}", {**U, **D, **R, **A}),
+            "🚫 کاربر {user} از گروه <b>مسدود</b> شد.\n⏳ مدت: {duration}\n📝 دلیل: {reason}\n👮 توسط: {admin}", {**U, **D, **R, **A}),
     TextDef("g_mute", "group", "بی‌صدا شدن (میوت)",
-            "🔇 {user} <b>بی‌صدا</b> شد.\n⏳ مدت: {duration}\n📝 دلیل: {reason}\n👮 توسط: {admin}", {**U, **D, **R, **A}),
+            "🔇 کاربر {user} <b>بی‌صدا</b> شد.\n⏳ مدت: {duration}\n📝 دلیل: {reason}\n👮 توسط: {admin}", {**U, **D, **R, **A}),
     TextDef("g_kick", "group", "اخراج (کیک)",
-            "👢 {user} از گروه <b>اخراج</b> شد.\n📝 دلیل: {reason}\n👮 توسط: {admin}", {**U, **R, **A}),
+            "👢 کاربر {user} از گروه <b>اخراج</b> شد.\n📝 دلیل: {reason}\n👮 توسط: {admin}", {**U, **R, **A}),
     TextDef("g_unban", "group", "رفع مسدودی",
-            "♻️ {user} از مسدودی خارج شد و می‌تواند دوباره به گروه بیاید.", U),
-    TextDef("g_unmute", "group", "رفع بی‌صدایی", "🔊 {user} دوباره می‌تواند پیام بدهد.", U),
-    TextDef("g_kickme", "group", "خروج با /kickme", "👋 {user} گروه را ترک کرد. به سلامت!", U),
+            "♻️ کاربر {user} از مسدودی خارج شد و می‌تواند دوباره به گروه بیاید.", U),
+    TextDef("g_unmute", "group", "رفع بی‌صدایی", "🔊 کاربر {user} دوباره می‌تواند پیام بدهد.", U),
+    TextDef("g_kickme", "group", "خروج با /kickme", "👋 کاربر {user} گروه را ترک کرد. به سلامت!", U),
     TextDef("g_warn", "group", "اخطار",
-            "⚠️ {user} <b>اخطار</b> گرفت ({count} از {limit})\n📝 دلیل: {reason}",
+            "⚠️ کاربر {user} <b>اخطار</b> گرفت ({count} از {limit})\n📝 دلیل: {reason}",
             {**U, "count": "شماره‌ی اخطار", "limit": "سقف اخطار", **R}),
     TextDef("g_warn_limit", "group", "رسیدن به سقف اخطار",
-            "⛔️ {user} به سقف <b>{limit} اخطار</b> رسید و {action}.\n⏳ مدت: {duration}\n📝 دلیل: {reason}",
+            "⛔️ کاربر {user} به سقف <b>{limit} اخطار</b> رسید و {action}.\n⏳ مدت: {duration}\n📝 دلیل: {reason}",
             {**U, "limit": "سقف اخطار", "action": "مجازات (مسدود شد / بی‌صدا شد / اخراج شد)", **D, **R}),
     TextDef("g_warn_removed", "group", "حذف اخطار با دکمه (زیر پیام اخطار اضافه می‌شود)",
             "✅ این اخطار توسط {admin} حذف شد.", A),
@@ -52,18 +52,18 @@ _DEFS = [
     TextDef("g_unwarn", "group", "حذف آخرین اخطار (/unwarn)",
             "✅ آخرین اخطار {user} حذف شد ({count} از {limit}).", {**U, "count": "اخطارهای باقی‌مانده", "limit": "سقف"}),
     TextDef("g_resetwarns", "group", "صفر شدن اخطارها", "♻️ همه‌ی اخطارهای {user} پاک شد.", U),
-    TextDef("g_no_warns", "group", "کاربر بدون اخطار", "✅ {user} هیچ اخطاری ندارد.", U),
+    TextDef("g_no_warns", "group", "کاربر بدون اخطار", "✅ کاربر {user} هیچ اخطاری ندارد.", U),
     TextDef("g_flood", "group", "ضد فلود (ارسال پشت‌سرهم)",
-            "🌊 {user} به خاطر ارسال پیام‌های پشت‌سرهم {action}.\n⏳ مدت: {duration}",
+            "🌊 کاربر {user} به خاطر ارسال پیام‌های پشت‌سرهم {action}.\n⏳ مدت: {duration}",
             {**U, "action": "مجازات", **D}),
     TextDef("g_blocklist", "group", "کلمه‌ی ممنوع (وقتی برخورد بیشتر از حذف پیام است)",
-            "🚫 {user} به خاطر استفاده از کلمه‌ی ممنوع {action}.", {**U, "action": "مجازات"}),
+            "🚫 کاربر {user} به خاطر استفاده از کلمه‌ی ممنوع {action}.", {**U, "action": "مجازات"}),
     TextDef("g_bots_locked", "group", "افزودن ربات قفل است", "🤖 افزودن ربات در این گروه مجاز نیست؛ ربات حذف شد."),
     TextDef("g_captcha", "group", "کپچای عضو جدید",
-            "🤖 {user} برای اینکه بتوانی در گروه پیام بدهی، تا <b>{duration}</b> دیگر دکمه‌ی زیر را بزن؛ "
+            "🤖 کاربر {user}، برای اینکه بتوانی در گروه پیام بدهی، تا <b>{duration}</b> دیگر دکمه‌ی زیر را بزن؛ "
             "وگرنه از گروه حذف می‌شوی.", {**U, "duration": "مهلت"}),
     TextDef("g_report", "group", "گزارش پیام به مدیران (/report و @admin)",
-            "🚨 پیام {user} به <b>مدیران گروه</b> گزارش شد.", U),
+            "🚨 پیام کاربر {user} به <b>مدیران گروه</b> گزارش شد.", U),
     TextDef("g_rules_head", "group", "تیتر قوانین (/rules)", "📜 <b>قوانین {chatname}</b>", {"chatname": "نام گروه"}),
     TextDef("g_no_rules", "group", "قوانینی ثبت نشده",
             "ℹ️ هنوز قانونی برای این گروه ثبت نشده است."),
@@ -75,11 +75,12 @@ _DEFS = [
             "⚠️ ربات دسترسی «{right}» را ندارد. لطفاً در تنظیمات مدیران گروه این دسترسی را به ربات بدهید.",
             {"right": "نام دسترسی"}),
     TextDef("g_protected", "group", "تلاش برای محدود کردن مدیر",
-            "🛡 {user} مدیر گروه است و نمی‌توان او را محدود کرد.", U),
+            "🛡 کاربر {user} مدیر گروه است و نمی‌توان او را محدود کرد.", U),
     TextDef("g_settings_link", "group", "دکمه‌ی تنظیمات در گروه (/admin برای مدیران ربات)",
             "⚙️ تنظیمات این گروه در پیوی ربات باز می‌شود 👇"),
 ]
 register_texts(*_DEFS)
+TEXT_DEFS_GROUP = tuple(_DEFS)
 
 register_buttons(
     BtnDef("g_unwarn", "group", "زیر پیام اخطار: حذف اخطار (فقط مدیران)", "❌ حذف اخطار", "danger"),
@@ -102,7 +103,8 @@ def gtext(ctx: AppContext, key: str, **values: object) -> str:
         if any(n in OPTIONAL and not values.get(n) for n in names):
             continue
         lines.append(line)
-    return fill("\n".join(lines), **{k: ("" if v is None else v) for k, v in values.items()})
+    from .common import rtl
+    return rtl(fill("\n".join(lines), **{k: ("" if v is None else v) for k, v in values.items()}))
 
 
 def html(value: str) -> Html:

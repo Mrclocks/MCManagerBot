@@ -102,10 +102,11 @@ async def answer(msg: Message, ctx: "AppContext", row) -> None:
         reply_to = msg.message_id
     who = msg.from_user if msg.sender_chat is None else None
     errors: list[str] = []
+    warnings: list[str] = []
     sent = await deliver(msg.bot, ctx, chat_id, content_of(row, who, msg.chat.title or ""), reply_to=reply_to,
                          thread_id=msg.message_thread_id if msg.is_topic_message else None, only_user=only,
-                         errors=errors)
-    await note_result(ctx, row, errors[0] if errors else "")
+                         errors=errors, warnings=warnings)
+    await note_result(ctx, row, (errors or warnings or [""])[0])
     if sent is None:
         return
     _last[key] = now                                   # only a reply that was really sent starts the pause

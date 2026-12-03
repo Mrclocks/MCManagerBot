@@ -10,7 +10,7 @@ from aiogram.types import InlineKeyboardMarkup, Message
 
 from ..context import AppContext
 from ..core.htmlutil import esc
-from .common import (MODE_FA, PREFIX, forget_admins, groups, human_duration, mention, notice, reply, require,
+from .common import (MODE_FA, anonymous_admin, PREFIX, forget_admins, groups, human_duration, mention, notice, reply, require,
                      sender_is_admin, target, text)
 from .render import Content, deliver
 from .texts import html
@@ -95,7 +95,7 @@ async def cmd_info(msg: Message, ctx: AppContext, command: CommandObject) -> Non
     except TelegramAPIError:
         pass
     warns = await g.warn_count(msg.chat.id, uid)
-    await reply(msg, f"👤 {mention(uid, name)}\n🆔 <code>{uid}</code>\n📍 وضعیت: {status}\n"
+    await reply(msg, f"👤 کاربر: {mention(uid, name)}\n🆔 <code>{uid}</code>\n📍 وضعیت: {status}\n"
                      f"⚠️ اخطار: {warns}/{await g.get(msg.chat.id, 'warn_limit')}")
 
 
@@ -177,8 +177,13 @@ async def at_admin(msg: Message, ctx: AppContext) -> None:
 
 
 async def settings_link(msg: Message, ctx: AppContext) -> bool:
-    """A bot admin gets a button that opens this group's settings in the bot's private chat."""
-    if msg.from_user is None or msg.sender_chat is not None or await ctx.role_of(msg.from_user.id) not in ("owner", "admin"):
+    """A bot admin gets a button that opens this group's settings in the bot's private chat. An anonymous admin can't
+    be identified, so they get the button too: the panel only opens for the bot's own owners / admins."""
+    if anonymous_admin(msg):
+        if not await ctx.admin_ids("settings"):
+            return False
+    elif msg.from_user is None or msg.sender_chat is not None or \
+            await ctx.role_of(msg.from_user.id) not in ("owner", "admin"):
         return False
     me = await msg.bot.me()
     url = f"https://t.me/{me.username}?start=gs{msg.chat.id}"

@@ -20,7 +20,7 @@ DEFAULT_CONF: dict[str, Any] = {
     "welcome_rich": False,        # send the welcome as a rich message
     "welcome": "سلام {mention} 👋\nبه <b>{chatname}</b> خوش آمدی!",
     "goodbye_on": False,
-    "goodbye": "{first} از گروه رفت. 👋",
+    "goodbye": "👋 کاربر {first} از گروه رفت.",
     "clean_welcome": True,        # only the latest welcome stays in the group
     "last_welcome": None,         # message id of the latest welcome
     "clean_service": False,       # delete "X joined / left" service messages

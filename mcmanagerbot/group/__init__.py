@@ -51,11 +51,11 @@ class GroupGate(BaseMiddleware):
                 text = (event.text or "").strip()
                 if not text[:1] in ("/", "!") or event.from_user is None:
                     return None
-                from .greet import allowed_to_add
-                role = await ctx.role_of(event.from_user.id)
-                if not allowed_to_add(ctx, role):
+                from .greet import responsible_admin
+                who = await responsible_admin(event.bot, ctx, event)
+                if who is None:
                     return None
-                await groups(ctx).register(chat.id, chat.title or "", event.from_user.id)
+                await groups(ctx).register(chat.id, chat.title or "", who or None)
         elif isinstance(event, CallbackQuery):
             if event.message is None or not await groups(ctx).known(event.message.chat.id):
                 try:                                  # don't leave the button spinning

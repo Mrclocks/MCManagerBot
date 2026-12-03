@@ -134,7 +134,7 @@ async def give_warn(msg: Message, ctx: AppContext, t: Target, reason: str, by_id
         try:
             await punish(msg.bot, msg.chat.id, t.id, mode, seconds if mode != "kick" else 0)
         except TelegramAPIError as e:
-            await notice(msg, f"⚠️ {t.mention} به سقف {limit} اخطار رسید ولی: {telegram_error(e)}")
+            await notice(msg, f"⚠️ کاربر {t.mention} به سقف {limit} اخطار رسید ولی: {telegram_error(e)}")
             return
         lift = None
         if mode in ("ban", "mute"):                  # an admin can take it back with one tap
@@ -242,7 +242,7 @@ async def cmd_warns(msg: Message, ctx: AppContext, command: CommandObject) -> No
     if not rows:
         await reply(msg, text("g_no_warns", user=html(t.mention)))
         return
-    lines = [f"⚠️ اخطارهای {t.mention}: {len(rows)}/{limit}"]
+    lines = [f"⚠️ اخطارهای کاربر {t.mention}: {len(rows)}/{limit}"]
     lines += [f"{i}. {esc(r['reason']) or '<i>بدون دلیل</i>'}" for i, r in enumerate(rows, 1)]
     await reply(msg, "\n".join(lines))
 

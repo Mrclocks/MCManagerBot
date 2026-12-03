@@ -219,7 +219,7 @@ async def cb_search(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> No
     await ask(cb, state, "tk_search", SEARCH_PROMPT, "adm:home")
 
 
-@on_input("tk_search")
+@on_input("tk_search", perm="support")
 async def in_search(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     query = (msg.text or "").strip()[:100]
     if not query:

@@ -36,6 +36,11 @@ KIND_FA = {"url": "🔗 لینک", "popup": "💬 پیام پاپ‌آپ", "copy
 ALIGNS = ("center", "right", "left")
 ALIGN_FA = {"center": "وسط", "right": "راست", "left": "چپ"}
 RICH_MEDIA = ("photo", "video", "animation")
+
+
+def rich_on(ctx: "AppContext") -> bool:
+    """The main switch (groups list): off = every message is sent simple, whatever its own look is."""
+    return bool(ctx.settings.get("group_rich", True))
 NO_CAPTION = ("sticker", "video_note")
 TEXT_LIMIT, CAPTION_LIMIT = 4096, 1024           # Telegram's limits (visible characters)
 ROOM = 150                                       # kept free for what shortcodes ({mention}, {chatname}...) add
@@ -251,7 +256,7 @@ async def _simple(bot: Bot, chat_id: int, c: Content, kw: dict) -> Message:
 
 async def deliver(bot: Bot, ctx: "AppContext", chat_id: int, c: Content, *, reply_to: int | None = None,
                   thread_id: int | None = None, only_user: int | None = None, fallback_ttl: int = 60,
-                  errors: list[str] | None = None) -> Message | None:
+                  errors: list[str] | None = None, warnings: list[str] | None = None) -> Message | None:
     """Send `c` to the chat. `only_user`: an ephemeral message only that member sees (if Telegram can't, an ordinary
     message that is removed after `fallback_ttl` seconds). Never raises for Telegram-side problems: when nothing could
     be sent, Telegram's answer is added to `errors`."""
@@ -260,7 +265,7 @@ async def deliver(bot: Bot, ctx: "AppContext", chat_id: int, c: Content, *, repl
         kw["reply_parameters"] = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
     if thread_id:
         kw["message_thread_id"] = thread_id
-    rich_ok = c.rich and bool(ctx.settings.get("group_rich", True)) and (c.ctype is None or c.ctype in RICH_MEDIA)
+    rich_ok = c.rich and rich_on(ctx) and (c.ctype is None or c.ctype in RICH_MEDIA)
 
     async def attempt(extra: dict) -> Message:
         if rich_ok:
@@ -269,6 +274,9 @@ async def deliver(bot: Bot, ctx: "AppContext", chat_id: int, c: Content, *, repl
                 return await bot.send_rich_message(chat_id, msg, **kw, **extra)
             except (TelegramBadRequest, ValueError) as e:
                 log.warning("rich message refused in %s (%s): sending a simple message", chat_id, e)
+                if warnings is not None:
+                    warnings.append("پیام ریچ را تلگرام نپذیرفت و ساده فرستاده شد: "
+                                    + str(getattr(e, "message", e))[:250])
         return await _simple(bot, chat_id, c, {**kw, **extra})
 
     if only_user:
