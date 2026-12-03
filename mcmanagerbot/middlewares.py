@@ -54,7 +54,10 @@ class CoreMiddleware(BaseMiddleware):
                       event: TelegramObject, data: dict[str, Any], user) -> Any:
         chat = data.get("event_chat")
         if chat is not None and chat.type != "private":
-            return None                                  # the bot only talks in private chats
+            data["ctx"] = self.ctx
+            if chat.type in ("group", "supergroup"):     # group management (see group/)
+                return await handler(event, data)
+            return None                                  # channels: nothing to do
         upd = data.get("event_update")
         is_edit = upd is not None and upd.edited_message is not None
 

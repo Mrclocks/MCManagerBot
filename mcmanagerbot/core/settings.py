@@ -11,6 +11,8 @@ DEFAULTS: dict[str, Any] = {
     "maintenance": False,        # bot closed for non-admins
     "notify_new_user": False,    # tell owner about each new user
     "show_admin_button": True,   # show "🛠 پنل مدیریت" on the admins' main menu
+    "groups_open": False,
+    "group_rich": True,          # rich messages allowed in groups (off: everything is sent as a simple message)        # may anyone add the bot to their group (False: only the bot's owner / admins)
     "throttle_ms": 400,          # min gap between actions of one user
     "backup_daily": True,        # send a DB backup to the owner every day
     "last_backup_ts": 0,

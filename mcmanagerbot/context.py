@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from .config import Config
 from .core import pay_defaults, ticket_defaults  # noqa: F401  (register default texts/buttons)
+from .group import texts as _group_texts  # noqa: F401  (register the group texts/buttons)
 from .core.buttons import Buttons
 from .core.settings import Settings
 from .core.texts import Texts

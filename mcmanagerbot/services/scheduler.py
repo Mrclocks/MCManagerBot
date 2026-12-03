@@ -56,7 +56,13 @@ async def daily_backup(bot: Bot, ctx: AppContext, now: int) -> None:
             log.warning("backup delivery to %s failed: %s", owner, e)
 
 
+async def captchas(bot: Bot, ctx: AppContext, now: int) -> None:
+    from ..group.greet import expire_captchas
+    await expire_captchas(bot, ctx, now)
+
+
 STEPS = (
+    ("captchas", captchas),
     ("expire_payreqs", expire_payreqs),
     ("cleanup", cleanup),
     ("refresh_cards", refresh_cards),
