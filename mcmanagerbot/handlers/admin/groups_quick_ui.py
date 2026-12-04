@@ -187,7 +187,7 @@ async def in_new_body(msg: Message, ctx: AppContext, d: dict, state: FSMContext)
     top = await ctx.db.scalar("SELECT MAX(sort) FROM group_replies WHERE " +
                               ("chat_id IS NULL" if scope == 0 else "chat_id=?"), () if scope == 0 else (scope,), 0)
     rid = await ctx.db.execute(
-        "INSERT INTO group_replies(chat_id, triggers, html, ctype, file_id, sort, align) VALUES(?,?,?,?,?,?,'full')",
+        "INSERT INTO group_replies(chat_id, triggers, html, ctype, file_id, sort, align) VALUES(?,?,?,?,?,?,'center')",
         (None if scope == 0 else scope, "\n".join(d["triggers"]), body[0], body[1], body[2], (top or 0) + 10))
     groups(ctx).changed()
     await ctx.audit(msg.from_user.id, "quick_add", " ".join(d["triggers"]))

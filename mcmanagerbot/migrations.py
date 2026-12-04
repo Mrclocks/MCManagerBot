@@ -411,8 +411,8 @@ MIGRATIONS: list[str] = [
     );
     ALTER TABLE group_members ADD COLUMN joined_at INTEGER;
     """,
-    # 15: the buttons of rich messages are full width (the message's keyboard) unless placed inside it on purpose;
-    # global bans (from the bot and every group)
+    # 15: global bans (from the bot and every group). (It also set every reply's buttons to "full": the message's
+    # keyboard, which version 16 takes back.)
     """
     UPDATE group_replies SET align='full';
     CREATE TABLE gban_hits (                     -- groups a global ban (users.banned=2) removed someone from
@@ -422,5 +422,9 @@ MIGRATIONS: list[str] = [
         PRIMARY KEY (user_id, chat_id)
     );
     CREATE INDEX idx_users_banned ON users(banned) WHERE banned<>0;
+    """,
+    # 16: the buttons of rich messages stay inside the message again (as before version 15)
+    """
+    UPDATE group_replies SET align='center' WHERE align NOT IN ('center', 'right', 'left', 'none');
     """,
 ]

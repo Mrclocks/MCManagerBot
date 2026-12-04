@@ -475,18 +475,15 @@ async def test_rich_quick_reply_and_fallback(h):
                            (rid,))
     await say(h, MEMBER, "#باگ")
     sent = calls(h, "SendRichMessage")[-1]
-    types = [b["type"] for b in sent["rich_message"]["blocks"]]
-    assert types == ["heading", "paragraph", "footer"], "by default the buttons are full width: the message's keyboard"
-    button = sent["reply_markup"]["inline_keyboard"][0][0]
-    assert button["style"] == "danger" and "start=bug" in button["url"]
-    await h.ctx.db.execute("UPDATE group_replies SET align='center' WHERE id=?", (rid,))
-    common.groups(h.ctx).changed()
-    await say(h, MEMBER, "#باگ")
-    sent = calls(h, "SendRichMessage")[-1]
     blocks = sent["rich_message"]["blocks"]
     assert [b["type"] for b in blocks] == ["heading", "paragraph", "buttons", "footer"] and not sent.get("reply_markup")
     button = blocks[2]["buttons"][0]
     assert button["style"] == "danger" and "start=bug" in button["url"] and blocks[2]["align"] == "center"
+    await h.ctx.db.execute("UPDATE group_replies SET align='none' WHERE id=?", (rid,))
+    common.groups(h.ctx).changed()
+    await say(h, MEMBER, "#باگ")
+    blocks = calls(h, "SendRichMessage")[-1]["rich_message"]["blocks"]
+    assert blocks[2]["type"] == "buttons" and "align" not in blocks[2], "experimental: a row without an alignment"
     h.session.reject_rich = True
     await say(h, MEMBER, "#باگ")
     d = calls(h, "SendMessage")[-1]

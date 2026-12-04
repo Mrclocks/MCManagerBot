@@ -165,7 +165,7 @@ async def save(ctx: "AppContext", chat_id: int, trigger: str, match: str, html_t
     else:
         top = await ctx.db.scalar("SELECT MAX(sort) FROM group_replies WHERE chat_id=?", (chat_id,), 0)
         await ctx.db.execute("INSERT INTO group_replies(chat_id, triggers, match, html, ctype, file_id, sort, align) "
-                             "VALUES(?,?,?,?,?,?,?,'full')", (chat_id, trigger, match, html_text, ctype, file_id, top + 10))
+                             "VALUES(?,?,?,?,?,?,?,'center')", (chat_id, trigger, match, html_text, ctype, file_id, top + 10))
     groups(ctx).changed(chat_id)
 
 
