@@ -1276,3 +1276,9 @@ async def test_odd_digits_are_not_a_user_id(h, caplog):
         await say(h, ADMIN, f"/flood {arg}")
     assert not calls(h, "BanChatMember")
     assert not [r for r in caplog.records if r.name == "mcmanagerbot.errors"]
+
+
+def test_rich_buttons_right_and_left_as_seen_in_a_right_to_left_message():
+    from mcmanagerbot.group.render import Btn, rich_buttons
+    align = {a: rich_buttons([Btn("x")], "gq:p:1", a)[0].align for a in ("right", "left", "center", "none")}
+    assert align == {"right": "left", "left": "right", "center": "center", "none": None}

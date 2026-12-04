@@ -38,6 +38,9 @@ KIND_FA = {"url": "🔗 لینک", "popup": "💬 پیام پاپ‌آپ", "copy
 ALIGNS = ("center", "right", "left", "none")
 ALIGN_FA = {"center": "وسط", "right": "راست", "left": "چپ", "none": "بدون جهت (آزمایشی)"}
 DEFAULT_ALIGN = "center"
+# the message is sent right-to-left (is_rtl), where Telegram's "left" / "right" are mirrored: "right" as the admin
+# means it (the right edge of the screen) is "left" for Telegram
+_TG_ALIGN = {"center": "center", "right": "left", "left": "right"}
 RICH_MEDIA = ("photo", "video", "animation")
 
 
@@ -122,7 +125,7 @@ def rich_buttons(buttons: list[Btn], popup_prefix: str, align: str) -> list[Inpu
         if align == "none":
             out.append(InputRichBlockButtons(buttons=items))
         else:
-            out.append(InputRichBlockButtons(buttons=items, align=align if align in ALIGNS else DEFAULT_ALIGN))
+            out.append(InputRichBlockButtons(buttons=items, align=_TG_ALIGN.get(align, DEFAULT_ALIGN)))
     return out
 
 
