@@ -411,4 +411,16 @@ MIGRATIONS: list[str] = [
     );
     ALTER TABLE group_members ADD COLUMN joined_at INTEGER;
     """,
+    # 15: the buttons of rich messages are full width (the message's keyboard) unless placed inside it on purpose;
+    # global bans (from the bot and every group)
+    """
+    UPDATE group_replies SET align='full';
+    CREATE TABLE gban_hits (                     -- groups a global ban (users.banned=2) removed someone from
+        user_id   INTEGER NOT NULL,
+        chat_id   INTEGER NOT NULL,
+        ts        INTEGER NOT NULL,
+        PRIMARY KEY (user_id, chat_id)
+    );
+    CREATE INDEX idx_users_banned ON users(banned) WHERE banned<>0;
+    """,
 ]

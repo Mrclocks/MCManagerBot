@@ -13,7 +13,7 @@ from aiogram.types import CallbackQuery, Message
 from ...context import AppContext
 from ...core.htmlutil import esc, join_fit, normalize_vars, plain, preview, split_icon, typed_html, unknown_vars, var_lines
 from ...group.common import groups, human_duration
-from ...group.render import (ALIGN_FA, ALIGNS, KIND_FA, KINDS, NO_CAPTION, STYLE_FA, STYLES, Btn, deliver,
+from ...group.render import (ALIGN_FA, ALIGNS, DEFAULT_ALIGN, KIND_FA, KINDS, NO_CAPTION, STYLE_FA, STYLES, Btn, deliver,
                               length_problem, rich_on)
 from ...group.replies import MATCH_FA, MEDIA, VARS, buttons_of, clean_triggers, content_of, triggers_of
 from ...ui import ab, flash, kb, show
@@ -187,7 +187,7 @@ async def in_new_body(msg: Message, ctx: AppContext, d: dict, state: FSMContext)
     top = await ctx.db.scalar("SELECT MAX(sort) FROM group_replies WHERE " +
                               ("chat_id IS NULL" if scope == 0 else "chat_id=?"), () if scope == 0 else (scope,), 0)
     rid = await ctx.db.execute(
-        "INSERT INTO group_replies(chat_id, triggers, html, ctype, file_id, sort) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO group_replies(chat_id, triggers, html, ctype, file_id, sort, align) VALUES(?,?,?,?,?,?,'full')",
         (None if scope == 0 else scope, "\n".join(d["triggers"]), body[0], body[1], body[2], (top or 0) + 10))
     groups(ctx).changed()
     await ctx.audit(msg.from_user.id, "quick_add", " ".join(d["triggers"]))
@@ -229,7 +229,7 @@ async def item_screen(event, ctx: AppContext, rid: int) -> None:
     if rich:
         rows.append([ab("✏️ تیتر" + (" ✓" if r["title"] else ""), f"adm:gqe:{rid}:title"),
                      ab("✏️ پاورقی" + (" ✓" if r["footer"] else ""), f"adm:gqe:{rid}:footer")])
-        rows.append([ab(f"↔️ جای دکمه‌ها: {ALIGN_FA.get(r['align'], 'وسط')}", f"{s}:align:t")])
+        rows.append([ab(f"↔️ جای دکمه‌ها: {ALIGN_FA.get(r['align'], ALIGN_FA[DEFAULT_ALIGN])}", f"{s}:align:t")])
     if r["ctype"]:
         rows.append([ab(f"🗑 حذف {MEDIA_FA.get(r['ctype'], 'رسانه')}", f"{s}:media:x")])
     rows += [[ab(f"🔎 تطبیق: {MATCH_FA[r['match']]}", f"{s}:match:t"), ab(f"👤 چه کسی: {WHO_FA[r['who']]}", f"{s}:who:t")],

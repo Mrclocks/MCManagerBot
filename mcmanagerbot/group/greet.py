@@ -11,6 +11,7 @@ from aiogram.types import CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboard
 
 from ..context import AppContext
 from ..core.htmlutil import esc
+from ..services import bans
 from .common import (ANON_ADMIN, Target, MUTED, PREFIX, anonymous_admin, command_html, delete, fill, forget_admins, group_permissions,
                      groups,
                      human_duration, is_admin,
@@ -183,6 +184,9 @@ async def member_joined(bot: Bot, ctx: AppContext, chat: Chat, user, adder_id: i
     g = groups(ctx)
     conf = await g.conf(chat.id)
     await g.seen(chat.id, user)
+    if not user.is_bot and await bans.globally_banned(ctx, user.id) and \
+            await bans.remove_from_group(bot, ctx, chat.id, user.id):
+        return                                           # banned from the bot and every group: no captcha, no welcome
     adder_admin = adder_id is not None and adder_id != user.id and await is_admin(bot, chat.id, adder_id)
     if not user.is_bot:                                  # the newcomer limits count from now (not for admins' guests)
         await g.joined(chat.id, user.id, None if adder_admin else int(time.time()))

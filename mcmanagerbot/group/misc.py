@@ -24,6 +24,8 @@ HELP = """دستورها با <code>/</code> یا <code>!</code> کار می‌�
 <code>/ban</code> · <code>/tban کاربر 1d</code> · <code>/unban</code> · <code>/kick</code>
 <code>/mute</code> · <code>/tmute کاربر 2h</code> · <code>/unmute</code>
 پیشوند d (مثل <code>/dban</code>) پیام کاربر را هم پاک می‌کند؛ پیشوند s (مثل <code>/sban</code>) بی‌صدا انجام می‌دهد.
+مسدودی با آیدی عددی شخص ثبت می‌شود؛ با عوض کردن یوزرنیم برنمی‌گردد.
+<code>/gban</code> · <code>/ungban</code> مسدودی از ربات و همه‌ی گروه‌ها (فقط ادمین‌های ربات)
 
 ⚠️ <b>اخطار</b>
 <code>/warn کاربر دلیل</code> · <code>/unwarn</code> · <code>/warns</code> · <code>/resetwarns</code>

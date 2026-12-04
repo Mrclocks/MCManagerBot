@@ -21,9 +21,9 @@ async def stats_text(ctx: AppContext, now: int | None = None) -> str:
     db = ctx.db
     now = now or int(time.time())
     q = db.scalar
-    users = await q("SELECT COUNT(*) FROM users", default=0)
-    new24 = await q("SELECT COUNT(*) FROM users WHERE created_at>?", (now - 86400,), 0)
-    new7 = await q("SELECT COUNT(*) FROM users WHERE created_at>?", (now - 7 * 86400,), 0)
+    users = await q("SELECT COUNT(*) FROM users WHERE last_seen>0", default=0)
+    new24 = await q("SELECT COUNT(*) FROM users WHERE created_at>? AND last_seen>0", (now - 86400,), 0)
+    new7 = await q("SELECT COUNT(*) FROM users WHERE created_at>? AND last_seen>0", (now - 7 * 86400,), 0)
     blocked = await q("SELECT COUNT(*) FROM users WHERE blocked=1", default=0)
     lines = ["📊 <b>آمار</b>", "",
              f"👥 کاربران: <b>{users}</b>  (امروز +{new24}، هفته +{new7}، مسدودکننده‌ی ربات: {blocked})", "",

@@ -94,7 +94,7 @@ async def cb_home(cb: CallbackQuery, ctx: AppContext, role: str | None, state: F
     await send_home(cb, ctx, role)
 
 
-@router.callback_query(F.data.startswith("menu:i:"))
+@router.callback_query(F.data.regexp(r"^menu:i:\d+$"))
 async def cb_item(cb: CallbackQuery, ctx: AppContext, role: str | None, state: FSMContext) -> None:
     await state.clear()
     item_id = int(cb.data.split(":")[2])

@@ -113,7 +113,7 @@ async def in_new(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> N
                   [ab("✖️ انصراف", "adm:ad")]))
 
 
-@router.callback_query(F.data.startswith("adm:adadd:"))
+@router.callback_query(F.data.regexp(r"^adm:adadd:\d+:(admin|approver)$"))
 async def cb_add(cb: CallbackQuery, ctx: AppContext) -> None:
     _, _, uid_s, role = cb.data.split(":")
     uid = int(uid_s)

@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from ..context import AppContext
 from ..core.htmlutil import esc, plain
-from .common import (MODE_FA, PREFIX, delete, group_permissions, groups, human_duration, is_admin, notice,
+from .common import (ANON_ADMIN, MODE_FA, PREFIX, delete, group_permissions, groups, human_duration, is_admin, notice,
                      parse_duration, protected, punish, reply, require, target, telegram_error, text, Target)
 from .texts import ACTION, html
 
@@ -118,6 +118,36 @@ async def cmd_unmute(msg: Message, ctx: AppContext, command: CommandObject) -> N
     await reply(msg, text("g_unmute", who=t))
 
 
+# ---- global ban (the bot's own admins: from the bot and every group it manages) ----------------------------------
+@router.message(Command("gban", "ungban", prefix=PREFIX))
+async def cmd_gban(msg: Message, ctx: AppContext, command: CommandObject) -> None:
+    from ..core.perms import can
+    from ..services import bans
+    uid = msg.from_user.id if msg.from_user and msg.sender_chat is None else None
+    if uid is None or not can(await ctx.role_of(uid), "users"):
+        await notice(msg, "⛔️ این دستور فقط برای ادمین‌های خود ربات است (مسدودی از ربات و همه‌ی گروه‌ها).")
+        return
+    t, _ = await target(msg, ctx, command.args)
+    if t is None:
+        return
+    lift = command.command == "ungban"
+    if lift and await bans.level_of(ctx, t.id) != bans.GLOBAL:
+        await notice(msg, f"ℹ️ کاربر {t.handle} مسدود سراسری نیست.")
+        return
+    if not lift:
+        if t.id == msg.bot.id or t.id == uid or t.id == ANON_ADMIN or await ctx.role_of(t.id):
+            await notice(msg, "🛡 ادمین‌های ربات و خود ربات را نمی‌توان مسدود کرد.")
+            return
+        if msg.reply_to_message:
+            await delete(msg.bot, msg.chat.id, msg.reply_to_message.message_id)
+    changed, n = await bans.set_level(msg.bot, ctx, t.id, bans.NONE if lift else bans.GLOBAL, uid)
+    if not changed:
+        await notice(msg, f"ℹ️ کاربر {t.handle} از قبل مسدود سراسری است.")
+        return
+    await reply(msg, (f"✅ مسدودی سراسری {t.handle} برداشته شد" if lift else
+                      f"🌐 {t.handle} از ربات و همه‌ی گروه‌ها مسدود شد") + (f" ({n} گروه)." if n else "."))
+
+
 # ---- warnings ------------------------------------------------------------------------------------------
 def _unwarn_kb(ctx: AppContext, warn_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[ctx.buttons.make("g_unwarn", f"gw:rm:{warn_id}")]])
@@ -162,7 +192,7 @@ async def cmd_warn(msg: Message, ctx: AppContext, command: CommandObject) -> Non
     await give_warn(msg, ctx, t, rest, msg.from_user.id if msg.from_user else None)
 
 
-@router.callback_query(F.data.startswith("gw:rm:"))
+@router.callback_query(F.data.regexp(r"^gw:rm:\d+$"))
 async def cb_unwarn(cb: CallbackQuery, ctx: AppContext) -> None:
     chat_id = cb.message.chat.id if cb.message else 0
     if not await is_admin(cb.bot, chat_id, cb.from_user.id, "can_restrict_members"):

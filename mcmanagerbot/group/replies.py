@@ -15,7 +15,7 @@ from aiogram.types import CallbackQuery, Message
 from ..core.htmlutil import esc, plain
 from .common import (PREFIX, command_html, contains_word, delete, fill, groups, normalize, notice, reply, require,
                      sender_is_admin)
-from .render import Btn, Content, deliver
+from .render import DEFAULT_ALIGN, Btn, Content, deliver
 
 if TYPE_CHECKING:
     from ..context import AppContext
@@ -71,7 +71,7 @@ def content_of(row, user=None, chat_title: str = "") -> Content:
     if user is not None:
         body = fill(body, user, chat_title)
     return Content(html=body, buttons=buttons_of(row), rich=bool(row["rich"]), title=row["title"] or "",
-                   footer=row["footer"] or "", align=row["align"] or "center", ctype=row["ctype"],
+                   footer=row["footer"] or "", align=row["align"] or DEFAULT_ALIGN, ctype=row["ctype"],
                    file_id=row["file_id"], popup_prefix=f"gq:p:{row['id']}")
 
 
@@ -164,8 +164,8 @@ async def save(ctx: "AppContext", chat_id: int, trigger: str, match: str, html_t
                              (html_text, ctype, file_id, match, row["id"]))
     else:
         top = await ctx.db.scalar("SELECT MAX(sort) FROM group_replies WHERE chat_id=?", (chat_id,), 0)
-        await ctx.db.execute("INSERT INTO group_replies(chat_id, triggers, match, html, ctype, file_id, sort) "
-                             "VALUES(?,?,?,?,?,?,?)", (chat_id, trigger, match, html_text, ctype, file_id, top + 10))
+        await ctx.db.execute("INSERT INTO group_replies(chat_id, triggers, match, html, ctype, file_id, sort, align) "
+                             "VALUES(?,?,?,?,?,?,?,'full')", (chat_id, trigger, match, html_text, ctype, file_id, top + 10))
     groups(ctx).changed(chat_id)
 
 

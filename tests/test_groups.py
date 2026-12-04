@@ -39,7 +39,8 @@ def install_admins(h, admins: dict[int, str]):
         if type(method).__name__ == "GetChatMember" and method.chat_id == GROUP:
             h.session.calls.append(("GetChatMember", method.model_dump(exclude_none=True)))
             uid = method.user_id
-            user = User(id=uid, is_bot=uid == bot.id, first_name=f"U{uid}")
+            user = User(id=uid, is_bot=uid == bot.id, first_name=f"U{uid}",
+                        username=getattr(h.session, "usernames", {}).get(uid, f"user{uid}"))
             if uid == bot.id or admins.get(uid) == "admin":
                 return ChatMemberAdministrator.model_construct(
                     status="administrator", user=user, can_restrict_members=True, can_delete_messages=True,
@@ -124,6 +125,8 @@ def _fresh_memory():
     protect._flood.clear()
     protect._notices.clear()
     protect._linked.clear()
+    from mcmanagerbot.services import bans
+    bans.forget()
     yield
 
 
@@ -471,11 +474,19 @@ async def test_rich_quick_reply_and_fallback(h):
     await h.ctx.db.execute("UPDATE group_replies SET rich=1, title='🐞 گزارش', footer='MrClock', cooldown=0 WHERE id=?",
                            (rid,))
     await say(h, MEMBER, "#باگ")
-    blocks = calls(h, "SendRichMessage")[-1]["rich_message"]["blocks"]
-    types = [b["type"] for b in blocks]
-    assert types == ["heading", "paragraph", "buttons", "footer"]
-    button = blocks[2]["buttons"][0]
+    sent = calls(h, "SendRichMessage")[-1]
+    types = [b["type"] for b in sent["rich_message"]["blocks"]]
+    assert types == ["heading", "paragraph", "footer"], "by default the buttons are full width: the message's keyboard"
+    button = sent["reply_markup"]["inline_keyboard"][0][0]
     assert button["style"] == "danger" and "start=bug" in button["url"]
+    await h.ctx.db.execute("UPDATE group_replies SET align='center' WHERE id=?", (rid,))
+    common.groups(h.ctx).changed()
+    await say(h, MEMBER, "#باگ")
+    sent = calls(h, "SendRichMessage")[-1]
+    blocks = sent["rich_message"]["blocks"]
+    assert [b["type"] for b in blocks] == ["heading", "paragraph", "buttons", "footer"] and not sent.get("reply_markup")
+    button = blocks[2]["buttons"][0]
+    assert button["style"] == "danger" and "start=bug" in button["url"] and blocks[2]["align"] == "center"
     h.session.reject_rich = True
     await say(h, MEMBER, "#باگ")
     d = calls(h, "SendMessage")[-1]

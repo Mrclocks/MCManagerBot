@@ -15,6 +15,7 @@ from aiogram.types import Message, TelegramObject
 from ..context import AppContext
 from ..core.htmlutil import esc
 from ..core.utils import ascii_digits
+from ..services import bans
 from .common import (MODE_FA, PREFIX, Target, delete, groups, human_duration, is_admin, log, notice, punish,
                      reply, require, rough_duration, sender_is_admin, target, text)
 from .content import blocked_word
@@ -473,6 +474,10 @@ async def guard(msg: Message, ctx: AppContext, edited: bool = False) -> bool:
     chat_id = msg.chat.id
     if msg.from_user and msg.sender_chat is None and not edited:
         await g.seen(chat_id, msg.from_user)
+    if msg.from_user and msg.sender_chat is None and await bans.globally_banned(ctx, msg.from_user.id) and \
+            await bans.remove_from_group(msg.bot, ctx, chat_id, msg.from_user.id):
+        await delete(msg.bot, chat_id, msg.message_id)   # banned from the bot and every group (by id): out at once
+        return True
     conf = await g.conf(chat_id)
     body = msg.text or msg.caption or ""
     if not conf["locks"] and not conf["flood_limit"] and not conf["newbie_time"] and \

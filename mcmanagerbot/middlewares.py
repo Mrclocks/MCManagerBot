@@ -149,7 +149,9 @@ class CoreMiddleware(BaseMiddleware):
             ops.append(("UPDATE users SET username=NULL WHERE username=? COLLATE NOCASE AND id<>?", (user.username, user.id)))
         ops.append(("INSERT INTO users(id, username, first_name, created_at, last_seen) VALUES(?,?,?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET username=excluded.username, "
-                    "first_name=excluded.first_name, last_seen=excluded.last_seen, blocked=0",
+                    "first_name=excluded.first_name, last_seen=excluded.last_seen, blocked=0, "
+                    # someone banned by id before they ever came (last_seen 0) joins now
+                    "created_at=CASE WHEN users.last_seen=0 THEN excluded.created_at ELSE users.created_at END",
                     (user.id, user.username, user.full_name, now, now)))
         await self.ctx.db.batch(ops)
         if len(written) > 50000:

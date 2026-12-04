@@ -58,7 +58,7 @@ async def list_screen(event, ctx: AppContext, parent_id: int | None) -> None:
     await show(event, "\n".join(lines), kb(*keyboard))
 
 
-@router.callback_query(F.data.startswith("adm:menu:"))
+@router.callback_query(F.data.regexp(r"^adm:menu:\d+$"))
 async def cb_list(cb: CallbackQuery, ctx: AppContext) -> None:
     pid = int(cb.data.split(":")[2]) or None
     await list_screen(cb, ctx, pid)
@@ -210,7 +210,7 @@ def with_hint(prompt: str, current: str | None) -> str:
 
 
 # ---------------- layout ----------------
-@router.callback_query(F.data.startswith("adm:mlay:"))
+@router.callback_query(F.data.regexp(r"^adm:mlay:\d+$"))
 async def cb_layout(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     pid = int(cb.data.split(":")[2])
     rows = await menu_svc.items(ctx, pid or None, only_enabled=False)
@@ -236,7 +236,7 @@ async def in_layout(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -
 
 
 # ---------------- creation ----------------
-@router.callback_query(F.data.startswith("adm:mnew:"))
+@router.callback_query(F.data.regexp(r"^adm:mnew:\d+$"))
 async def cb_new(cb: CallbackQuery, ctx: AppContext) -> None:
     pid = int(cb.data.split(":")[2])
     await show(cb, "➕ نوع دکمه‌ی جدید؟",
@@ -246,7 +246,7 @@ async def cb_new(cb: CallbackQuery, ctx: AppContext) -> None:
                   [ab("🔙 بازگشت", _back(pid))]))
 
 
-@router.callback_query(F.data.startswith("adm:mk:"))
+@router.callback_query(F.data.regexp(r"^adm:mk:\d+:(text|url|submenu)$"))
 async def cb_kind(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     _, _, pid, kind = cb.data.split(":")
     await ask(cb, state, "mi_new_title", "✏️ عنوان دکمه را بفرستید.\n"

@@ -49,7 +49,7 @@ async def preview(event, ctx: AppContext) -> None:
     p = PENDING.get(admin)
     if not p:
         return
-    n = await ctx.db.scalar("SELECT COUNT(*) FROM users WHERE banned=0 AND blocked=0", default=0)
+    n = await ctx.db.scalar("SELECT COUNT(*) FROM users WHERE banned=0 AND blocked=0 AND last_seen>0", default=0)
     prev = await event.bot.copy_message(admin, admin, p["mid"], reply_markup=user_markup(p["btn"]))
     await ctx.cleaner.track(admin, prev.message_id, "notice", 3600)
     await send(event.bot, admin, f"👆 پیش‌نمایش پیام. به <b>{n}</b> کاربر ارسال شود؟", kb(
@@ -99,7 +99,7 @@ async def cb_go(cb: CallbackQuery, ctx: AppContext) -> None:
 async def run_broadcast(bot, ctx: AppContext, admin: int, p: dict) -> None:
     ok = blocked = failed = 0
     try:
-        users = await ctx.db.fetchall("SELECT id FROM users WHERE banned=0 AND blocked=0")
+        users = await ctx.db.fetchall("SELECT id FROM users WHERE banned=0 AND blocked=0 AND last_seen>0")
         markup = user_markup(p["btn"])
         for u in users:
             for attempt in range(3):

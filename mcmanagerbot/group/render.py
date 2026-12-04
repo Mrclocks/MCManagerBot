@@ -33,8 +33,11 @@ STYLES = (None, "primary", "success", "danger")
 STYLE_FA = {None: "⚪️ معمولی", "primary": "🔵 آبی", "success": "🟢 سبز", "danger": "🔴 قرمز"}
 KINDS = ("url", "popup", "copy")
 KIND_FA = {"url": "🔗 لینک", "popup": "💬 پیام پاپ‌آپ", "copy": "📋 کپی متن"}
-ALIGNS = ("center", "right", "left")
-ALIGN_FA = {"center": "وسط", "right": "راست", "left": "چپ"}
+# "full": the buttons go under the message as its keyboard, each row as wide as the message (a rich block of buttons is
+# only as wide as its texts); the others place them inside the message
+ALIGNS = ("full", "center", "right", "left")
+ALIGN_FA = {"full": "تمام عرض", "center": "وسط", "right": "راست", "left": "چپ"}
+DEFAULT_ALIGN = "full"
 RICH_MEDIA = ("photo", "video", "animation")
 
 
@@ -116,7 +119,7 @@ def rich_buttons(buttons: list[Btn], popup_prefix: str, align: str) -> list[Inpu
             if b.emoji:
                 text = [RichTextCustomEmoji(custom_emoji_id=b.emoji, alternative_text="⭐️"), " ", b.text]
             items.append(RichMessageButton(text=text, style=b.style, **_action(b, f"{popup_prefix}:{i}")))
-        out.append(InputRichBlockButtons(buttons=items, align=align if align in ALIGNS else "center"))
+        out.append(InputRichBlockButtons(buttons=items, align=align if align in ("center", "right", "left") else "center"))
     return out
 
 
@@ -207,10 +210,15 @@ class Content:
     rich: bool = False
     title: str = ""                 # rich: heading (HTML)
     footer: str = ""                # rich: footer (HTML)
-    align: str = "center"
+    align: str = DEFAULT_ALIGN
     ctype: str | None = None        # photo / video / animation / document / audio / voice / video_note / sticker
     file_id: str | None = None
     popup_prefix: str = "gq:p:0"    # callback of popup buttons (+ ":index")
+
+
+def full_width(c: Content) -> bool:
+    """The buttons of this rich message are its keyboard (full width), not a block inside it."""
+    return c.align not in ("center", "right", "left")
 
 
 def rich_message(c: Content) -> InputRichMessage:
@@ -224,7 +232,8 @@ def rich_message(c: Content) -> InputRichMessage:
     elif c.ctype == "animation":
         blocks.append(InputRichBlockAnimation(animation=InputMediaAnimation(media=c.file_id)))
     blocks += paragraphs(c.html)
-    blocks += rich_buttons(c.buttons, c.popup_prefix, c.align)
+    if not full_width(c):
+        blocks += rich_buttons(c.buttons, c.popup_prefix, c.align)
     if c.footer.strip():
         blocks.append(InputRichBlockFooter(text=to_rich(c.footer.strip())))
     if not blocks:
@@ -271,7 +280,14 @@ async def deliver(bot: Bot, ctx: "AppContext", chat_id: int, c: Content, *, repl
         if rich_ok:
             try:
                 msg = rich_message(c)
-                return await bot.send_rich_message(chat_id, msg, **kw, **extra)
+                markup = simple_markup(c.buttons, c.popup_prefix) if full_width(c) else None
+                try:
+                    return await bot.send_rich_message(chat_id, msg, reply_markup=markup, **kw, **extra)
+                except TelegramBadRequest as e:
+                    if not markup_has_icons(markup):
+                        raise
+                    log.warning("premium icons / colours refused under a rich message in %s (%s)", chat_id, e)
+                    return await bot.send_rich_message(chat_id, msg, reply_markup=strip_icons(markup), **kw, **extra)
             except (TelegramBadRequest, ValueError) as e:
                 log.warning("rich message refused in %s (%s): sending a simple message", chat_id, e)
                 if warnings is not None:
@@ -297,4 +313,4 @@ async def deliver(bot: Bot, ctx: "AppContext", chat_id: int, c: Content, *, repl
 
 
 __all__ = ["Btn", "Content", "deliver", "rich_message", "simple_markup", "to_rich", "STYLES", "STYLE_FA", "KINDS",
-           "KIND_FA", "ALIGNS", "ALIGN_FA"]
+           "KIND_FA", "ALIGNS", "ALIGN_FA", "DEFAULT_ALIGN"]

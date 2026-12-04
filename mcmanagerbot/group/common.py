@@ -359,9 +359,13 @@ async def target(msg: Message, ctx: AppContext, args: str | None) -> tuple[Targe
             return Target.of(ent.user), after
     if first.startswith("@") and len(first) > 1:
         found = await groups(ctx).by_username(msg.chat.id, first)
-        if found:
+        if found and await _still_theirs(msg, ctx, found[0], first[1:]):
             return Target(found[0], found[1], username=first[1:]), rest
-        await notice(msg, f"⚠️ کاربر {esc(first)} را نمی‌شناسم. روی پیامش ریپلای کنید یا آیدی عددی‌اش را بفرستید.")
+        if found:
+            await notice(msg, f"⚠️ یوزرنیم {esc(first)} دیگر مال کسی که می‌شناسم نیست (عوض شده است). روی پیام شخص "
+                              "ریپلای کنید یا آیدی عددی‌اش را بفرستید.")
+        else:
+            await notice(msg, f"⚠️ کاربر {esc(first)} را نمی‌شناسم. روی پیامش ریپلای کنید یا آیدی عددی‌اش را بفرستید.")
         return None, rest
     num = ascii_digits(first)
     if num.isdecimal() and 5 <= len(num) <= 18:
@@ -374,6 +378,26 @@ async def target(msg: Message, ctx: AppContext, args: str | None) -> tuple[Targe
         return Target.of(r.from_user), (args or "").strip()
     await notice(msg, "⚠️ روی پیام کاربر ریپلای کنید یا یوزرنیم / آیدی عددی‌اش را بعد از دستور بنویسید.")
     return None, (args or "").strip()
+
+
+async def _still_theirs(msg: Message, ctx: AppContext, uid: int, username: str) -> bool:
+    """The username the bot remembers for `uid` is still theirs: Telegram is asked who `uid` is now. Someone who changed
+    their username (and maybe passed the old one on) is not the one meant: the wrong person must not be punished.
+    When Telegram can't say (an error), what the bot remembers is used."""
+    forget_admins(msg.chat.id, uid)                  # asked now, not from the 5-minute cache
+    m = await member(msg.bot, msg.chat.id, uid)
+    user = getattr(m, "user", None)
+    if user is None or getattr(user, "id", None) != uid:
+        return True
+    current = getattr(user, "username", None)
+    if current is not None and current.lower() == username.lower():
+        return True
+    if current is None and not getattr(user, "first_name", None):
+        return True                                  # an empty answer: nothing to compare
+    # stale: forget the old username so it is not offered again
+    await ctx.db.execute("UPDATE group_members SET username=? WHERE user_id=?", (current, uid))
+    await ctx.db.execute("UPDATE users SET username=? WHERE id=?", (current, uid))
+    return False
 
 
 async def protected(msg: Message, t: Target) -> bool:
