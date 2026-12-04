@@ -225,7 +225,11 @@ class Content:
 def rich_message(c: Content) -> InputRichMessage:
     blocks: list = []
     if c.title.strip():
-        blocks.append(InputRichBlockSectionHeading(text=to_rich(c.title.strip()), size=3))
+        title = to_rich(c.title.strip())
+        if has_premium(c.title):              # Telegram does not show premium emoji in a heading: a bold line instead
+            blocks.append(InputRichBlockParagraph(text=RichTextBold(text=title)))
+        else:
+            blocks.append(InputRichBlockSectionHeading(text=title, size=3))
     if c.ctype == "photo":
         blocks.append(InputRichBlockPhoto(photo=InputMediaPhoto(media=c.file_id)))
     elif c.ctype == "video":

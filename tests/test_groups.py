@@ -1282,3 +1282,13 @@ def test_rich_buttons_right_and_left_as_seen_in_a_right_to_left_message():
     from mcmanagerbot.group.render import Btn, rich_buttons
     align = {a: rich_buttons([Btn("x")], "gq:p:1", a)[0].align for a in ("right", "left", "center", "none")}
     assert align == {"right": "left", "left": "right", "center": "center", "none": None}
+
+
+def test_a_rich_title_with_premium_emoji_is_a_bold_line_not_a_heading():
+    from mcmanagerbot.group.render import Content, rich_message
+    plain_title = rich_message(Content(html="x", rich=True, title="مراجعه به ربات")).blocks[0]
+    assert plain_title.type == "heading"
+    block = rich_message(Content(html="x", rich=True,
+                                 title='<tg-emoji emoji-id="5">🤖</tg-emoji> مراجعه به ربات')).blocks[0]
+    assert block.type == "paragraph" and block.text.type == "bold"
+    assert block.text.text[0].custom_emoji_id == "5"
