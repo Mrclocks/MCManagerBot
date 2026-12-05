@@ -229,7 +229,7 @@ async def cb_start(cb: CallbackQuery, ctx: AppContext, state: FSMContext, role: 
               origins.fit(f"tka:v:{tid}", origin), tid=tid, origin=origin)
 
 
-@on_input("pq_amount")
+@on_input("pq_amount", perm="support")
 async def in_amount(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     tid, origin = d["tid"], d.get("origin", "c")
     v = parse_number(msg.text)
@@ -271,7 +271,7 @@ async def cb_manual(cb: CallbackQuery, ctx: AppContext, state: FSMContext, role:
               origins.fit(f"tka:v:{tid}", origin), tid=tid, cents=cents, origin=origin)
 
 
-@on_input("pq_man_net")
+@on_input("pq_man_net", perm="wallets")
 async def in_man_net(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     keep = {"tid": d["tid"], "cents": d["cents"], "origin": d.get("origin", "c")}
     net = (msg.text or "").strip()[:40]
@@ -282,7 +282,7 @@ async def in_man_net(msg: Message, ctx: AppContext, d: dict, state: FSMContext) 
               network=net, **keep)
 
 
-@on_input("pq_man_addr")
+@on_input("pq_man_addr", perm="wallets")
 async def in_man_addr(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     keep = {"tid": d["tid"], "cents": d["cents"], "origin": d.get("origin", "c"), "network": d["network"]}
     addr = (msg.text or "").strip()
@@ -293,7 +293,7 @@ async def in_man_addr(msg: Message, ctx: AppContext, d: dict, state: FSMContext)
     await ask(msg, state, "pq_note", NOTE_PROMPT, ticket_back(d), address=addr, **keep)
 
 
-@on_input("pq_note")
+@on_input("pq_note", perm="support")
 async def in_note(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     typed = (msg.text or "").strip()
     note = "" if typed in (".", "") else admin_html(msg, 200)

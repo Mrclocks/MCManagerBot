@@ -121,3 +121,18 @@ def test_in_memory_screen_state_is_bounded():
     d[8] = "again"                                    # setting a key again makes it the newest
     d[10] = 10
     assert list(d) == [9, 8, 10] and d[8] == "again"
+
+
+def test_payment_request_inputs_need_the_permission_of_the_screen_that_asks_them():
+    """Sending a request under a conversation is "support"; typing a wallet address by hand is the owner's ("wallets")."""
+    import importlib
+    import pkgutil
+    import mcmanagerbot.handlers.admin as admin
+    for m in pkgutil.iter_modules(admin.__path__):
+        importlib.import_module(f"mcmanagerbot.handlers.admin.{m.name}")
+    from mcmanagerbot.handlers.admin.inputs import HANDLERS, perm_of
+    assert {a: perm_of(a) for a in ("pq_amount", "pq_note", "pq_man_net", "pq_man_addr", "pq_reject")} == {
+        "pq_amount": "support", "pq_note": "support", "pq_man_net": "wallets", "pq_man_addr": "wallets",
+        "pq_reject": "payments"}
+    for action in HANDLERS:                                         # every input has a known permission
+        perm_of(action)
