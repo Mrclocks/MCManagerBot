@@ -373,6 +373,8 @@ class GitHubService:
         for pr in sorted(items, key=lambda x: iso(x.get("updated_at"))):
             key, now_state = str(pr["number"]), self.pr_state(pr)
             prev = known.get(key)
+            if now_state == "draft" and prev in ("open", "redraft"):
+                now_state = "redraft"               # was ready already (announced): ready again is not news
             if now_state == "merged" and pr.get("merge_commit_sha") and pr["merge_commit_sha"] not in merge_shas:
                 merge_shas.append(pr["merge_commit_sha"])
             if prev == now_state:
@@ -531,12 +533,13 @@ class GitHubService:
     async def pushes(self, repo: dict, state: dict, patterns: set[str], now: int) -> list[Event]:
         import fnmatch
         complete = True                         # `heads` has every branch (a missing one was deleted)
+        gone: set[str] = set()
         if any(ch in p for p in patterns for ch in "*?["):
             body, _ = await self.client.branches(repo["full"])
             heads = {b["name"]: (b.get("commit") or {}).get("sha", "") for b in body or []}
             complete = len(body or []) < 100    # only the first 100 branches are listed
         else:                                   # exact names: each is read on its own (any number of branches)
-            heads = {}
+            heads, gone = {}, set()
             for name in sorted(patterns):
                 try:
                     b, _ = await self.client.branch(repo["full"], name)
@@ -544,6 +547,7 @@ class GitHubService:
                 except GitHubError as e:
                     if e.kind != "not_found":
                         raise
+                    gone.add(name)
             complete = False
         watched = {n: sha for n, sha in heads.items() if any(fnmatch.fnmatchcase(n, p) for p in patterns)}
         known = await self._states(repo["id"], "branch")
@@ -571,7 +575,9 @@ class GitHubService:
             changes[name] = sha
             if ev is not None:
                 events.append(ev)
-        for name in [n for n in known if n not in heads and complete]:        # deleted branches
+        if complete:
+            gone = {n for n in known if n not in heads}
+        for name in [n for n in known if n in gone]:                           # deleted branches
             await self.ctx.db.execute("DELETE FROM gh_items WHERE repo_id=? AND kind='branch' AND key=?",
                                       (repo["id"], name))
             pending.pop(name, None)
@@ -688,10 +694,10 @@ class GitHubService:
 
     def content(self, conf: dict, ev: Event) -> Content:
         key = "pr_opened" if ev.key == "pr_ready" else ev.key
-        text = render_text(template_of(self.ctx, key, conf), values_of(ev))
-        if length_problem(text):
-            ev.values = {**ev.values, "body": "", "notes": "", "commit_list": ""}
-            text = render_text(template_of(self.ctx, key, conf), values_of(ev))
+        values = values_of(ev)
+        text = render_text(template_of(self.ctx, key, conf), values)
+        if length_problem(text):                    # too long for Telegram: without the long parts (this group only)
+            text = render_text(template_of(self.ctx, key, conf), {**values, "body": "", "notes": "", "commit_list": ""})
         buttons: list[Btn] = []
         if conf["buttons"]:
             for i, bkey in enumerate(EVENTS[key].buttons):
@@ -719,10 +725,12 @@ class GitHubService:
             first = await self.ctx.db.fetchone("SELECT message_id FROM gh_msgs WHERE sub_id=? AND item=?",
                                                (srow["id"], ev.item))
         reply_to = first["message_id"] if first and conf["mode"] in ("reply", "edit") else None
+        replace_first = False
         if first and conf["mode"] == "edit" and not c.rich:
             if await self._edit(bot, chat, first["message_id"], c):
                 await self._sent(srow["id"], ok=True)
                 return True, ""
+            replace_first = True                    # the first message is gone (or can't be edited): use the new one
         errors: list[str] = []
         sent = await deliver(bot, self.ctx, chat, c, reply_to=reply_to,
                              thread_id=thread, errors=errors, silent=silent)
@@ -735,7 +743,7 @@ class GitHubService:
                 await self.ctx.cleaner.track(chat, message_id, "notice", 600)
             return True, ""
         await self._sent(srow["id"], ok=True)
-        if ev.item and first is None and message_id:    # the item's first message here: later events reply to it
+        if ev.item and (first is None or replace_first) and message_id:   # later events reply to / edit this one
             await self.ctx.db.execute(
                 "INSERT INTO gh_msgs(sub_id, item, chat_id, message_id, ts) VALUES(?,?,?,?,?) "
                 "ON CONFLICT(sub_id, item) DO UPDATE SET message_id=excluded.message_id, ts=excluded.ts",

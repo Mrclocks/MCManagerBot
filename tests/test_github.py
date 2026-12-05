@@ -608,3 +608,68 @@ async def test_branch_patterns_watch_matching_branches(h, fake):
     await poll(h)
     [m] = group_msgs(h)
     assert "Hotfix" in m["text"] and "release/1" in m["text"]
+
+
+async def test_a_long_text_is_shortened_for_one_group_only(h, fake):
+    from mcmanagerbot.github.events import sample
+    sid = await ready(h, fake)
+    conf = conf_of(await h.ctx.db.fetchone("SELECT * FROM gh_subs WHERE id=?", (sid,)))
+    ev = sample(h.ctx, "pr_opened", FULL)
+    ev.values["body"] = "x" * 5000
+    c = h.ctx.github.content(conf, ev)
+    assert "xxxx" not in c.html
+    assert ev.values["body"] == "x" * 5000                               # the next group still gets the whole event
+
+
+async def test_a_pr_made_draft_again_is_not_announced_as_new_twice(h, fake):
+    fake.pulls = []
+    await ready(h, fake)
+    await poll(h)
+    fake.pulls = [pr(8, created=10)]
+    await poll(h)
+    assert len(group_msgs(h)) == 1
+    fake.pulls = [pr(8, created=10, updated=11, draft=True)]
+    await poll(h)
+    fake.pulls = [pr(8, created=10, updated=12)]
+    await poll(h)
+    assert group_msgs(h) == []
+    fake.pulls = [pr(9, created=13, draft=True)]                         # a real draft is announced when ready
+    await poll(h)
+    assert group_msgs(h) == []
+    fake.pulls = [pr(9, created=13, updated=14)]
+    await poll(h)
+    [m] = group_msgs(h)
+    assert "PR 9" in m["text"]
+
+
+async def test_a_deleted_watched_branch_is_forgotten(h, fake):
+    await ready(h, fake, events={"push": "on"}, branches=["main", "dev"])
+    fake.branches = {"main": "a", "dev": "d0"}
+    await poll(h)
+    del fake.branches["dev"]
+    await poll(h)
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM gh_items WHERE repo_id=? AND kind='branch' AND key='dev'",
+                                 (RID,)) == 0
+    fake.branches["dev"] = "d9"                                          # made again: remembered, not a force push
+    await poll(h)
+    await poll(h)
+    assert group_msgs(h) == []
+
+
+async def test_edit_mode_uses_the_new_message_when_the_first_is_gone(h, fake):
+    from aiogram.exceptions import TelegramBadRequest
+    sid = await ready(h, fake, mode="edit", events={"pr_opened": "on", "pr_merged": "on", "pr_closed": "on",
+                                                     "pr_reopened": "on"})
+    fake.pulls = []
+    await poll(h)
+    fake.pulls = [pr(5, created=10)]
+    await poll(h)
+    first_id = await h.ctx.db.scalar("SELECT message_id FROM gh_msgs WHERE sub_id=? AND item='pr:5'", (sid,))
+
+    async def no_edit(*a, **k):
+        raise TelegramBadRequest(method=None, message="message to edit not found")
+    h.bot.edit_message_text = no_edit
+    fake.pulls = [pr(5, "closed", created=10, updated=11, closed=11)]
+    await poll(h)
+    new_id = await h.ctx.db.scalar("SELECT message_id FROM gh_msgs WHERE sub_id=? AND item='pr:5'", (sid,))
+    assert new_id and new_id != first_id
