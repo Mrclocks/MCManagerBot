@@ -217,6 +217,7 @@ async def group_screen(event, ctx: AppContext, cid: int) -> None:
     words = await ctx.db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=?", (cid,), 0)
     own = await ctx.db.scalar("SELECT COUNT(*) FROM group_replies WHERE chat_id=?", (cid,), 0)
     trusted = await ctx.db.scalar("SELECT COUNT(*) FROM group_approved WHERE chat_id=?", (cid,), 0)
+    github = await ctx.db.scalar("SELECT COUNT(*) FROM gh_subs WHERE chat_id=?", (cid,), 0)
     flood = f"{conf['flood_limit']} پیام" if conf["flood_limit"] else "خاموش"
     lines = [f"👥 <b>{esc(g['title'] or cid)}</b>", f"🆔 <code>{cid}</code>",
              await rights_line(event.bot, cid) if g["active"] else "⚪️ ربات الان در این گروه نیست.", "",
@@ -233,6 +234,7 @@ async def group_screen(event, ctx: AppContext, cid: int) -> None:
             [ab("🌊 ضد فلود", f"{b}:f"), ab("🔞 کلمات ممنوع", f"{b}:bl")],
             [ab("⚡️ پاسخ سریع", f"adm:gq:{cid}"), ab("📜 قوانین", f"{b}:r")],
             [ab(f"✅ مورد اعتماد ({trusted})", f"adm:ga:{cid}"), ab("🎨 نمایش پیام‌ها", f"{b}:d")],
+            [ab(f"🐙 گیت‌هاب ({github})", f"adm:ghg:{cid}")],
             [ab("🗑 حذف کامل گروه", f"{b}:del"), ab("🔙 بازگشت", "adm:gr")]]
     await show(event, "\n".join(lines), kb(*rows))
 

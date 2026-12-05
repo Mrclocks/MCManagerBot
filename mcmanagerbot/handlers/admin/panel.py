@@ -69,6 +69,7 @@ async def settings_home(event, ctx: AppContext, role: str | None) -> None:
         cats.append(ab("⚡️ پاسخ‌های آماده", "adm:cn"))
     if can(role, "settings"):
         cats.append(ab("👥 گروه", "adm:gr"))
+        cats.append(ab("🐙 گیت‌هاب", "adm:gh"))
     rows = [cats[i:i + 2] for i in range(0, len(cats), 2)]
     rows.append([ab("🔙 بازگشت", "adm:home")])
     lines = ["⚙️ <b>تنظیمات</b>", ""]
@@ -77,6 +78,7 @@ async def settings_home(event, ctx: AppContext, role: str | None) -> None:
         lines.append("<b>⚡️ پاسخ‌های آماده</b> — متن‌هایی که با یک کلیک در گفتگو ارسال می‌شوند.")
     if can(role, "settings"):
         lines.append("<b>👥 گروه</b> — مدیریت گروه‌ها: اخطار، قفل‌ها، کلمات ممنوع، خوش‌آمد، کپچا و پاسخ‌های سریع.")
+        lines.append("<b>🐙 گیت‌هاب</b> — اعلان PR، Issue، Release، Push و CI ریپوها در گروه‌ها.")
     await show(event, "\n".join(lines), kb(*rows))
 
 

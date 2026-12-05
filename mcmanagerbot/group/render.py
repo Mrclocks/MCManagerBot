@@ -269,8 +269,9 @@ async def _simple(bot: Bot, chat_id: int, c: Content, kw: dict) -> Message:
 
 async def deliver(bot: Bot, ctx: "AppContext", chat_id: int, c: Content, *, reply_to: int | None = None,
                   thread_id: int | None = None, only_user: int | None = None, fallback_ttl: int = 60,
-                  errors: list[str] | None = None, warnings: list[str] | None = None) -> Message | None:
-    """Send `c` to the chat. `only_user`: an ephemeral message only that member sees (if Telegram can't, an ordinary
+                  errors: list[str] | None = None, warnings: list[str] | None = None,
+                  silent: bool = False) -> Message | None:
+    """Send `c` to the chat (`silent`: without a notification sound). `only_user`: an ephemeral message only that member sees (if Telegram can't, an ordinary
     message that is removed after `fallback_ttl` seconds). Never raises for Telegram-side problems: when nothing could
     be sent, Telegram's answer is added to `errors`."""
     kw: dict[str, Any] = {}
@@ -278,6 +279,8 @@ async def deliver(bot: Bot, ctx: "AppContext", chat_id: int, c: Content, *, repl
         kw["reply_parameters"] = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
     if thread_id:
         kw["message_thread_id"] = thread_id
+    if silent:                                     # delivered without a sound
+        kw["disable_notification"] = True
     rich_ok = c.rich and rich_on(ctx) and (c.ctype is None or c.ctype in RICH_MEDIA)
 
     async def attempt(extra: dict) -> Message:

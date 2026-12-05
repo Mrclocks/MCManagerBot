@@ -40,10 +40,12 @@ async def main() -> None:
     except Exception:
         log.exception("could not set the command menu")
     sched = asyncio.create_task(scheduler.run(bot, ctx), name="scheduler")
+    gh = asyncio.create_task(ctx.github.run(bot), name="github")
     try:
         await dp.start_polling(bot, ctx=ctx, allowed_updates=dp.resolve_used_update_types())
     finally:
         sched.cancel()
+        gh.cancel()
         await bot.session.close()
         await ctx.db.close()
 

@@ -31,6 +31,7 @@ class Config:
     backup_dir: Path
     timezone: str
     log_level: str
+    secret_key: str | None = None   # encrypts stored secrets (GitHub token); default: a key file by the DB
 
 
 def load_config(env_file: str | Path | None = None) -> Config:
@@ -51,4 +52,5 @@ def load_config(env_file: str | Path | None = None) -> Config:
         backup_dir=Path(os.environ.get("BACKUP_DIR", str(data_dir / "backups"))),
         timezone=os.environ.get("TZ_NAME", "Asia/Tehran"),
         log_level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        secret_key=os.environ.get("SECRET_KEY", "").strip() or None,
     )

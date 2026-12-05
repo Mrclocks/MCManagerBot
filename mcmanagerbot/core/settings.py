@@ -27,6 +27,14 @@ DEFAULTS: dict[str, Any] = {
     "ticket_max_open": 3,        # open feature requests / bug reports per user (each)
     "ticket_autoclose_days": 3,  # a conversation waiting for the user this long gets a reminder, a day later it closes (0 = off)
     # forced channel membership: users must join every enabled channel before using the bot
+    # GitHub notifications in groups (see github/)
+    "gh_token": "",              # the token, encrypted (core/secret.py)
+    "gh_token_info": {},         # login, expiry, masked form, when it was checked
+    "gh_interval": 60,           # seconds between two polls of a repository
+    "gh_people": {},             # GitHub login (lower case) -> Telegram @username, for {author} and the like
+    "gh_paused": False,          # GitHub refused the token: polling waits for a new one
+    "gh_alerts": {},             # alerts the owner was already given (token expiring, repository lost...)
+    "gh_pruned": 0,
     "force_join_enabled": True,
     "force_join_channels": [{"chat": "@MrClockHub", "url": "https://t.me/MrClockHub", "title": "MrClock Hub",
                              "enabled": True}],
