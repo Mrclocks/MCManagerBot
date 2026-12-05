@@ -55,7 +55,7 @@ SEEN_EVERY = 6 * 3600             # a member's name is written again at most thi
 
 # every table that belongs to one group (a group's quick replies with chat_id NULL belong to all groups)
 TABLES = ("groups", "group_members", "group_warns", "group_replies", "group_blocklist", "group_captcha",
-          "group_reply_off", "group_strikes", "group_approved", "gban_hits")
+          "group_reply_off", "group_strikes", "group_approved", "gban_hits", "gh_subs", "gh_msgs")
 
 
 class Groups:

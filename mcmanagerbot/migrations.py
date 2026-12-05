@@ -427,4 +427,54 @@ MIGRATIONS: list[str] = [
     """
     UPDATE group_replies SET align='center' WHERE align NOT IN ('center', 'right', 'left', 'none');
     """,
+    # 17: GitHub notifications in groups: polled repositories, what was last seen of them, connections to groups and
+    # the message each PR / issue got in each group (later events reply to it or edit it)
+    """
+    CREATE TABLE gh_repos (
+        id              INTEGER PRIMARY KEY,        -- GitHub's id (stays the same when the repository is renamed)
+        full_name       TEXT NOT NULL,
+        html_url        TEXT NOT NULL DEFAULT '',
+        private         INTEGER NOT NULL DEFAULT 0,
+        default_branch  TEXT NOT NULL DEFAULT 'main',
+        stars           INTEGER NOT NULL DEFAULT 0,
+        state           TEXT NOT NULL DEFAULT '{}', -- cursors of each polled list (JSON)
+        last_poll       INTEGER NOT NULL DEFAULT 0,
+        last_change     INTEGER NOT NULL DEFAULT 0, -- the latest event (an idle repository is polled less often)
+        last_error      TEXT NOT NULL DEFAULT '',
+        added_by        INTEGER,
+        added_at        INTEGER NOT NULL
+    );
+    CREATE TABLE gh_items (                         -- the last seen state of each PR / issue / release / branch / workflow
+        repo_id  INTEGER NOT NULL REFERENCES gh_repos(id) ON DELETE CASCADE,
+        kind     TEXT NOT NULL,
+        key      TEXT NOT NULL,
+        state    TEXT NOT NULL DEFAULT '',
+        ts       INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (repo_id, kind, key)
+    );
+    CREATE TABLE gh_subs (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo_id     INTEGER NOT NULL REFERENCES gh_repos(id) ON DELETE CASCADE,
+        chat_id     INTEGER NOT NULL,
+        thread_id   INTEGER,                        -- a topic of a forum group (NULL = the whole group)
+        conf        TEXT NOT NULL DEFAULT '{}',
+        enabled     INTEGER NOT NULL DEFAULT 1,
+        last_error  TEXT NOT NULL DEFAULT '',
+        last_sent   INTEGER NOT NULL DEFAULT 0,
+        sent_count  INTEGER NOT NULL DEFAULT 0,
+        created_by  INTEGER,
+        created_at  INTEGER NOT NULL
+    );
+    CREATE INDEX idx_gh_subs_repo ON gh_subs(repo_id);
+    CREATE INDEX idx_gh_subs_chat ON gh_subs(chat_id);
+    CREATE TABLE gh_msgs (
+        sub_id      INTEGER NOT NULL REFERENCES gh_subs(id) ON DELETE CASCADE,
+        item        TEXT NOT NULL,                  -- pr:12 / issue:5
+        chat_id     INTEGER NOT NULL,
+        message_id  INTEGER NOT NULL,
+        ts          INTEGER NOT NULL,
+        PRIMARY KEY (sub_id, item)
+    );
+    CREATE INDEX idx_gh_msgs_chat ON gh_msgs(chat_id);
+    """,
 ]

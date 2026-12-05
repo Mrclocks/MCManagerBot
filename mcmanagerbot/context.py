@@ -4,11 +4,13 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from .config import Config
 from .core import pay_defaults, ticket_defaults  # noqa: F401  (register default texts/buttons)
 from .group import texts as _group_texts  # noqa: F401  (register the group texts/buttons)
+from .github import events as _github_events  # noqa: F401  (register the GitHub texts/buttons)
 from .core.buttons import Buttons
 from .core.settings import Settings
 from .core.texts import Texts
@@ -29,6 +31,7 @@ class AppContext:
     cleaner: Cleaner
     # user id -> (monotonic time, username, full name) of the last write of their row (see CoreMiddleware._register)
     user_rows: dict = field(default_factory=dict)
+    github: Any = None        # GitHubService (github/poller.py)
 
     def forget_user(self, user_id: int) -> None:
         """The user's row changed elsewhere (e.g. marked as having blocked the bot): write it on their next update."""
@@ -61,6 +64,8 @@ async def build_context(config: Config) -> AppContext:
     settings = Settings(db)
     ctx = AppContext(config, db, settings, Texts(db), Buttons(db), Cleaner(db, settings))
     ui.configure(ctx.cleaner, ctx.forget_user)
+    from .github.poller import GitHubService
+    ctx.github = GitHubService(ctx)
     await ctx.settings.load()
     await ctx.texts.load()
     await ctx.buttons.load()

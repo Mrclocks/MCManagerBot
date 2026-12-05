@@ -14,6 +14,7 @@ _PERMS: dict[str, set[str]] = {
     "wallets": {"owner"},                       # payment addresses: owner only (money goes there)
     "admins": {"owner"},                        # manage admins
     "backup": {"owner"},
+    "github_token": {"owner"},                  # the GitHub token (it can read private repositories)
 }
 
 
