@@ -116,7 +116,7 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, role: str | None, state: F
 async def cb_joined(cb: CallbackQuery, ctx: AppContext, role: str | None, state: FSMContext) -> None:
     """"I've joined": check again (no cached "not a member" answers exist) and open the menu when it is true."""
     force_join.forget(cb.from_user.id)
-    chans = await force_join.missing(cb.bot, ctx, cb.from_user.id) if role is None else []
+    chans = await force_join.missing(cb.bot, ctx, cb.from_user.id, force_recheck=True) if role is None else []
     if chans:
         return await show(cb, ctx.texts.get("force_join_missing") + "\n\n" + ctx.texts.get("force_join"),
                           force_join.markup(ctx, chans))

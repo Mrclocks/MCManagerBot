@@ -176,7 +176,7 @@ def rough_duration(seconds: int) -> str:
     for unit, name in ((86400, "روز"), (3600, "ساعت")):
         if seconds >= 2 * unit:
             return f"{-(-seconds // unit)} {name}"
-    if seconds >= 2 * 3600 or seconds > 3600:
+    if seconds >= 3600:
         return f"{-(-seconds // 3600)} ساعت"
     return f"{-(-seconds // 60)} دقیقه"
 
@@ -347,7 +347,8 @@ class Target:
 
 
 async def target(msg: Message, ctx: AppContext, args: str | None) -> tuple[Target | None, str]:
-    """Who the command is about: the replied-to person, a text-mention, an @username or a numeric id.
+    """Who the command is about: a text-mention, an @username, a numeric id, or the replied-to person.
+    Explicit targets win over a reply (e.g. replying to a report with `/ban @spammer` bans @spammer).
     Returns (target, the rest of the arguments)."""
     words = (args or "").split(maxsplit=1)
     first, rest = (words[0] if words else ""), (words[1] if len(words) > 1 else "")
@@ -446,7 +447,7 @@ async def punish(bot: Bot, chat_id: int, user_id: int, mode: str, seconds: int =
     elif mode == "kick":
         await bot.ban_chat_member(chat_id, user_id)
         await bot.unban_chat_member(chat_id, user_id, only_if_banned=True)
-    forget_admins(chat_id)
+    forget_admins(chat_id, user_id)
 
 
 MODE_FA = {"ban": "مسدود (بن)", "mute": "بی‌صدا (میوت)", "kick": "اخراج (کیک)", "delete": "فقط حذف پیام",

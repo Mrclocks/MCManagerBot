@@ -34,7 +34,7 @@ async def _act(msg: Message, ctx: AppContext, command: CommandObject, mode: str,
             await notice(msg, "⚠️ مدت را بنویسید، مثلاً <code>30m</code>، <code>2h</code>، <code>1d</code> یا <code>1w</code>.")
             return
         rest = parts[1] if len(parts) > 1 else ""
-    if command.command.startswith("d") and msg.reply_to_message:        # dban / dmute / dkick: delete their message too
+    if command.command.startswith("d") and msg.reply_to_message and not msg.reply_to_message.forum_topic_created:
         await delete(msg.bot, msg.chat.id, msg.reply_to_message.message_id)
     try:
         await punish(msg.bot, msg.chat.id, t.id, mode, seconds)
@@ -153,19 +153,22 @@ def _unwarn_kb(ctx: AppContext, warn_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[ctx.buttons.make("g_unwarn", f"gw:rm:{warn_id}")]])
 
 
-async def give_warn(msg: Message, ctx: AppContext, t: Target, reason: str, by_id: int | None) -> None:
+async def give_warn(msg: Message, ctx: AppContext, t: Target, reason: str, by_id: int | None,
+                    *, silent: bool = False) -> None:
     """Warn someone; at the limit, the group's warn action is applied and the warnings start over."""
     g = groups(ctx)
     conf = await g.conf(msg.chat.id)
     wid, count = await g.warn(msg.chat.id, t.id, reason, by_id)
     limit = conf["warn_limit"]
     if count >= limit:
-        await g.reset_warns(msg.chat.id, t.id)
         mode, seconds = conf["warn_mode"], conf["warn_time"]
         try:
             await punish(msg.bot, msg.chat.id, t.id, mode, seconds if mode != "kick" else 0)
         except TelegramAPIError as e:
             await notice(msg, f"⚠️ کاربر {t.handle} به سقف {limit} اخطار رسید ولی: {telegram_error(e)}")
+            return
+        await g.reset_warns(msg.chat.id, t.id)
+        if silent:
             return
         lift = None
         if mode in ("ban", "mute"):                  # an admin can take it back with one tap
@@ -173,6 +176,8 @@ async def give_warn(msg: Message, ctx: AppContext, t: Target, reason: str, by_id
         await reply(msg, text("g_warn_limit", who=t, limit=limit, action=ACTION[mode],
                               duration=human_duration(seconds) if seconds and mode != "kick" else "", reason=reason),
                     reply_markup=lift)
+        return
+    if silent:
         return
     await reply(msg, text("g_warn", who=t, count=count, limit=limit, reason=reason),
                 reply_markup=_unwarn_kb(ctx, wid))
@@ -185,11 +190,13 @@ async def cmd_warn(msg: Message, ctx: AppContext, command: CommandObject) -> Non
     t, rest = await target(msg, ctx, command.args)
     if t is None or await protected(msg, t):
         return
-    if command.command in ("dwarn", "swarn") and msg.reply_to_message:
-        await delete(msg.bot, msg.chat.id, msg.reply_to_message.message_id)
-    if command.command == "swarn":
+    r = msg.reply_to_message
+    if command.command in ("dwarn", "swarn") and r is not None and not r.forum_topic_created:
+        await delete(msg.bot, msg.chat.id, r.message_id)
+    silent = command.command == "swarn"
+    if silent:
         await delete(msg.bot, msg.chat.id, msg.message_id)
-    await give_warn(msg, ctx, t, rest, msg.from_user.id if msg.from_user else None)
+    await give_warn(msg, ctx, t, rest, msg.from_user.id if msg.from_user else None, silent=silent)
 
 
 @router.callback_query(F.data.regexp(r"^gw:rm:\d+$"))
@@ -322,7 +329,7 @@ async def cmd_warnmode(msg: Message, ctx: AppContext, command: CommandObject) ->
 async def cmd_del(msg: Message, ctx: AppContext) -> None:
     if not await require(msg, "can_delete_messages"):
         return
-    if msg.reply_to_message is None:
+    if msg.reply_to_message is None or msg.reply_to_message.forum_topic_created:
         await notice(msg, "⚠️ روی پیامی که باید حذف شود ریپلای کنید.")
         return
     await delete(msg.bot, msg.chat.id, msg.reply_to_message.message_id)
@@ -334,7 +341,7 @@ async def cmd_purge(msg: Message, ctx: AppContext) -> None:
     """Delete every message from the replied-to one up to the command."""
     if not await require(msg, "can_delete_messages"):
         return
-    if msg.reply_to_message is None:
+    if msg.reply_to_message is None or msg.reply_to_message.forum_topic_created:
         await notice(msg, "⚠️ روی اولین پیامی که باید پاک شود ریپلای کنید؛ همه‌ی پیام‌ها از آن تا این دستور حذف می‌شوند.")
         return
     first, last = msg.reply_to_message.message_id, msg.message_id
@@ -352,7 +359,8 @@ async def cmd_purge(msg: Message, ctx: AppContext) -> None:
             await notice(msg, telegram_error(e))
             return
     try:
-        sent = await msg.bot.send_message(msg.chat.id, text("g_purged", count=max(done - 1, 0)))
+        sent = await msg.bot.send_message(msg.chat.id, text("g_purged", count=max(done - 1, 0)),
+                                          message_thread_id=msg.message_thread_id if msg.is_topic_message else None)
         await ctx.cleaner.track(msg.chat.id, sent.message_id, "notice", 30)
     except TelegramAPIError:
         pass
@@ -362,7 +370,7 @@ async def cmd_purge(msg: Message, ctx: AppContext) -> None:
 async def cmd_pin(msg: Message, ctx: AppContext, command: CommandObject) -> None:
     if not await require(msg, "can_pin_messages"):
         return
-    if msg.reply_to_message is None:
+    if msg.reply_to_message is None or msg.reply_to_message.forum_topic_created:
         await notice(msg, "⚠️ روی پیامی که باید سنجاق شود ریپلای کنید.")
         return
     loud = (command.args or "").strip().lower() in ("loud", "notify", "اعلان")

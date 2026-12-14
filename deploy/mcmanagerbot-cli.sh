@@ -32,8 +32,8 @@ git_auth() {
   fi
   git_root "${args[@]+"${args[@]}"}" "$@"
 }
-# run python with the bot's configuration loaded (values may contain spaces), as the service user
-py() { as_app bash -c 'set -a; . "$1/env"; set +a; shift; exec "$@"' _ "$ETC" "$APP/venv/bin/python" "$@"; }
+# run python with the bot's configuration loaded safely by Python's parse_env_file (never sourced by bash)
+py() { as_app env "MCMANAGERBOT_ENV=$ETC/env" "$APP/venv/bin/python" "$@"; }
 short()     { git_read log -1 --format='%h %s (%cr)' "${1:-HEAD}" 2>/dev/null || echo "unknown"; }
 wait_active() { local i; for i in $(seq 1 "${MCMANAGERBOT_WAIT:-${1:-15}}"); do systemctl is-active --quiet "$SVC" && return 0; sleep 1; done; return 1; }
 
@@ -96,11 +96,13 @@ do_update() {
     fi
     return 0
   fi
-  (cd "$APP" && py -m mcmanagerbot.tools backup >/dev/null 2>&1) && echo "  (database backed up)"
+  local pre_backup=""
+  pre_backup="$(cd "$APP" && py -m mcmanagerbot.tools backup 2>/dev/null | tail -1 || true)"
+  [[ -n "$pre_backup" ]] && echo "  (database backed up: $pre_backup)"
   git_auth reset --hard --quiet "origin/$BRANCH" || die "could not switch to the new version"
   git_root clean -ffdxq -e venv
   if ! deps; then
-    echo "✗ Installing libraries failed; rolling back..."; rollback "$prev"; exit 1
+    echo "✗ Installing libraries failed; rolling back..."; rollback "$prev" "$pre_backup"; exit 1
   fi
   install_files
   systemctl restart "$SVC"
@@ -111,11 +113,17 @@ do_update() {
   else
     echo "✗ The service did not start with the new version; rolling back..."
     journalctl -u "$SVC" -n 25 --no-pager 2>/dev/null
-    rollback "$prev"; exit 1
+    rollback "$prev" "$pre_backup"; exit 1
   fi
 }
 rollback() {
-  git_auth reset --hard --quiet "$1"; git_root clean -ffdxq -e venv; deps; install_files; systemctl restart "$SVC"
+  local target_rev="$1" pre_backup="${2:-}"
+  systemctl stop "$SVC" >/dev/null 2>&1 || true
+  git_auth reset --hard --quiet "$target_rev"; git_root clean -ffdxq -e venv; deps; install_files
+  if [[ -n "$pre_backup" && -f "$pre_backup" ]]; then
+    (cd "$APP" && py -m mcmanagerbot.tools restore "$pre_backup" >/dev/null 2>&1) && echo "  (database restored from pre-update backup)"
+  fi
+  systemctl restart "$SVC"
   wait_active 20 && echo "↩ Rolled back to $(short)" || echo "✗ Rollback also failed - check: mcmanagerbot logs"
 }
 
@@ -132,14 +140,25 @@ do_uninstall() {
       read -rp "Also delete the settings, database and backups ($ETC, $DATA)? [y/N] " a
       [[ "$a" =~ ^[yY]$ ]] && purge=1
     fi
+    local keep_final=0
     if [[ $purge -eq 1 && -d "$APP" ]]; then
       read -rp "Keep a copy of the database in /root before deleting it? [Y/n] " a
-      if [[ ! "$a" =~ ^[nN]$ ]] && [[ -f "$DATA/mcmanagerbot.db" ]]; then
-        cp "$DATA/mcmanagerbot.db" "/root/mcmanagerbot-final-$(date +%Y%m%d-%H%M%S).db" && echo "  (saved in /root)"
-      fi
+      [[ ! "$a" =~ ^[nN]$ ]] && keep_final=1
     fi
   fi
   systemctl disable --now "$SVC" mcmanagerbot-backup.timer >/dev/null 2>&1
+  if [[ "${keep_final:-0}" -eq 1 && -f "$DATA/mcmanagerbot.db" ]]; then
+    local out="/root/mcmanagerbot-final-$(date +%Y%m%d-%H%M%S).db"
+    # service is already stopped; use SQLite backup API when available so WAL pages are flushed cleanly
+    if [[ -x "$APP/venv/bin/python" ]]; then
+      "$APP/venv/bin/python" -c "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); s.close(); d.close()" "$DATA/mcmanagerbot.db" "$out" 2>/dev/null \
+        || cp "$DATA/mcmanagerbot.db" "$out"
+    else
+      cp "$DATA/mcmanagerbot.db" "$out"
+    fi
+    chmod 600 "$out" 2>/dev/null || true
+    echo "  (saved in $out)"
+  fi
   rm -f "$UNIT_DIR"/mcmanagerbot*.service "$UNIT_DIR"/mcmanagerbot*.timer
   systemctl daemon-reload >/dev/null 2>&1
   rm -rf "$APP"
@@ -202,7 +221,14 @@ case "$cmd" in
   backup)   need_root; (cd "$APP" && py -m mcmanagerbot.tools backup);;
   restore)
     need_root; f="${1:-}"; [[ -f "$f" ]] || die "Usage: mcmanagerbot restore /path/to/file.db"
-    systemctl stop "$SVC"; (cd "$APP" && py -m mcmanagerbot.tools restore "$f") && echo "Restored."; systemctl start "$SVC";;
+    systemctl stop "$SVC"
+    ext=""; [[ "$f" == *.gz ]] && ext=".gz"
+    staged="$DATA/.restore-staged-$$$ext"
+    install -o "$RUN_AS" -g "$RUN_AS" -m 600 "$f" "$staged"
+    rc=0; (cd "$APP" && py -m mcmanagerbot.tools restore "$staged") && echo "Restored." || rc=$?
+    rm -f "$staged"
+    systemctl start "$SVC"
+    exit "$rc";;
   update)   do_update;;
   branch)
     need_root

@@ -29,7 +29,7 @@ from aiogram.types import InlineKeyboardMarkup, Message, ReplyParameters
 
 from ..context import AppContext
 from ..core import jdate
-from ..core.htmlutil import Html, as_html, esc, fill, fit_plain, icon_html, plain
+from ..core.htmlutil import Html, as_html, esc, fill, fit_plain, icon_html, plain, strip_blockquote
 from ..core.htmlutil import preview as cut_html
 from ..core.ticket_defaults import CATEGORIES, KINDS, PM_CATEGORY, text_key
 from ..core.utils import fmt_usd
@@ -225,7 +225,7 @@ def preview_html(r) -> str:
     """A message in a line or two: its file kind, then the start of its text (formatting and premium emoji are kept
     when the text is short enough; a long one is cut as plain text)."""
     label = LABELS.get(r["ctype"] or "", "")
-    text = as_html(r["html"]) if r["html"] else ("" if r["ctype"] else esc(r["preview"]))
+    text = strip_blockquote(as_html(r["html"])) if r["html"] else ("" if r["ctype"] else esc(r["preview"]))
     if len(plain(text)) > PREVIEW_CHARS:
         text = esc(plain(text)[:PREVIEW_CHARS]) + "…"
     return (label + (" " if label and text else "") + text) or "—"
@@ -500,7 +500,8 @@ def close_label(row) -> str:
 
 async def reopen(ctx: AppContext, tid: int) -> bool:
     return bool(await ctx.db.rowcount("UPDATE tickets SET status='open', updated_at=?, closed_by=NULL, close_note=NULL, "
-                                      "close_kind=NULL WHERE id=? AND status='closed'", (int(time.time()), tid)))
+                                      "close_kind=NULL, dup_of=NULL, reminded_at=NULL WHERE id=? AND status='closed'",
+                                      (int(time.time()), tid)))
 
 
 # ---- the conversation screen: a chat-like transcript, its files on numbered buttons --------------------------------
@@ -557,7 +558,7 @@ def _line(r, file_no: int | None, pays: dict | None = None) -> str:
     if r["ctype"] in LABELS:
         parts.append(f"{LABELS[r['ctype']]} {num(file_no)}" if file_no else
                      f"{LABELS[r['ctype']]} <i>(فایل در دسترس نیست)</i>")
-    text = as_html(r["html"]) if r["html"] else ("" if r["ctype"] else esc(r["preview"]))
+    text = strip_blockquote(as_html(r["html"])) if r["html"] else ("" if r["ctype"] else esc(r["preview"]))
     if len(plain(text)) > LONG_TEXT:          # (premium emoji tags make the HTML much longer than what is seen)
         text = esc(plain(text)[:LONG_TEXT]) + "…"
     if text:
@@ -769,7 +770,8 @@ async def autoclose(bot: Bot, ctx: AppContext, now: int | None = None) -> None:
     now = now or int(time.time())
     rows = await ctx.db.fetchall(
         "SELECT * FROM tickets WHERE status='answered' AND updated_at<? "
-        "AND NOT (kind='bug' AND stage IN ('confirmed','fixing')) ORDER BY id LIMIT 100", (now - days * 86400,))
+        "AND NOT (kind='bug' AND COALESCE(stage, '') IN ('confirmed','fixing')) ORDER BY id LIMIT 100",
+        (now - days * 86400,))
     for row in rows:
         if row["reminded_at"] is None:
             ok = await _user_notice(bot, ctx, row, ctx.texts.get("ticket_remind", ticket_id=row["id"]),

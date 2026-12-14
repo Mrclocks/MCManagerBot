@@ -48,16 +48,23 @@ async def autoclose(bot: Bot, ctx: AppContext, now: int) -> None:
 async def daily_backup(bot: Bot, ctx: AppContext, now: int) -> None:
     if not ctx.settings.get("backup_daily") or now - ctx.settings.get("last_backup_ts", 0) < 86400:
         return
-    await ctx.settings.set("last_backup_ts", now)
+    owners = await ctx.admin_ids("backup")
+    if not owners:
+        return
     data, name = await make_backup_bytes(ctx)
-    for owner in await ctx.admin_ids("backup"):
+    delivered = False
+    for owner in owners:
         if data is None:
-            await send(bot, owner, TOO_LARGE, kind="notice", ttl=86400)
+            if await send(bot, owner, TOO_LARGE, kind="notice", ttl=86400) is not None:
+                delivered = True
             continue
         try:
             await bot.send_document(owner, BufferedInputFile(data, name), caption="💾 بکاپ روزانه‌ی دیتابیس")
+            delivered = True
         except TelegramAPIError as e:  # the owner may not have started the bot
             log.warning("backup delivery to %s failed: %s", owner, e)
+    if delivered:
+        await ctx.settings.set("last_backup_ts", now)
 
 
 async def captchas(bot: Bot, ctx: AppContext, now: int) -> None:

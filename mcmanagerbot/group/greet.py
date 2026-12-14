@@ -1,6 +1,7 @@
 """The bot joining a group, welcoming / saying goodbye, the join captcha and the rules."""
 from __future__ import annotations
 
+import asyncio
 import random
 import time
 
@@ -12,7 +13,8 @@ from aiogram.types import CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboard
 from ..context import AppContext
 from ..core.htmlutil import esc
 from ..services import bans
-from .common import (ANON_ADMIN, Target, MUTED, PREFIX, anonymous_admin, command_html, delete, fill, forget_admins, group_permissions,
+from ..services.cleaner import Recent
+from .common import (ANON_ADMIN, Target, MUTED, PREFIX, anonymous_admin, bind, command_html, delete, fill, forget_admins, group_permissions,
                      groups,
                      human_duration, is_admin,
                      log, notice, parse_duration, punish, reply, require, rtl, text, user_mention)
@@ -55,32 +57,56 @@ async def tell_owners(bot: Bot, ctx: AppContext, html_text: str) -> None:
             pass
 
 
+_BOT_ADD_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _bot_add_lock(chat_id: int) -> asyncio.Lock:
+    if len(_BOT_ADD_LOCKS) > 5000:
+        for k in [k for k, lk in _BOT_ADD_LOCKS.items() if not lk.locked()]:
+            _BOT_ADD_LOCKS.pop(k, None)
+    return _BOT_ADD_LOCKS.setdefault(chat_id, asyncio.Lock())
+
+
+async def _handle_bot_added(bot: Bot, ctx: AppContext, chat: Chat, who: int | None, adder_id: int | None) -> None:
+    """Register or refuse a newly joined group exactly once even if both new_chat_members and my_chat_member fire."""
+    async with _bot_add_lock(chat.id):
+        if not first_time(chat.id, bot.id, "bot_add"):
+            return
+        if await groups(ctx).known(chat.id):
+            return
+        title = esc(chat.title or str(chat.id))
+        if who is None:
+            try:
+                await bot.send_message(chat.id, "⛔️ این ربات فقط گروه‌هایی را مدیریت می‌کند که مدیران ربات اضافه کرده‌اند.")
+            except TelegramAPIError:
+                pass
+            try:
+                await bot.leave_chat(chat.id)
+            except TelegramAPIError as e:                # still in the group: the next join update must try again
+                log.warning("leaving refused group %s failed: %s", chat.id, e)
+                forget_recent(chat.id, bot.id, "bot_add")
+            await ctx.audit(adder_id, "group_refused", f"{chat.id} {chat.title}")
+            await tell_owners(bot, ctx, f"⛔️ یک نفر ربات را به گروه «{title}» اضافه کرد؛ چون مدیر ربات نبود، ربات "
+                                        f"خارج شد.\n🆔 <code>{chat.id}</code>")
+            return
+        await groups(ctx).register(chat.id, chat.title or "", who or None)
+        await ctx.audit(who or None, "group_add", f"{chat.id} {chat.title}")
+        await tell_owners(bot, ctx, f"👥 ربات به گروه «{title}» اضافه شد و مدیریتش را شروع کرد.\n"
+                                    f"🆔 <code>{chat.id}</code> · تنظیمات: /admin ← ⚙️ تنظیمات ← 👥 گروه")
+        try:
+            await bot.send_message(chat.id, text("g_intro"))
+        except TelegramAPIError as e:
+            log.warning("intro in %s failed: %s", chat.id, e)
+
+
 async def bot_added(msg: Message, ctx: AppContext) -> None:
     who = await responsible_admin(msg.bot, ctx, msg)
-    title = esc(msg.chat.title or str(msg.chat.id))
-    if who is None:
-        try:
-            await msg.bot.send_message(msg.chat.id, "⛔️ این ربات فقط گروه‌هایی را مدیریت می‌کند که مدیران ربات اضافه کرده‌اند.")
-            await msg.bot.leave_chat(msg.chat.id)
-        except TelegramAPIError:
-            pass
-        adder = msg.from_user
-        await ctx.audit(adder.id if adder else None, "group_refused", f"{msg.chat.id} {msg.chat.title}")
-        await tell_owners(msg.bot, ctx, f"⛔️ یک نفر ربات را به گروه «{title}» اضافه کرد؛ چون مدیر ربات نبود، ربات "
-                                       f"خارج شد.\n🆔 <code>{msg.chat.id}</code>")
-        return
-    await groups(ctx).register(msg.chat.id, msg.chat.title or "", who or None)
-    await ctx.audit(who or None, "group_add", f"{msg.chat.id} {msg.chat.title}")
-    await tell_owners(msg.bot, ctx, f"👥 ربات به گروه «{title}» اضافه شد و مدیریتش را شروع کرد.\n"
-                                   f"🆔 <code>{msg.chat.id}</code> · تنظیمات: /admin ← ⚙️ تنظیمات ← 👥 گروه")
-    try:
-        await msg.bot.send_message(msg.chat.id, text("g_intro"))
-    except TelegramAPIError as e:
-        log.warning("intro in %s failed: %s", msg.chat.id, e)
+    adder = msg.from_user
+    await _handle_bot_added(msg.bot, ctx, msg.chat, who, adder.id if adder else None)
 
 
 JOIN_DEDUP = 120                     # seconds: a join seen twice (service message + member update) counts once
-_recent: dict[tuple[int, int, str], float] = {}
+_recent: dict[tuple[int, int, str], float] = Recent(20000)
 
 
 def first_time(chat_id: int, user_id: int, what: str) -> bool:
@@ -89,10 +115,13 @@ def first_time(chat_id: int, user_id: int, what: str) -> bool:
     key = (chat_id, user_id, what)
     if now - _recent.get(key, -1e9) < JOIN_DEDUP:
         return False
-    if len(_recent) > 20000:
-        _recent.clear()
     _recent[key] = now
     return True
+
+
+def forget_recent(chat_id: int, user_id: int, what: str) -> None:
+    """Allow a genuine rejoin (e.g. after leaving or failing captcha) to be processed immediately."""
+    _recent.pop((chat_id, user_id, what), None)
 
 
 async def remember_error(ctx: AppContext, chat_id: int, errors: list[str]) -> None:
@@ -154,12 +183,17 @@ async def start_captcha(bot: Bot, ctx: AppContext, chat: Chat, user, thread: int
     except TelegramAPIError as e:
         log.warning("captcha in %s failed: %s", chat.id, e)
         await remember_error(ctx, chat.id, [str(getattr(e, "message", e))[:300]])
-        sent = None
+        # rollback restriction so the user is not silently muted and later kicked without seeing the question
+        try:
+            await bot.restrict_chat_member(chat.id, user.id, await group_permissions(bot, chat.id),
+                                           use_independent_chat_permissions=True)
+        except TelegramAPIError:
+            pass
+        return False
     # the captcha message is never "the previous welcome": a second newcomer can't remove the first one's button
     await ctx.db.execute("INSERT OR REPLACE INTO group_captcha(chat_id, user_id, message_id, deadline, answer) "
                          "VALUES(?,?,?,?,?)",
-                         (chat.id, user.id, sent.message_id if sent else None, int(time.time()) + conf["captcha_time"],
-                          answer))
+                         (chat.id, user.id, sent.message_id, int(time.time()) + conf["captcha_time"], answer))
     return True
 
 
@@ -194,7 +228,7 @@ async def member_joined(bot: Bot, ctx: AppContext, chat: Chat, user, adder_id: i
         if "bots" in conf["locks"] and not adder_admin:
             try:
                 await punish(bot, chat.id, user.id, "kick")
-                await bot.send_message(chat.id, text("g_bots_locked"))
+                await bot.send_message(chat.id, text("g_bots_locked"), message_thread_id=thread)
             except TelegramAPIError:
                 pass
         return
@@ -205,9 +239,10 @@ async def member_joined(bot: Bot, ctx: AppContext, chat: Chat, user, adder_id: i
     await send_welcome(bot, ctx, chat, user, thread)
 
 
-async def member_left(bot: Bot, ctx: AppContext, chat: Chat, user) -> None:
+async def member_left(bot: Bot, ctx: AppContext, chat: Chat, user, thread: int | None = None) -> None:
     if not first_time(chat.id, user.id, "leave"):
         return
+    forget_recent(chat.id, user.id, "join")              # if they rejoin right away, captcha & newcomer limits must run
     row = await ctx.db.fetchone("SELECT message_id FROM group_captcha WHERE chat_id=? AND user_id=?", (chat.id, user.id))
     if row is not None:                                  # left before answering the captcha: its message goes too
         await ctx.db.execute("DELETE FROM group_captcha WHERE chat_id=? AND user_id=?", (chat.id, user.id))
@@ -215,7 +250,8 @@ async def member_left(bot: Bot, ctx: AppContext, chat: Chat, user) -> None:
     conf = await groups(ctx).conf(chat.id)
     if conf["goodbye_on"] and not user.is_bot:
         try:
-            await bot.send_message(chat.id, rtl(fill(conf["goodbye"], user, chat.title or "")))
+            await bot.send_message(chat.id, rtl(fill(conf["goodbye"], user, chat.title or "")),
+                                   message_thread_id=thread)
         except TelegramAPIError:
             pass
 
@@ -239,13 +275,15 @@ async def on_join(msg: Message, ctx: AppContext) -> None:
 async def on_leave(msg: Message, ctx: AppContext) -> None:
     g = groups(ctx)
     if msg.left_chat_member.id == msg.bot.id:
+        forget_recent(msg.chat.id, msg.bot.id, "bot_add")
         await g.deactivate(msg.chat.id)
         return
     if not await g.known(msg.chat.id):
         return
     if await g.get(msg.chat.id, "clean_service"):
         await delete(msg.bot, msg.chat.id, msg.message_id)
-    await member_left(msg.bot, ctx, msg.chat, msg.left_chat_member)
+    thread = msg.message_thread_id if msg.is_topic_message else None
+    await member_left(msg.bot, ctx, msg.chat, msg.left_chat_member, thread=thread)
 
 
 IN = ("member", "administrator", "creator")
@@ -272,11 +310,30 @@ async def on_member_update(event: ChatMemberUpdated, ctx: AppContext) -> None:
 
 @router.my_chat_member()
 async def on_bot_rights(event: ChatMemberUpdated, ctx: AppContext) -> None:
-    """The bot's own rights in a group changed, or it was removed (also where no "left" message is shown)."""
-    if event.chat.type in ("group", "supergroup"):
-        forget_admins(event.chat.id)
-        if event.new_chat_member.status in ("left", "kicked"):
-            await groups(ctx).deactivate(event.chat.id)
+    """The bot's own rights in a group changed, or it was added / removed (also where no service message is shown)."""
+    if event.chat.type not in ("group", "supergroup"):
+        return
+    bind(ctx)
+    forget_admins(event.chat.id)
+    old_st, new_st = event.old_chat_member.status, event.new_chat_member.status
+    if new_st in ("left", "kicked"):
+        forget_recent(event.chat.id, event.bot.id, "bot_add")
+        await groups(ctx).deactivate(event.chat.id)
+        return
+    # bot added directly (e.g. promoted on join in a large supergroup where new_chat_members may be skipped)
+    if old_st in ("left", "kicked") and new_st in ("member", "administrator"):
+        adder = event.from_user
+        who: int | None = None
+        if ctx.settings.get("groups_open"):
+            who = adder.id if adder and adder.id != ANON_ADMIN else 0
+        elif adder and adder.id != ANON_ADMIN:
+            who = adder.id if allowed_to_add(ctx, await ctx.role_of(adder.id)) else None
+        else:
+            for uid in await ctx.admin_ids("settings"):
+                if await is_admin(event.bot, event.chat.id, uid):
+                    who = uid
+                    break
+        await _handle_bot_added(event.bot, ctx, event.chat, who, adder.id if adder else None)
 
 
 @router.message(F.migrate_to_chat_id)
@@ -303,6 +360,7 @@ async def cb_captcha(cb: CallbackQuery, ctx: AppContext) -> None:
     # (a captcha shown before the sums existed has no answer: its single button still works)
     if row is not None and row["answer"] is not None and picked != row["answer"]:
         await cb.answer("❌ جواب درست نبود؛ از گروه حذف شدید. می‌توانید دوباره عضو شوید و امتحان کنید.", show_alert=True)
+        forget_recent(chat.id, uid, "join")               # rejoining right away must face a fresh captcha
         first_time(chat.id, uid, "leave")                 # the kick is not a goodbye
         try:
             await punish(cb.bot, chat.id, uid, "kick")
@@ -326,6 +384,7 @@ async def expire_captchas(bot: Bot, ctx: AppContext, now: int) -> None:
     for r in await ctx.db.fetchall("SELECT chat_id, user_id, message_id FROM group_captcha WHERE deadline<? LIMIT 100",
                                    (now,)):
         await ctx.db.execute("DELETE FROM group_captcha WHERE chat_id=? AND user_id=?", (r["chat_id"], r["user_id"]))
+        forget_recent(r["chat_id"], r["user_id"], "join")  # rejoining right away must face a fresh captcha
         first_time(r["chat_id"], r["user_id"], "leave")    # the kick is not a goodbye
         try:
             await punish(bot, r["chat_id"], r["user_id"], "kick")

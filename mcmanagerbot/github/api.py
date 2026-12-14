@@ -82,9 +82,32 @@ class Client:
     token_expires: str = ""          # "2026-12-31 00:00:00 UTC" from the response header (fine-grained / expiring)
     _etags: dict[str, tuple[str, Any]] = field(default_factory=dict)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _session: Any = field(default=None, init=False, repr=False)
 
     def forget_cache(self) -> None:
         self._etags.clear()
+
+    async def close(self) -> None:
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
+
+    async def _send(self, method: str, url: str, headers: dict[str, str]) -> Response:
+        if self.transport is not aiohttp_transport:
+            return await self.transport(method, url, headers)
+        import aiohttp
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT), trust_env=True)
+        try:
+            async with self._session.request(method, url, headers=headers, allow_redirects=True) as resp:
+                raw = await resp.read()
+                try:
+                    body = json.loads(raw) if raw else None
+                except ValueError:
+                    body = None
+                return Response(resp.status, {k.lower(): v for k, v in resp.headers.items()}, body)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            raise GitHubError("network", type(e).__name__) from e
 
     def waiting(self, now: int | None = None) -> int:
         """Seconds to wait before the next request (0 = go)."""
@@ -108,7 +131,7 @@ class Client:
         if wait:
             raise GitHubError("rate", retry_at=int(time.time()) + wait)
         async with self._lock:                     # one request at a time (GitHub asks clients not to burst)
-            resp = await self.transport("GET", url, headers)
+            resp = await self._send("GET", url, headers)
         self._note(resp)
         if resp.status == 304 and cached:
             return cached[1], False
@@ -182,8 +205,9 @@ class Client:
     async def branch(self, full: str, name: str) -> tuple[dict, bool]:
         return await self.get(f"/repos/{full}/branches/{quote(name, safe='')}")
 
-    async def branches(self, full: str) -> tuple[list, bool]:
-        return await self.get(f"/repos/{full}/branches?per_page=100")
+    async def branches(self, full: str, page: int = 1) -> tuple[list, bool]:
+        q = f"per_page=100&page={page}" if page > 1 else "per_page=100"
+        return await self.get(f"/repos/{full}/branches?{q}")
 
     async def compare(self, full: str, base: str, head: str) -> dict:
         return (await self.get(f"/repos/{full}/compare/{quote(base, safe='')}...{quote(head, safe='')}",

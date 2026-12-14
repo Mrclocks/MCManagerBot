@@ -134,7 +134,27 @@ async def show(event: Message | CallbackQuery, text: str,
 
     async def reply(t, m, **k):
         return await target.answer(t, reply_markup=m, **k)
-    sent = await _with_fallback(reply, text, markup, **kw)
+    sent = None
+    for attempt in range(2):
+        try:
+            sent = await _with_fallback(reply, text, markup, **kw)
+            break
+        except TelegramForbiddenError:
+            log.info("user %s blocked the bot", target.chat.id)
+            if CLEANER is not None and target.chat.id > 0:
+                await CLEANER.db.execute("UPDATE users SET blocked=1 WHERE id=?", (target.chat.id,))
+                if ON_BLOCKED is not None:
+                    ON_BLOCKED(target.chat.id)
+            return None
+        except TelegramRetryAfter as e:
+            if attempt == 0 and e.retry_after <= 10:
+                await asyncio.sleep(e.retry_after)
+                continue
+            log.warning("flood limit while replying to %s (retry after %ss)", target.chat.id, e.retry_after)
+            return None
+        except TelegramAPIError as e:
+            log.warning("cannot reply to %s: %s", target.chat.id, e)
+            return None
     if sent is not None and CLEANER is not None:
         await CLEANER.screen(target.bot, target.chat.id, sent.message_id, ticket=ticket)
     return sent

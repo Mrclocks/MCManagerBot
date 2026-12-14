@@ -22,7 +22,7 @@ from aiogram.types import (CopyTextButton, EphemeralMessageParameters, InlineKey
                            RichTextItalic, RichTextSpoiler, RichTextStrikethrough, RichTextTextMention, RichTextUnderline,
                            RichTextUrl, User)
 
-from ..core.htmlutil import has_premium, markup_has_icons, plain, strip_icons, strip_premium
+from ..core.htmlutil import fit_plain, has_premium, markup_has_icons, plain, strip_icons, strip_premium
 
 if TYPE_CHECKING:
     from ..context import AppContext
@@ -251,6 +251,8 @@ async def _simple(bot: Bot, chat_id: int, c: Content, kw: dict) -> Message:
     if c.rich:                                    # a rich message sent as a simple one keeps its heading and footer
         text = "\n\n".join(x for x in (f"<b>{c.title.strip()}</b>" if c.title.strip() else "", c.html.strip(),
                                        f"<i>{c.footer.strip()}</i>" if c.footer.strip() else "") if x)
+    if c.ctype is not None and c.file_id and c.ctype not in NO_CAPTION and text:
+        text = fit_plain(text, CAPTION_LIMIT - 20)
 
     async def call(t: str, m: InlineKeyboardMarkup | None) -> Message:
         if c.ctype is None or not c.file_id:

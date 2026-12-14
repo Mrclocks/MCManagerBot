@@ -1,15 +1,23 @@
 """Statistics and the activity log."""
 from __future__ import annotations
 
+import csv
+import io
+import shutil
 import time
+from pathlib import Path
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery
+from aiogram.filters import Command
+from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
+from ... import __version__
 from ...context import AppContext
 from ...core import jdate
-from ...core.htmlutil import esc
+from ...core.htmlutil import esc, join_fit
+from ...core.perms import can
 from ...core.utils import fmt_usd
+from ...services import force_join
 from ...services.tickets import KIND_ICON, KIND_NAME
 from ...ui import ab, kb, show
 from .guards import guard
@@ -51,8 +59,130 @@ async def stats_text(ctx: AppContext, now: int | None = None) -> str:
 
 
 @router.callback_query(F.data == "adm:stats")
-async def cb_stats(cb: CallbackQuery, ctx: AppContext) -> None:
-    await show(cb, await stats_text(ctx), kb([ab("🔄 بروزرسانی", "adm:stats")], [ab("🔙 بازگشت", "adm:home")]))
+async def cb_stats(cb: CallbackQuery, ctx: AppContext, role: str | None = None) -> None:
+    rows = [[ab("🔄 بروزرسانی", "adm:stats")]]
+    if can(role, "backup"):
+        rows.append([ab("📥 خروجی CSV", "adm:csv")])
+    rows.append([ab("🔙 بازگشت", "adm:home")])
+    await show(cb, await stats_text(ctx), kb(*rows))
+
+
+@log_router.callback_query(F.data == "adm:csv")
+async def cb_csv_menu(cb: CallbackQuery, ctx: AppContext) -> None:
+    await show(cb, "📥 <b>خروجی CSV (سازگار با اکسل و فارسی)</b>\nکدام گزارش را می‌خواهید؟",
+               kb([ab("💳 گزارش پرداخت‌ها", "adm:csv:pay"), ab("👥 گزارش کاربران", "adm:csv:users")],
+                  [ab("🔙 بازگشت", "adm:stats")]))
+
+
+_CSV_FORMULA = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(val: object) -> object:
+    """Neutralize spreadsheet formula injection (Excel / Calc) on user-controlled strings."""
+    if isinstance(val, str):
+        s = val.lstrip(" ")
+        if s and s[0] in _CSV_FORMULA:
+            return "'" + val
+    return val
+
+
+async def build_csv(ctx: AppContext, kind: str) -> tuple[bytes, str]:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    stamp = time.strftime("%Y%m%d-%H%M")
+    if kind == "pay":
+        w.writerow(["id", "kind", "user_id", "amount_usd", "status", "network", "ticket_id", "created_at", "decided_at"])
+        rows = await ctx.db.fetchall("SELECT * FROM pay_requests ORDER BY id DESC")
+        for r in rows:
+            w.writerow([_csv_safe(x) for x in (
+                r["id"], r["kind"], r["user_id"], r["amount"], r["status"], r["wallet_network"] or "",
+                r["ticket_id"] or "", jdate.fmt(r["created_at"], ctx.tz),
+                jdate.fmt(r["decided_at"], ctx.tz) if r["decided_at"] else "",
+            )])
+        return buf.getvalue().encode("utf-8-sig"), f"payments-{stamp}.csv"
+    w.writerow(["id", "username", "first_name", "banned", "blocked", "created_at", "last_seen"])
+    rows = await ctx.db.fetchall("SELECT * FROM users ORDER BY last_seen DESC")
+    for r in rows:
+        w.writerow([_csv_safe(x) for x in (
+            r["id"], r["username"] or "", r["first_name"], r["banned"], r["blocked"],
+            jdate.fmt(r["created_at"], ctx.tz) if r["created_at"] else "",
+            jdate.fmt(r["last_seen"], ctx.tz) if r["last_seen"] else "",
+        )])
+    return buf.getvalue().encode("utf-8-sig"), f"users-{stamp}.csv"
+
+
+@log_router.callback_query(F.data.regexp(r"^adm:csv:(pay|users)$"))
+async def cb_csv_download(cb: CallbackQuery, ctx: AppContext) -> None:
+    kind = cb.data.split(":")[2]
+    data, name = await build_csv(ctx, kind)
+    await cb.bot.send_document(cb.from_user.id, BufferedInputFile(data, name),
+                               caption="📥 خروجی CSV پرداخت‌ها" if kind == "pay" else "📥 خروجی CSV کاربران")
+    await ctx.audit(cb.from_user.id, f"csv_{kind}")
+    await show(cb, "✅ فایل گزارش پرداخت‌ها ارسال شد." if kind == "pay" else "✅ فایل گزارش کاربران ارسال شد.",
+               kb([ab("🔙 بازگشت", "adm:csv")]))
+
+
+def _fmt_bytes(n: int) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.1f} {unit}" if unit != "B" else f"{n} B"
+        n /= 1024
+    return f"{n:.1f} GB"
+
+
+def _fmt_uptime(seconds: int) -> str:
+    s = max(0, int(seconds))
+    d, s = divmod(s, 86400)
+    h, s = divmod(s, 3600)
+    m, _ = divmod(s, 60)
+    parts = []
+    if d:
+        parts.append(f"{d} روز")
+    if h:
+        parts.append(f"{h} ساعت")
+    parts.append(f"{m} دقیقه")
+    return " و ".join(parts)
+
+
+async def health_text(ctx: AppContext) -> str:
+    now = int(time.time())
+    db_path = Path(ctx.db.path)
+    if ctx.db.path != ":memory:" and db_path.exists():
+        db_size = _fmt_bytes(db_path.stat().st_size)
+        usage = shutil.disk_usage(db_path.parent)
+        used_pct = int(usage.used * 100 / usage.total) if usage.total else 0
+        disk_line = f"💾 دیسک: {_fmt_bytes(usage.free)} آزاد ({used_pct}% پر)"
+    else:
+        db_size, disk_line = "memory", "💾 دیسک: —"
+    groups_active = await ctx.db.scalar("SELECT COUNT(*) FROM groups WHERE active=1", default=0)
+    tracked_n = await ctx.db.scalar("SELECT COUNT(*) FROM tracked", default=0)
+    fsm_n = await ctx.db.scalar("SELECT COUNT(*) FROM fsm", default=0)
+    gh_line = "🐙 گیت‌هاب: غیرفعال"
+    if ctx.github is not None and ctx.github.token():
+        q = ctx.github.client.quota
+        q_str = f"{q.remaining}/{q.limit}" if q.limit else "—"
+        gh_line = f"🐙 گیت‌هاب: {'⏸ متوقف' if ctx.settings.get('gh_paused') else '🟢 فعال'} · سهمیه API: {q_str}"
+    fj_err = len(force_join.errors)
+    lines = [
+        f"🩺 <b>سلامت سیستم</b>  (v{esc(__version__)})", "",
+        f"⏱ آپتایم: <b>{_fmt_uptime(now - ctx.started_at)}</b>",
+        f"🗄 حجم دیتابیس: <b>{db_size}</b>",
+        disk_line,
+        f"👥 گروه‌های فعال: <b>{groups_active}</b> · پیام‌های ردیابی‌شده: {tracked_n} · FSM فعال: {fsm_n}",
+        gh_line,
+        f"📣 خطای عضویت اجباری: {'⚠️ ' + str(fj_err) if fj_err else '✅ ندارد'}",
+    ]
+    return "\n".join(lines)
+
+
+@log_router.callback_query(F.data == "adm:health")
+async def cb_health(cb: CallbackQuery, ctx: AppContext) -> None:
+    await show(cb, await health_text(ctx), kb([ab("🔄 بروزرسانی", "adm:health")], [ab("🔙 بازگشت", "adm:c:sys")]))
+
+
+@log_router.message(Command("health"))
+async def cmd_health(msg: Message, ctx: AppContext) -> None:
+    await show(msg, await health_text(ctx), kb([ab("🔄 بروزرسانی", "adm:health")], [ab("🔙 بازگشت", "adm:c:sys")]))
 
 
 @log_router.callback_query(F.data == "adm:log")
@@ -65,4 +195,4 @@ async def cb_log(cb: CallbackQuery, ctx: AppContext) -> None:
         lines.append(f"{jdate.fmt(r['ts'], ctx.tz)} • {who} • <code>{esc(r['action'])}</code> {esc(r['detail'])}")
     if not rows:
         lines.append("<i>خالی است.</i>")
-    await show(cb, "\n".join(lines)[:3900], kb([ab("🔙 بازگشت", "adm:c:sys")]))
+    await show(cb, join_fit(lines, 3900), kb([ab("🔙 بازگشت", "adm:c:sys")]))

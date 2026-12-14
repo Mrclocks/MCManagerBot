@@ -10,6 +10,7 @@ as ONE notification per conversation (see services/tickets.notify_user) with "ğŸ
 lists every conversation, unread answers first, and its menu button counts them."""
 from __future__ import annotations
 
+import asyncio
 import time
 
 from aiogram import F, Router
@@ -26,6 +27,14 @@ from ..services.tickets import category_html, category_label, t
 from ..ui import flash, kb, send, show
 
 router = Router(name="tickets")
+_USER_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _user_lock(uid: int) -> asyncio.Lock:
+    if len(_USER_LOCKS) > 5000:
+        for k in [k for k, lk in _USER_LOCKS.items() if not lk.locked()]:
+            _USER_LOCKS.pop(k, None)
+    return _USER_LOCKS.setdefault(uid, asyncio.Lock())
 
 # feature requests and bug reports open a new item each time (limited); a personal message continues the open
 # conversation of its category
@@ -160,40 +169,44 @@ async def target_ticket(msg: Message, ctx: AppContext, d: dict) -> tuple[int | N
 async def got_message(msg: Message, ctx: AppContext, state: FSMContext, role: str | None) -> None:
     """A message typed in a conversation (or to start one): stored, brought to the admins, and the conversation screen
     is drawn again at the bottom of the chat (the typed message itself is tidied away)."""
-    d = await state.get_data()
-    if not tickets.valid(d.get("kind", ""), d.get("cat")):
-        await state.clear()
-        return await show(msg, ctx.texts.get("unknown"), await menu.user_menu(ctx, None, role, msg.from_user.id))
-    if not tickets.content_type(msg):
-        return await flash(msg, ctx.texts.get("ticket_bad"))
-    kind = d["kind"]
-    if not await menu.is_enabled(ctx, kind):
-        await state.clear()
-        return await show(msg, t(ctx, kind, "off"), kb([home_btn(ctx)]))
-    if d.get("tid"):                             # the conversation on the screen was closed meanwhile: don't start
-        old = await tickets.get(ctx, d["tid"])   # a new one silently - say so (and keep what was typed for a while)
-        if old and old["user_id"] == msg.from_user.id and old["status"] == "closed":
+    async with _user_lock(msg.from_user.id):     # serialize album/burst messages so one album never opens multiple tickets
+        d = await state.get_data()
+        if not tickets.valid(d.get("kind", ""), d.get("cat")):
             await state.clear()
-            await ctx.cleaner.hold(msg.chat.id, msg.message_id, 600)
-            return await show(msg, ctx.texts.get("ticket_gone"), tickets.after_close_markup(ctx, kind, old["id"]))
-    tid, problem = await target_ticket(msg, ctx, d)
-    if problem == "ticket_wait":
-        await ctx.cleaner.hold(msg.chat.id, msg.message_id, 600)         # not sent: keep what was typed for a while
-        return await flash(msg, ctx.texts.get("ticket_wait"))
-    if problem == "ticket_rate":
-        await state.clear()
-        await ctx.cleaner.hold(msg.chat.id, msg.message_id, 600)         # not sent: keep what was typed for a while
-        return await show(msg, ctx.texts.get("ticket_rate", count=ctx.settings.get("ticket_new_per_hour")),
-                          kb([mine_btn(ctx)], [home_btn(ctx)]))
-    if problem == "too_many":
-        await state.clear()
-        n = ctx.settings.get("ticket_max_open")
-        return await show(msg, t(ctx, kind, "too_many", count=n), kb([mine_btn(ctx)], [home_btn(ctx)]))
-    new = d.get("tid") != tid and not await ctx.db.scalar("SELECT 1 FROM ticket_msgs WHERE ticket_id=?", (tid,))
-    await tickets.user_message(msg.bot, ctx, tid, msg)
-    row = await tickets.get(ctx, tid)
-    banner = t(ctx, kind, "sent", ticket_id=tid, category=category_html(ctx, d["cat"])) if new else None
-    await conversation_screen(msg, ctx, row, banner=banner, state=state)
+            return await show(msg, ctx.texts.get("unknown"), await menu.user_menu(ctx, None, role, msg.from_user.id))
+        if not tickets.content_type(msg):
+            return await flash(msg, ctx.texts.get("ticket_bad"))
+        kind = d["kind"]
+        if not await menu.is_enabled(ctx, kind):
+            await state.clear()
+            return await show(msg, t(ctx, kind, "off"), kb([home_btn(ctx)]))
+        if d.get("tid"):                         # the conversation on the screen was closed meanwhile: don't start
+            old = await tickets.get(ctx, d["tid"])   # a new one silently - say so (and keep what was typed for a while)
+            if old and old["user_id"] == msg.from_user.id and old["status"] == "closed":
+                await state.clear()
+                await ctx.cleaner.hold(msg.chat.id, msg.message_id, 600)
+                return await show(msg, ctx.texts.get("ticket_gone"), tickets.after_close_markup(ctx, kind, old["id"]))
+        tid, problem = await target_ticket(msg, ctx, d)
+        if problem == "ticket_wait":
+            await ctx.cleaner.hold(msg.chat.id, msg.message_id, 600)     # not sent: keep what was typed for a while
+            return await flash(msg, ctx.texts.get("ticket_wait"))
+        if problem == "ticket_rate":
+            await state.clear()
+            await ctx.cleaner.hold(msg.chat.id, msg.message_id, 600)     # not sent: keep what was typed for a while
+            return await show(msg, ctx.texts.get("ticket_rate", count=ctx.settings.get("ticket_new_per_hour")),
+                              kb([mine_btn(ctx)], [home_btn(ctx)]))
+        if problem == "too_many":
+            await state.clear()
+            n = ctx.settings.get("ticket_max_open")
+            return await show(msg, t(ctx, kind, "too_many", count=n), kb([mine_btn(ctx)], [home_btn(ctx)]))
+        new = d.get("tid") != tid and not await ctx.db.scalar("SELECT 1 FROM ticket_msgs WHERE ticket_id=?", (tid,))
+        # persist tid immediately before notifying admins so follow-up album items join the same ticket
+        if d.get("tid") != tid:
+            await state.update_data(tid=tid)
+        await tickets.user_message(msg.bot, ctx, tid, msg)
+        row = await tickets.get(ctx, tid)
+        banner = t(ctx, kind, "sent", ticket_id=tid, category=category_html(ctx, d["cat"])) if new else None
+        await conversation_screen(msg, ctx, row, banner=banner, state=state)
 
 
 # ---- "my messages": every conversation in one list (unread answers first) -> its screen ---------------------------

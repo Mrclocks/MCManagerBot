@@ -59,8 +59,20 @@ def iso(ts: str | None) -> str:
 def gh_time(ts: str | None) -> int:
     if not ts:
         return 0
+    s = ts.strip()
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d %H:%M:%S UTC", "%Y-%m-%d %H:%M:%S %z", "%Y-%m-%dT%H:%M:%S%z"):
+        try:
+            dt = datetime.strptime(s, fmt)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp())
+        except ValueError:
+            continue
     try:
-        return int(datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp())
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
     except ValueError:
         return 0
 
@@ -91,6 +103,9 @@ class GitHubService:
         self._token_loaded = False
         self.last_loop = 0
         self.running: set[int] = set()          # repositories being polled right now
+
+    async def close(self) -> None:
+        await self.client.close()
 
     # ---- the token -----------------------------------------------------------------------------------------------
     def box(self) -> Box:
@@ -137,7 +152,10 @@ class GitHubService:
     async def check_token(self, token: str) -> dict:
         """Who the token belongs to (raises GitHubError when GitHub refuses it)."""
         probe = Client(token=token, transport=self.client.transport)
-        me = await probe.me()
+        try:
+            me = await probe.me()
+        finally:
+            await probe.close()
         self.client.quota = probe.quota
         return {"login": me.get("login", ""), "expires": probe.token_expires, "checked": int(time.time()),
                 "masked": self.mask(token)}
@@ -165,6 +183,11 @@ class GitHubService:
     # ---- the loop ------------------------------------------------------------------------------------------------
     def interval(self, repo_row, now: int) -> int:
         base = max(30, int(self.ctx.settings.get("gh_interval") or 60))
+        try:
+            if json.loads(repo_row["state"] or "{}").get("push:pending"):
+                return base                         # a push is settling: announce promptly instead of waiting idle interval
+        except (ValueError, TypeError):
+            pass
         if repo_row["last_change"] and now - repo_row["last_change"] > IDLE_AFTER:
             return min(max(base, base * IDLE_FACTOR), max(base, IDLE_MAX))
         return base
@@ -231,7 +254,7 @@ class GitHubService:
                              "بازگردانی شده). از «⚙️ تنظیمات ← 🐙 گیت‌هاب ← 🔑 توکن» توکن را دوباره ثبت کنید.")
             return
         exp = (self.ctx.settings.get("gh_token_info") or {}).get("expires") or self.client.token_expires
-        when = gh_time(exp.replace(" UTC", "Z").replace(" ", "T")) if exp else 0
+        when = gh_time(exp) if exp else 0
         if when and 0 < when - now <= 7 * 86400:
             days = max(1, (when - now) // 86400)
             await self.alert(bot, f"expiring:{exp}", f"🐙 <b>توکن گیت‌هاب تا {days} روز دیگر منقضی می‌شود.</b>\n"
@@ -344,16 +367,21 @@ class GitHubService:
                                   "ON CONFLICT(repo_id, kind, key) DO UPDATE SET state=excluded.state, ts=excluded.ts",
                                   (rid, kind, k, v, now)) for k, v in changes.items()])
 
-    async def _list(self, fetch, cursor: str | None) -> list[dict]:
-        """Newest-updated first; more pages only while everything on a page changed since `cursor`."""
+    async def _list(self, fetch, cursor: str | None) -> tuple[list[dict], bool]:
+        """Newest-updated first; more pages only while everything on a page changed since `cursor`.
+        Returns (items, any_page_changed)."""
         items: list[dict] = []
+        any_changed = False
         for page in range(1, MAX_PAGES + 1):
-            body, _ = await fetch(page)
+            body, changed = await fetch(page)
+            any_changed |= changed
             body = body or []
             items += body
+            if not changed and page == 1 and cursor:
+                return items, False
             if not cursor or len(body) < 50 or iso(body[-1].get("updated_at")) <= cursor:
                 break
-        return items
+        return items, any_changed
 
     # ---- pull requests ---------------------------------------------------------------------------------------------
     @staticmethod
@@ -366,7 +394,9 @@ class GitHubService:
 
     async def pulls(self, repo: dict, state: dict, *, emit: bool) -> list[Event]:
         cursor = state.get("pr:cursor")
-        items = await self._list(lambda p: self.client.pulls(repo["full"], p), cursor)
+        items, changed = await self._list(lambda p: self.client.pulls(repo["full"], p), cursor)
+        if not changed and cursor:
+            return []
         known = await self._states(repo["id"], "pr")
         merge_shas = state.get("push:merged", [])
         changes, events = {}, []
@@ -447,7 +477,9 @@ class GitHubService:
     # ---- issues ----------------------------------------------------------------------------------------------------
     async def issues(self, repo: dict, state: dict) -> list[Event]:
         cursor = state.get("issue:cursor")
-        items = await self._list(lambda p: self.client.issues(repo["full"], p), cursor)
+        items, changed = await self._list(lambda p: self.client.issues(repo["full"], p), cursor)
+        if not changed and cursor:
+            return []
         known = await self._states(repo["id"], "issue")
         changes, events = {}, []
         for it in sorted(items, key=lambda x: iso(x.get("updated_at"))):
@@ -505,7 +537,9 @@ class GitHubService:
     # ---- releases --------------------------------------------------------------------------------------------------
     async def releases(self, repo: dict, state: dict) -> list[Event]:
         cursor = state.get("release:cursor")
-        body, _ = await self.client.releases(repo["full"])
+        body, changed = await self.client.releases(repo["full"])
+        if not changed and cursor:
+            return []
         known = await self._states(repo["id"], "release")
         changes, events = {}, []
         published = [r for r in body or [] if not r.get("draft") and r.get("published_at")]
@@ -535,9 +569,17 @@ class GitHubService:
         complete = True                         # `heads` has every branch (a missing one was deleted)
         gone: set[str] = set()
         if any(ch in p for p in patterns for ch in "*?["):
-            body, _ = await self.client.branches(repo["full"])
-            heads = {b["name"]: (b.get("commit") or {}).get("sha", "") for b in body or []}
-            complete = len(body or []) < 100    # only the first 100 branches are listed
+            all_branches: list[dict] = []
+            complete = True
+            for page in range(1, 6):
+                body, _ = await self.client.branches(repo["full"], page=page)
+                page_items = body or []
+                all_branches += page_items
+                if len(page_items) < 100:
+                    break
+            else:
+                complete = False
+            heads = {b["name"]: (b.get("commit") or {}).get("sha", "") for b in all_branches}
         else:                                   # exact names: each is read on its own (any number of branches)
             heads, gone = {}, set()
             for name in sorted(patterns):

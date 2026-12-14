@@ -9,10 +9,20 @@ from aiogram.types import InlineKeyboardMarkup, Message
 
 _TG_EMOJI = re.compile(r"<tg-emoji\b[^>]*>(.*?)</tg-emoji>", re.S)
 _TAGS = re.compile(r"<[^>]+>")
+_BLOCKQUOTE_TAG = re.compile(r"</?blockquote\b[^>]*>", re.I)
 
 
 def esc(value: object) -> str:
     return html.escape(str(value), quote=False)
+
+
+def esc_attr(value: object) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def strip_blockquote(html_text: str) -> str:
+    """Remove <blockquote> tags so HTML can be safely nested inside an outer <blockquote>."""
+    return _BLOCKQUOTE_TAG.sub("", html_text or "")
 
 
 class Html(str):
@@ -145,7 +155,7 @@ def split_icon(message: Message) -> tuple[str, str | None]:
 
 def icon_html(label: str, emoji_id: str | None) -> str:
     """A button label as message HTML (its premium icon in front), e.g. to copy it."""
-    icon = f'<tg-emoji emoji-id="{esc(emoji_id)}">⭐️</tg-emoji> ' if emoji_id else ""
+    icon = f'<tg-emoji emoji-id="{esc_attr(emoji_id)}">⭐️</tg-emoji> ' if emoji_id else ""
     return icon + esc(label)
 
 

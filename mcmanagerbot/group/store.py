@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from ..context import AppContext
 
 # every group setting and its default
-DEFAULT_BLOCKLIST = ("کیر", "کیری", "تخمی", "کس کش", "کص کش", "حرومزاده", "حرومی", "جنده", "مادر", "مادرجنده", "جاکش",
+DEFAULT_BLOCKLIST = ("کیر", "کیری", "تخمی", "کس کش", "کص کش", "حرومزاده", "حرومی", "جنده", "مادرجنده", "جاکش",
                      "کونکش", "کون", "کسشر", "کسشعر", "تبلیغ")
 
 DEFAULT_CONF: dict[str, Any] = {
@@ -55,7 +55,7 @@ SEEN_EVERY = 6 * 3600             # a member's name is written again at most thi
 
 # every table that belongs to one group (a group's quick replies with chat_id NULL belong to all groups)
 TABLES = ("groups", "group_members", "group_warns", "group_replies", "group_blocklist", "group_captcha",
-          "group_reply_off", "group_strikes", "group_approved", "gban_hits", "gh_subs", "gh_msgs")
+          "group_reply_off", "group_strikes", "group_approved", "gban_hits", "gh_subs", "gh_msgs", "tracked")
 
 
 class Groups:
@@ -67,9 +67,10 @@ class Groups:
         self._known: set[int] = set()
         self._words: dict[int, tuple[float, list[str]]] = {}
         self._replies: dict[int, tuple[float, list]] = {}
-        self._seen: dict[tuple[int, int], tuple[float, str | None, str]] = {}
+        from ..services.cleaner import Recent
+        self._seen: dict[tuple[int, int], tuple[float, str | None, str]] = Recent(50000)
         self._approved: dict[int, tuple[float, set[int]]] = {}
-        self._joined: dict[tuple[int, int], int] = {}
+        self._joined: dict[tuple[int, int], int] = Recent(50000)
 
     def changed(self, chat_id: int | None = None) -> None:
         """The blocklist or the quick replies changed (None: for every group, e.g. a shared reply)."""
@@ -152,11 +153,11 @@ class Groups:
         self.changed(chat_id)
 
     async def migrate(self, old: int, new: int) -> None:
-        """A group became a supergroup (new id): everything moves with it."""
-        for table in TABLES:
-            await self.db.execute(f"UPDATE OR REPLACE {table} SET chat_id=? WHERE chat_id=?", (new, old))
+        """A group became a supergroup (new id): everything moves with it atomically."""
+        ops = [(f"UPDATE OR REPLACE {table} SET chat_id=? WHERE chat_id=?", (new, old)) for table in TABLES]
         # the old group's "bot left" update may come first: the new supergroup is still managed
-        await self.db.execute("UPDATE groups SET active=1 WHERE chat_id=?", (new,))
+        ops.append(("UPDATE groups SET active=1 WHERE chat_id=?", (new,)))
+        await self.db.batch(ops)
         self._known.discard(old)
         self._conf.pop(old, None)
         self._joined.clear()
@@ -188,8 +189,6 @@ class Groups:
         last = self._seen.get(key)
         if last and now - last[0] < SEEN_EVERY and last[1] == user.username and last[2] == user.full_name:
             return                                   # nothing new: no write for every message
-        if len(self._seen) > 50000:
-            self._seen.clear()
         self._seen[key] = (now, user.username, user.full_name)
         ops = []
         if user.username:            # a username belongs to one person: whoever had it before no longer does
@@ -230,16 +229,12 @@ class Groups:
             "INSERT INTO group_members(chat_id, user_id, last_seen, joined_at) VALUES(?,?,?,?) "
             "ON CONFLICT(chat_id, user_id) DO UPDATE SET joined_at=excluded.joined_at",
             (chat_id, user_id, int(time.time()), when))
-        if len(self._joined) > 50000:
-            self._joined.clear()
         self._joined[(chat_id, user_id)] = when or 0
 
     async def joined_at(self, chat_id: int, user_id: int) -> int:
         """Unix time the member joined (0 = unknown / long ago / added by an admin)."""
         key = (chat_id, user_id)
         if key not in self._joined:
-            if len(self._joined) > 50000:
-                self._joined.clear()
             self._joined[key] = await self.db.scalar(
                 "SELECT joined_at FROM group_members WHERE chat_id=? AND user_id=?", key, 0) or 0
         return self._joined[key]
@@ -272,13 +267,14 @@ class Groups:
     async def strike(self, chat_id: int, user_id: int, now: int | None = None) -> int:
         """One more banned-word message from this member; returns how many within STRIKE_WINDOW (this one included)."""
         now = int(time.time()) if now is None else now
-        row = await self.db.fetchone("SELECT count, ts FROM group_strikes WHERE chat_id=? AND user_id=?",
-                                     (chat_id, user_id))
-        count = row["count"] + 1 if row and now - row["ts"] < STRIKE_WINDOW else 1
-        await self.db.execute("INSERT INTO group_strikes(chat_id, user_id, count, ts) VALUES(?,?,?,?) "
-                              "ON CONFLICT(chat_id, user_id) DO UPDATE SET count=excluded.count, ts=excluded.ts",
-                              (chat_id, user_id, count, now))
-        return count
+        async with self.db.write_lock():
+            row = await self.db.fetchone("SELECT count, ts FROM group_strikes WHERE chat_id=? AND user_id=?",
+                                         (chat_id, user_id))
+            count = row["count"] + 1 if row and now - row["ts"] < STRIKE_WINDOW else 1
+            await self.db.execute("INSERT INTO group_strikes(chat_id, user_id, count, ts) VALUES(?,?,?,?) "
+                                  "ON CONFLICT(chat_id, user_id) DO UPDATE SET count=excluded.count, ts=excluded.ts",
+                                  (chat_id, user_id, count, now))
+            return count
 
     async def reset_strikes(self, chat_id: int, user_id: int) -> None:
         await self.db.execute("DELETE FROM group_strikes WHERE chat_id=? AND user_id=?", (chat_id, user_id))

@@ -86,7 +86,13 @@ def load_key(configured: str | None, key_file: Path) -> bytes:
         pass
     key_file.parent.mkdir(parents=True, exist_ok=True)
     value = secrets.token_hex(32).encode("ascii")
-    fd = os.open(str(key_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        fd = os.open(str(key_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raw = key_file.read_bytes().strip()
+        if len(raw) >= 32:
+            return hashlib.sha256(raw).digest()
+        fd = os.open(str(key_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         os.write(fd, value)
     finally:

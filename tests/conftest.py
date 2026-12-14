@@ -16,6 +16,7 @@ from aiogram.types import (BotDescription, BotName, BotShortDescription, Callbac
 
 from mcmanagerbot.config import Config
 from mcmanagerbot.context import build_context
+from mcmanagerbot.group import greet
 from mcmanagerbot.handlers import build_dispatcher
 from mcmanagerbot.services import force_join
 
@@ -132,8 +133,10 @@ async def h(tmp_path: Path):
     dp = build_dispatcher(ctx)
     await ctx.settings.set("throttle_ms", 0)
     force_join.forget()
+    greet._recent.clear()          # join / "bot added" de-duplication is process-wide: each test starts fresh
     yield Harness(bot, dp, ctx, session)
     force_join.forget()
+    greet._recent.clear()
     await ctx.db.close()
 
     def detach(r):  # module-level routers are singletons; free them for the next test

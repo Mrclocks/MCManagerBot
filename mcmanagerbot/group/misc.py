@@ -10,6 +10,7 @@ from aiogram.types import InlineKeyboardMarkup, Message
 
 from ..context import AppContext
 from ..core.htmlutil import esc
+from ..services.cleaner import Recent
 from .common import (MODE_FA, Target, anonymous_admin, PREFIX, forget_admins, groups, human_duration, mention, notice, reply, require,
                      sender_is_admin, target, text)
 from .render import Content, deliver
@@ -134,15 +135,13 @@ async def cmd_admincache(msg: Message, ctx: AppContext) -> None:
 
 
 REPORT_PAUSE = 120                     # seconds between two reports of one person
-_reported: dict[tuple, float] = {}
+_reported: dict[tuple, float] = Recent(20000)
 
 
 def report_allowed(chat_id: int, user_id: int | None, message_id: int) -> bool:
     """A message is reported once; a person can report again only after REPORT_PAUSE (admins are not pinged in
     a loop)."""
     now = time.monotonic()
-    if len(_reported) > 20000:
-        _reported.clear()
     if ("m", chat_id, message_id) in _reported:
         return False
     if user_id is not None and now - _reported.get(("u", chat_id, user_id), -1e9) < REPORT_PAUSE:
