@@ -477,4 +477,31 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX idx_gh_msgs_chat ON gh_msgs(chat_id);
     """,
+    # 🔔 reminders of conversations an admin put off, 📜 settings history (undo), ⭐️ which panel screens each admin uses
+    """
+    CREATE TABLE ticket_snooze (
+        ticket_id   INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        admin_id    INTEGER NOT NULL,
+        due         INTEGER NOT NULL,
+        PRIMARY KEY (ticket_id, admin_id)
+    );
+    CREATE INDEX idx_ticket_snooze_due ON ticket_snooze(due);
+    CREATE TABLE setting_history (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        scope       TEXT NOT NULL,                  -- 'bot' or 'g:<chat id>'
+        old         TEXT NOT NULL,                  -- JSON {key: value before}
+        new         TEXT NOT NULL,                  -- JSON {key: value after}
+        by          INTEGER,
+        ts          INTEGER NOT NULL,
+        undone      INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX idx_setting_history_scope ON setting_history(scope, id);
+    CREATE TABLE admin_usage (
+        user_id     INTEGER NOT NULL,
+        key         TEXT NOT NULL,                  -- the screen's callback
+        day         INTEGER NOT NULL,               -- days since the epoch
+        n           INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (user_id, key, day)
+    );
+    """,
 ]

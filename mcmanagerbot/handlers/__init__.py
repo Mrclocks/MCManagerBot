@@ -31,4 +31,6 @@ def build_dispatcher(ctx, storage: BaseStorage | None = None) -> Dispatcher:
     dp.edited_message.outer_middleware(mw)
     dp.callback_query.outer_middleware(mw)
     register(dp)
+    from .admin import nav
+    nav.install(ctx)
     return dp

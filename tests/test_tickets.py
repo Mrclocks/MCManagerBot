@@ -131,7 +131,10 @@ async def test_admin_reply_close_reject_and_reopen(h):
 
 async def test_user_closes_and_admins_are_told_with_a_details_button(h):
     await send_in(h, "pm", "template")
-    await h.press("tk:close:1")
+    await h.press("tk:close:1")                                    # asks first
+    assert (await ticket(h))["status"] == "open" and "بسته شود؟" in h.screen()[0]
+    assert {"tk:closeok:1", "tk:v:1"} == set(callbacks(h))
+    await h.press("tk:closeok:1")
     assert (await ticket(h))["status"] == "closed"
     assert "tk:new:pm" in callbacks(h)
     note = [d for d in sent_to(h, OWNER) if "را بست" in d.get("text", "")][-1]
@@ -221,6 +224,7 @@ async def test_my_tickets_lists_and_opens_own_conversations_only(h):
     await h.press("tk:v:2")                                       # someone else's: refused
     assert "بسته شده" in h.screen()[0]
     await h.press("tk:close:2")
+    await h.press("tk:closeok:2")
     assert (await ticket(h, 2))["status"] == "open"
 
 
@@ -301,3 +305,12 @@ async def test_history_keeps_formatting_and_never_cuts_html(h):
     await h.press("tka:v:1", uid=OWNER)
     text = h.screen()[0]
     assert len(text) <= 4000 and text.count("<b>") == text.count("</b>")
+
+
+async def test_close_is_the_last_row_and_no_goes_back_to_the_conversation(h):
+    await send_in(h, "pm", "template")
+    await h.press("tk:v:1")
+    assert callbacks(h)[-1] == "tk:close:1"
+    await h.press("tk:close:1")
+    await h.press("tk:v:1")
+    assert (await ticket(h))["status"] == "open" and callbacks(h)[-1] == "tk:close:1"

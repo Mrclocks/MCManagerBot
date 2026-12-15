@@ -29,7 +29,7 @@ async def test_closing_and_reopening_cannot_flood_the_admins(h):
         await h.press("tk:new:feature")
         await h.press("tk:cat:feature:bot")
         await h.say(f"ایده {i}")
-        await h.press(f"tk:close:{i}")
+        await h.press(f"tk:closeok:{i}")
     await h.press("tk:new:feature")
     await h.press("tk:cat:feature:bot")
     await h.say("ایده ۳")

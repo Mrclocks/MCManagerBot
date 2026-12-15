@@ -17,6 +17,9 @@ NOT_MODIFIED = "message is not modified"
 
 CLEANER = None   # set by configure(); None = no clean-up (e.g. scripts)
 ON_BLOCKED = None  # set by configure(): told about a user who blocked the bot (their cached row is stale)
+# set by the admin panel (handlers/admin/nav.py): (event, text, markup) -> (text, markup) of a screen about to be
+# shown - the 🧭 path above it, the ↩️ undo button under a change, counting the screens an admin opens
+DECORATE = None
 
 
 def configure(cleaner, on_blocked=None) -> None:
@@ -111,6 +114,11 @@ async def show(event: Message | CallbackQuery, text: str,
                markup: InlineKeyboardMarkup | None = None, *, ticket: int | None = None, **kw: Any) -> Message | None:
     """Show THE screen: edit in place for callbacks, new message otherwise; older screens are cleaned up.
     `ticket`: the conversation the screen shows (its opened files stay; see Cleaner.screen)."""
+    if DECORATE is not None:
+        try:
+            text, markup = await DECORATE(event, text, markup)
+        except Exception:                       # an extra must never cost the screen itself
+            log.exception("decorating a screen failed")
     if isinstance(event, CallbackQuery) and event.message and (
             CLEANER is None or await CLEANER.editable(event.message.chat.id, event.message.message_id)):
         msg = event.message

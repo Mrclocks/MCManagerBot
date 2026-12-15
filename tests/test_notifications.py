@@ -74,7 +74,9 @@ async def test_later_removes_the_notification_and_the_menu_counts_it(h):
 async def test_admin_later_removes_the_card_and_the_card_becomes_the_screen(h):
     await start(h)
     card = await h.ctx.db.scalar("SELECT message_id FROM ticket_notifs WHERE admin_id=?", (OWNER,))
-    await press_on(h, "tka:lt:1", card, uid=OWNER)
+    await press_on(h, "tka:lt:1", card, uid=OWNER)                # asks when to remind
+    assert card not in deleted(h)
+    await press_on(h, "tka:lt:1:0", card, uid=OWNER)
     assert card in deleted(h) and not await h.ctx.db.scalar("SELECT COUNT(*) FROM ticket_notifs", default=0)
     await h.press("tk:new:bug")
     await h.press("tk:cat:bug:bot")

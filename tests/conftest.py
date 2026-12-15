@@ -45,7 +45,8 @@ class FakeSession(BaseSession):
                     getattr(self, "reject_style", False) and "'style'" in blob):
                 raise TelegramBadRequest(method, "Bad Request: DOCUMENT_INVALID")
         if isinstance(method, (SendMessage, EditMessageText)) or type(method).__name__ in (
-                "SendPhoto", "SendDocument", "SendVideo", "SendAnimation", "SendAudio", "SendVoice", "ForwardMessage"):
+                "SendPhoto", "SendDocument", "SendVideo", "SendAnimation", "SendAudio", "SendVoice", "ForwardMessage",
+                "SendRichMessage"):
             chat_id = data.get("chat_id", 0)
             return Message(message_id=next(self._ids), date=datetime.now(),
                            chat=Chat(id=chat_id or 1, type="private"), text=data.get("text", ""))

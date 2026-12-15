@@ -72,6 +72,10 @@ async def daily_backup(bot: Bot, ctx: AppContext, now: int) -> None:
         await ctx.settings.set("last_backup_ok", int(time.time()))
 
 
+async def snoozed(bot: Bot, ctx: AppContext, now: int) -> None:
+    await tickets.wake_snoozed(bot, ctx, now)
+
+
 async def captchas(bot: Bot, ctx: AppContext, now: int) -> None:
     from ..group.greet import expire_captchas
     await expire_captchas(bot, ctx, now)
@@ -88,6 +92,7 @@ STEPS = (
     ("cleanup", cleanup),
     ("refresh_cards", refresh_cards),
     ("autoclose", autoclose),
+    ("snoozed", snoozed),
     ("backup", daily_backup),
     ("broadcast", scheduled_broadcast),
 )

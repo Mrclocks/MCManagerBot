@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import time
+from datetime import datetime, timedelta
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
@@ -449,11 +450,69 @@ async def in_close_note(msg: Message, ctx: AppContext, d: dict, state: FSMContex
     await open_screen(msg, ctx, state, d["tid"], await ctx.role_of(msg.from_user.id), d.get("origin", "c"))
 
 
+def remind_at(ctx: AppContext, when: str, now: float | None = None) -> int:
+    """The time of a "later" choice: minutes from now, or `am` = the next 9:00 in the bot's time zone."""
+    now = time.time() if now is None else now
+    if when != "am":
+        return int(now) + int(when) * 60
+    local = datetime.fromtimestamp(now, ctx.tz)
+    nine = local.replace(hour=9, minute=0, second=0, microsecond=0)
+    if nine <= local:
+        nine += timedelta(days=1)
+    return int(nine.timestamp())
+
+
+def hhmm(ctx: AppContext, ts: int) -> str:
+    return datetime.fromtimestamp(ts, ctx.tz).strftime("%H:%M")
+
+
+def later_markup(ctx: AppContext, tid: int):
+    am = remind_at(ctx, "am")
+    day = "فردا" if datetime.fromtimestamp(am, ctx.tz).date() != datetime.now(ctx.tz).date() else "امروز"
+    return kb([ab("⏰ ۱ ساعت دیگر", f"tka:lt:{tid}:60"), ab("⏰ ۳ ساعت دیگر", f"tka:lt:{tid}:180")],
+              [ab(f"🌅 {day} ساعت ۹", f"tka:lt:{tid}:am")],
+              [ab("📥 فقط در صندوق (بدون یادآوری)", f"tka:lt:{tid}:0")],
+              [ab("↩️ برگرد", f"tka:lb:{tid}")])
+
+
 @router.callback_query(F.data.regexp(r"^tka:lt:\d+$"))
 async def cb_later(cb: CallbackQuery, ctx: AppContext) -> None:
-    """⏰ Later: the card leaves the chat; the conversation waits in the inbox."""
-    await tickets.retire_own_card(cb.bot, ctx, _tid(cb.data), cb.from_user.id)
-    await cb.answer("⏰ در صندوق منتظر می‌ماند.")
+    """⏰ Later: the card's buttons turn into "when should I remind you?"."""
+    tid = _tid(cb.data)
+    row = await tickets.get(ctx, tid)
+    if not row or row["status"] == "closed":
+        await tickets.retire_own_card(cb.bot, ctx, tid, cb.from_user.id)
+        return await cb.answer("این گفتگو قبلاً بسته شده است.")
+    try:
+        await cb.message.edit_reply_markup(reply_markup=later_markup(ctx, tid))
+        await cb.answer("⏰ کِی یادآوری کنم؟")
+    except (TelegramAPIError, AttributeError):  # the card can't be edited: just put it off
+        await tickets.retire_own_card(cb.bot, ctx, tid, cb.from_user.id)
+        await cb.answer("⏰ در صندوق منتظر می‌ماند.")
+
+
+@router.callback_query(F.data.regexp(r"^tka:lb:\d+$"))
+async def cb_later_back(cb: CallbackQuery, ctx: AppContext) -> None:
+    row = await tickets.get(ctx, _tid(cb.data))
+    if row:
+        try:
+            await cb.message.edit_reply_markup(reply_markup=tickets.admin_markup(row))
+        except (TelegramAPIError, AttributeError):
+            pass
+    await cb.answer()
+
+
+@router.callback_query(F.data.regexp(r"^tka:lt:\d+:(60|180|am|0)$"))
+async def cb_later_pick(cb: CallbackQuery, ctx: AppContext) -> None:
+    """The card leaves the chat; the conversation waits in the inbox, and comes back as a card at the chosen time
+    (unless it is answered, closed or the user writes again first)."""
+    tid, when = _tid(cb.data), cb.data.split(":")[3]
+    await tickets.retire_own_card(cb.bot, ctx, tid, cb.from_user.id)
+    if when == "0":
+        return await cb.answer("📥 در صندوق منتظر می‌ماند.")
+    due = remind_at(ctx, when)
+    await tickets.snooze(ctx, tid, cb.from_user.id, due)
+    await cb.answer(f"⏰ ساعت {hhmm(ctx, due)} دوباره یادآوری می‌کنم.")
 
 
 @router.callback_query(F.data.regexp(r"^tka:d:" + _ACTION))

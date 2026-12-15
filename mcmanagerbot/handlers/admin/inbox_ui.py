@@ -9,6 +9,7 @@ the conversation screen walks the same list with ◀️ / ▶️.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -19,7 +20,7 @@ from ...context import AppContext
 from ...core.htmlutil import esc
 from ...core.perms import can
 from ...core.utils import fmt_usd
-from ...services import payreq
+from ...services import payreq, tickets
 from ...services.counters import badge
 from ...services.tickets import CAT_NAME, KIND_ICON, STAGES, ago
 from ...ui import ab, kb, show
@@ -76,10 +77,13 @@ async def ticket_ids(ctx: AppContext, g: str, k: str) -> list[int]:
     return [r["id"] for r in rows]
 
 
-async def items(ctx: AppContext, role: str | None, g: str = "o", k: str = "a") -> list[tuple[str, str]]:
-    """(label, callback without origin) of one list, in order."""
+async def items(ctx: AppContext, role: str | None, g: str = "o", k: str = "a",
+                uid: int | None = None) -> list[tuple[str, str]]:
+    """(label, callback without origin) of one list, in order. With `uid`, a conversation that admin put off with a
+    reminder shows ⏰ and the time."""
     out: list[tuple[int, str, str]] = []
     if can(role, "support"):
+        later = await tickets.snoozed(ctx, uid) if uid else {}
         where, params = _where(g, k)
         rows = await ctx.db.fetchall(f"SELECT t.*, u.first_name FROM tickets t LEFT JOIN users u ON u.id=t.user_id "
                                      f"WHERE {where}", params)
@@ -87,6 +91,8 @@ async def items(ctx: AppContext, role: str | None, g: str = "o", k: str = "a") -
             cat = "" if r["kind"] == "pm" else " · " + CAT_NAME[r["category"]].split(" ", 1)[0]
             if r["stage"]:
                 cat += " · " + STAGES[r["stage"]].split(" ", 1)[0]
+            if r["id"] in later:
+                cat += " · ⏰ " + datetime.fromtimestamp(later[r["id"]], ctx.tz).strftime("%H:%M")
             label = f"{KIND_ICON[r['kind']]} #{r['id']} · {(r['first_name'] or str(r['user_id']))[:18]}{cat} · {ago(r['updated_at'])}"
             out.append((r["updated_at"], label, f"tka:v:{r['id']}"))
     if can(role, "payments") and g == "o" and k == "a":
@@ -117,7 +123,7 @@ async def inbox_screen(event, ctx: AppContext, role: str | None, g: str = "o", k
     support = can(role, "support")
     if not support:                                   # an approver: only payments wait for them
         g, k = "o", "a"
-    found = await items(ctx, role, g, k)
+    found = await items(ctx, role, g, k, uid=event.from_user.id)
     pages = max(1, -(-len(found) // PAGE))
     page = min(max(page, 0), pages - 1)
     here = origin(g, k, page)
@@ -170,11 +176,12 @@ async def cb_old_list(cb: CallbackQuery, ctx: AppContext, role: str | None) -> N
 SEARCH_LIMIT = 20
 _DOT = {"open": "🔴", "answered": "🟡", "closed": "⚪️"}
 LAST_SEARCH: dict[int, str] = {}           # admin -> their last query (the back button of a result returns to it)
-SEARCH_PROMPT = ("🔎 <b>جستجو در گفتگوها</b>\n"
+SEARCH_PROMPT = ("🔎 <b>جستجو در گفتگوها و تنظیمات</b>\n"
                  "یکی از این‌ها را بفرستید:\n"
                  "• شماره‌ی گفتگو: <code>42</code> یا <code>#42</code>\n"
                  "• کاربر: <code>@username</code>، آیدی عددی یا نام\n"
-                 "• هر کلمه‌ای از متن پیام‌ها")
+                 "• هر کلمه‌ای از متن پیام‌ها\n"
+                 "• نام یک تنظیم، مثلاً <code>کپچا</code>، <code>فلود</code> یا <code>حالت تعمیر</code>")
 
 
 async def search(ctx: AppContext, query: str) -> list:
@@ -202,13 +209,16 @@ async def search(ctx: AppContext, query: str) -> list:
 
 
 async def results_screen(event, ctx: AppContext, query: str) -> None:
+    from .settings_search import result_buttons
     rows = await search(ctx, query)
+    found = await result_buttons(ctx, query, await ctx.role_of(event.from_user.id))
     buttons = [[ab(f"{_DOT[r['status']]} {KIND_ICON[r['kind']]} #{r['id']} · {(r['first_name'] or str(r['user_id']))[:18]}"
                    + ("" if r["kind"] == "pm" else " · " + CAT_NAME[r["category"]].split(" ", 1)[0])
                    + f" · {ago(r['updated_at'])}", f"tka:v:{r['id']}:q")] for r in rows]
+    buttons += found
     buttons += [[ab("🔎 جستجوی دیگر", "adm:sr")], [ab("🔙 بازگشت", "adm:home")]]
-    head = f"🔎 نتیجه‌ی «{esc(query[:40])}»: {len(rows)} گفتگو"
-    await show(event, head + ("" if rows else "\n\n<i>چیزی پیدا نشد.</i>"), kb(*buttons))
+    head = f"🔎 نتیجه‌ی «{esc(query[:40])}»: {len(rows)} گفتگو" + (f" · {len(found)} تنظیم ⚙️" if found else "")
+    await show(event, head + ("" if rows or found else "\n\n<i>چیزی پیدا نشد.</i>"), kb(*buttons))
 
 
 @router.callback_query(F.data.in_({"adm:sr", "adm:sr:last"}), Perm("support"))

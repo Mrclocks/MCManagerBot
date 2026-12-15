@@ -11,6 +11,7 @@ from aiogram.types import CallbackQuery, Message
 from ...context import AppContext
 from ...core.htmlutil import esc
 from ...core.utils import ascii_digits
+from ...services import history
 from .categories import SETTING_META, SETTINGS, CATEGORIES, SUB_SCREENS, cat_screen, settings_screen
 from ...ui import ab, flash, kb, show
 from .guards import guard
@@ -40,11 +41,11 @@ async def cb_toggle(cb: CallbackQuery, ctx: AppContext, role: str | None) -> Non
     key = cb.data.split(":")[3]
     spec = SETTINGS.get(key)
     if spec and spec[1] == "toggle":
-        await ctx.settings.toggle(key)
+        await history.set_bot(ctx, key, not ctx.settings.get(key))
     elif spec and spec[1] == "cycle":
         opts = list(spec[3])
         cur = ctx.settings.get(key)
-        await ctx.settings.set(key, opts[(opts.index(cur) + 1) % len(opts)] if cur in opts else opts[0])
+        await history.set_bot(ctx, key, opts[(opts.index(cur) + 1) % len(opts)] if cur in opts else opts[0])
     else:
         return
     await ctx.audit(cb.from_user.id, "setting", f"{key}={ctx.settings.get(key)}")
@@ -67,7 +68,7 @@ async def in_num(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> N
     _, _, _, (lo, hi) = SETTINGS[d["key"]]
     t = ascii_digits((msg.text or "").strip())
     if t.isdecimal() and lo <= int(t) <= hi:
-        await ctx.settings.set(d["key"], int(t))
+        await history.set_bot(ctx, d["key"], int(t))
         await ctx.audit(msg.from_user.id, "setting", f"{d['key']}={t}")
     else:
         await flash(msg, f"⚠️ یک عدد بین {lo} تا {hi} بفرستید.")
@@ -85,7 +86,7 @@ async def in_tz(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> No
     name = (msg.text or "").strip()
     try:
         ZoneInfo(name)
-        await ctx.settings.set("timezone", name)
+        await history.set_bot(ctx, "timezone", name)
     except (ZoneInfoNotFoundError, ValueError):
         await flash(msg, "⚠️ منطقه‌ی زمانی نامعتبر است (مثال: Asia/Tehran).")
     await cat_screen(msg, ctx, await ctx.role_of(msg.from_user.id), "sys")

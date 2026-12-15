@@ -12,6 +12,7 @@ from ...services.counters import badge
 from ...services.tickets import ago
 from ...ui import ab, kb, show
 from .categories import CATEGORIES, visible
+from . import nav
 from .guards import guard
 
 router = guard(Router(name="admin-panel"))
@@ -38,6 +39,7 @@ async def panel_screen(event: Message | CallbackQuery, ctx: AppContext, role: st
         [ab("📊 آمار", "adm:stats")] if can(role, "stats") else [])
     if row:
         rows.append(row)
+    rows += [[ab(f"⭐️ {label}", cb)] for label, cb in await nav.shortcuts(ctx, event.from_user.id, role)]
     rows.append([ab("🏠 منوی کاربر", "menu:home")])
 
     lines = [f"🛠 <b>پنل مدیریت MrClock</b>  —  {ROLE_NAMES[role]}", ""]
