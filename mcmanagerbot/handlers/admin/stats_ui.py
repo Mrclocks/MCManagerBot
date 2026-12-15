@@ -86,40 +86,70 @@ def _csv_safe(val: object) -> object:
     return val
 
 
-async def build_csv(ctx: AppContext, kind: str) -> tuple[bytes, str]:
+CSV_PAGE = 5000                     # rows read from the database at a time
+
+
+async def _pages(ctx: AppContext, sql: str):
+    """The rows of `sql` (… WHERE id>? ORDER BY id LIMIT ?) page by page, so a large table is never read at once."""
+    last = -1
+    while True:
+        rows = await ctx.db.fetchall(sql, (last, CSV_PAGE))
+        if not rows:
+            return
+        for r in rows:
+            yield r
+        last = rows[-1]["id"]
+        if len(rows) < CSV_PAGE:
+            return
+
+
+async def build_csv(ctx: AppContext, kind: str) -> tuple[bytes | None, str]:
+    """(file, name) of the report; gzip-compressed (.csv.gz) when it would be too large for Telegram, None when even
+    that is too large."""
+    import asyncio
+    import gzip
+    from ...services.backup import TG_LIMIT
     buf = io.StringIO()
     w = csv.writer(buf)
     stamp = time.strftime("%Y%m%d-%H%M")
     if kind == "pay":
+        name = f"payments-{stamp}.csv"
         w.writerow(["id", "kind", "user_id", "amount_usd", "status", "network", "ticket_id", "created_at", "decided_at"])
-        rows = await ctx.db.fetchall("SELECT * FROM pay_requests ORDER BY id DESC")
-        for r in rows:
+        async for r in _pages(ctx, "SELECT * FROM pay_requests WHERE id>? ORDER BY id LIMIT ?"):
             w.writerow([_csv_safe(x) for x in (
                 r["id"], r["kind"], r["user_id"], r["amount"], r["status"], r["wallet_network"] or "",
                 r["ticket_id"] or "", jdate.fmt(r["created_at"], ctx.tz),
                 jdate.fmt(r["decided_at"], ctx.tz) if r["decided_at"] else "",
             )])
-        return buf.getvalue().encode("utf-8-sig"), f"payments-{stamp}.csv"
-    w.writerow(["id", "username", "first_name", "banned", "blocked", "created_at", "last_seen"])
-    rows = await ctx.db.fetchall("SELECT * FROM users ORDER BY last_seen DESC")
-    for r in rows:
-        w.writerow([_csv_safe(x) for x in (
-            r["id"], r["username"] or "", r["first_name"], r["banned"], r["blocked"],
-            jdate.fmt(r["created_at"], ctx.tz) if r["created_at"] else "",
-            jdate.fmt(r["last_seen"], ctx.tz) if r["last_seen"] else "",
-        )])
-    return buf.getvalue().encode("utf-8-sig"), f"users-{stamp}.csv"
+    else:
+        name = f"users-{stamp}.csv"
+        w.writerow(["id", "username", "first_name", "banned", "blocked", "created_at", "last_seen"])
+        async for r in _pages(ctx, "SELECT * FROM users WHERE id>? ORDER BY id LIMIT ?"):
+            w.writerow([_csv_safe(x) for x in (
+                r["id"], r["username"] or "", r["first_name"], r["banned"], r["blocked"],
+                jdate.fmt(r["created_at"], ctx.tz) if r["created_at"] else "",
+                jdate.fmt(r["last_seen"], ctx.tz) if r["last_seen"] else "",
+            )])
+    data = buf.getvalue().encode("utf-8-sig")
+    if len(data) <= TG_LIMIT:
+        return data, name
+    packed = await asyncio.to_thread(gzip.compress, data, 6)
+    return (packed, name + ".gz") if len(packed) <= TG_LIMIT else (None, name)
 
 
 @log_router.callback_query(F.data.regexp(r"^adm:csv:(pay|users)$"))
 async def cb_csv_download(cb: CallbackQuery, ctx: AppContext) -> None:
     kind = cb.data.split(":")[2]
     data, name = await build_csv(ctx, kind)
+    back = kb([ab("🔙 بازگشت", "adm:csv")])
+    if data is None:
+        return await show(cb, "⚠️ این گزارش حتی فشرده‌شده هم از حد ارسال فایل در تلگرام (۵۰ مگابایت) بزرگ‌تر است.",
+                          back)
     await cb.bot.send_document(cb.from_user.id, BufferedInputFile(data, name),
                                caption="📥 خروجی CSV پرداخت‌ها" if kind == "pay" else "📥 خروجی CSV کاربران")
     await ctx.audit(cb.from_user.id, f"csv_{kind}")
-    await show(cb, "✅ فایل گزارش پرداخت‌ها ارسال شد." if kind == "pay" else "✅ فایل گزارش کاربران ارسال شد.",
-               kb([ab("🔙 بازگشت", "adm:csv")]))
+    await show(cb, ("✅ فایل گزارش پرداخت‌ها ارسال شد." if kind == "pay" else "✅ فایل گزارش کاربران ارسال شد.")
+               + ("\n<i>فایل بزرگ بود و فشرده (.gz) ارسال شد.</i>" if name.endswith(".gz") else ""), back)
 
 
 def _fmt_bytes(n: int) -> str:
@@ -163,12 +193,33 @@ async def health_text(ctx: AppContext) -> str:
         q_str = f"{q.remaining}/{q.limit}" if q.limit else "—"
         gh_line = f"🐙 گیت‌هاب: {'⏸ متوقف' if ctx.settings.get('gh_paused') else '🟢 فعال'} · سهمیه API: {q_str}"
     fj_err = len(force_join.errors)
+    from ...services import scheduler
+    from .broadcast_ui import RUNNING, scheduled
+
+    def ago(ts: int) -> str:
+        return f"{_fmt_uptime(now - ts)} پیش" if ts else "هنوز نه"
+
+    if ctx.github is not None and ctx.github.token():
+        repo_errors = await ctx.db.scalar("SELECT COUNT(*) FROM gh_repos WHERE last_error<>''", default=0)
+        gh_line += f"\n   آخرین بررسی: {ago(ctx.github.last_loop)}" + (f" · ⚠️ {repo_errors} ریپو با خطا" if repo_errors else "")
+    backup_line = ("💾 بکاپ روزانه: خاموش" if not ctx.settings.get("backup_daily")
+                   else f"💾 آخرین بکاپ روزانه: {ago(ctx.settings.get('last_backup_ok', 0))}")
+    tick = scheduler.LAST_TICK["at"]
+    tick_line = f"⏲ زمان‌بند: {'✅' if tick and now - tick < 5 * scheduler.TICK_SECONDS else '⚠️'} آخرین اجرا {ago(tick)}"
+    captchas = await ctx.db.scalar("SELECT COUNT(*) FROM group_captcha", default=0)
+    sch = scheduled(ctx)
+    bc_line = ("📢 ارسال همگانی: 🚀 در حال ارسال" if RUNNING["on"] else
+               f"📢 ارسال همگانی زمان‌بندی‌شده: {jdate.fmt(sch['at'], ctx.tz)}" if sch else "📢 ارسال همگانی: —")
     lines = [
         f"🩺 <b>سلامت سیستم</b>  (v{esc(__version__)})", "",
         f"⏱ آپتایم: <b>{_fmt_uptime(now - ctx.started_at)}</b>",
         f"🗄 حجم دیتابیس: <b>{db_size}</b>",
         disk_line,
         f"👥 گروه‌های فعال: <b>{groups_active}</b> · پیام‌های ردیابی‌شده: {tracked_n} · FSM فعال: {fsm_n}",
+        f"🤖 کپچاهای در انتظار: {captchas}",
+        backup_line,
+        tick_line,
+        bc_line,
         gh_line,
         f"📣 خطای عضویت اجباری: {'⚠️ ' + str(fj_err) if fj_err else '✅ ندارد'}",
     ]

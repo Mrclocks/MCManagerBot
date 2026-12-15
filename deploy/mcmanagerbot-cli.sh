@@ -102,7 +102,9 @@ do_update() {
   git_auth reset --hard --quiet "origin/$BRANCH" || die "could not switch to the new version"
   git_root clean -ffdxq -e venv
   if ! deps; then
-    echo "✗ Installing libraries failed; rolling back..."; rollback "$prev" "$pre_backup"; exit 1
+    # the new version never ran, so the database is untouched: keep it (restoring would drop what the running
+    # bot wrote while the libraries were being installed)
+    echo "✗ Installing libraries failed; rolling back..."; rollback "$prev"; exit 1
   fi
   install_files
   systemctl restart "$SVC"
@@ -113,7 +115,7 @@ do_update() {
   else
     echo "✗ The service did not start with the new version; rolling back..."
     journalctl -u "$SVC" -n 25 --no-pager 2>/dev/null
-    rollback "$prev" "$pre_backup"; exit 1
+    rollback "$prev" "$pre_backup"; exit 1      # the new version may have changed the database: restore it
   fi
 }
 rollback() {
@@ -121,7 +123,15 @@ rollback() {
   systemctl stop "$SVC" >/dev/null 2>&1 || true
   git_auth reset --hard --quiet "$target_rev"; git_root clean -ffdxq -e venv; deps; install_files
   if [[ -n "$pre_backup" && -f "$pre_backup" ]]; then
-    (cd "$APP" && py -m mcmanagerbot.tools restore "$pre_backup" >/dev/null 2>&1) && echo "  (database restored from pre-update backup)"
+    # restore only when the new version migrated the database (the old code can't read a newer schema);
+    # otherwise keep it, with everything written since the backup
+    if (cd "$APP" && py -m mcmanagerbot.tools changed "$pre_backup" >/dev/null 2>&1); then
+      (cd "$APP" && py -m mcmanagerbot.tools restore "$pre_backup" >/dev/null 2>&1) \
+        && echo "  (database restored from the pre-update backup: $pre_backup)" \
+        || echo "  ✗ restoring the pre-update backup failed - do it by hand: mcmanagerbot restore $pre_backup"
+    else
+      echo "  (database kept: the new version did not change its structure)"
+    fi
   fi
   systemctl restart "$SVC"
   wait_active 20 && echo "↩ Rolled back to $(short)" || echo "✗ Rollback also failed - check: mcmanagerbot logs"

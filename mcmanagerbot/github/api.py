@@ -84,8 +84,14 @@ class Client:
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _session: Any = field(default=None, init=False, repr=False)
 
-    def forget_cache(self) -> None:
-        self._etags.clear()
+    def forget_cache(self, prefix: str | None = None) -> None:
+        """Forget remembered answers (all, or those whose URL starts with `prefix`): the next read gets a full answer
+        instead of "304 unchanged", so a list whose processing failed midway is processed again."""
+        if prefix is None:
+            self._etags.clear()
+            return
+        for url in [u for u in self._etags if u.startswith(prefix)]:
+            self._etags.pop(url, None)
 
     async def close(self) -> None:
         if self._session is not None and not self._session.closed:

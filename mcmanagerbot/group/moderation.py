@@ -10,6 +10,7 @@ from ..context import AppContext
 from ..core.htmlutil import esc, plain
 from .common import (ANON_ADMIN, MODE_FA, PREFIX, delete, group_permissions, groups, human_duration, is_admin, notice,
                      parse_duration, protected, punish, reply, require, target, telegram_error, text, Target)
+from .modlog import by_of, modlog
 from .texts import ACTION, html
 
 router = Router(name="group-moderation")
@@ -41,6 +42,7 @@ async def _act(msg: Message, ctx: AppContext, command: CommandObject, mode: str,
     except TelegramAPIError as e:
         await notice(msg, telegram_error(e))
         return
+    await modlog(msg.bot, ctx, msg.chat.id, mode, t, by=by_of(msg), reason=rest, seconds=seconds)
     if command.command.startswith("s"):                                 # sban / smute / skick: silently
         await delete(msg.bot, msg.chat.id, msg.message_id)
         return
@@ -99,6 +101,7 @@ async def cmd_unban(msg: Message, ctx: AppContext, command: CommandObject) -> No
     except TelegramAPIError as e:
         await notice(msg, telegram_error(e))
         return
+    await modlog(msg.bot, ctx, msg.chat.id, "unban", t, by=by_of(msg))
     await reply(msg, text("g_unban", who=t))
 
 
@@ -115,6 +118,7 @@ async def cmd_unmute(msg: Message, ctx: AppContext, command: CommandObject) -> N
     except TelegramAPIError as e:
         await notice(msg, telegram_error(e))
         return
+    await modlog(msg.bot, ctx, msg.chat.id, "unmute", t, by=by_of(msg))
     await reply(msg, text("g_unmute", who=t))
 
 
@@ -144,6 +148,8 @@ async def cmd_gban(msg: Message, ctx: AppContext, command: CommandObject) -> Non
     if not changed:
         await notice(msg, f"ℹ️ کاربر {t.handle} از قبل مسدود سراسری است.")
         return
+    await modlog(msg.bot, ctx, msg.chat.id, "unban" if lift else "gban", t, by=by_of(msg),
+                 extra="🌐 سراسری (ربات و همه‌ی گروه‌ها)")
     await reply(msg, (f"✅ مسدودی سراسری {t.handle} برداشته شد" if lift else
                       f"🌐 {t.handle} از ربات و همه‌ی گروه‌ها مسدود شد") + (f" ({n} گروه)." if n else "."))
 
@@ -154,12 +160,15 @@ def _unwarn_kb(ctx: AppContext, warn_id: int) -> InlineKeyboardMarkup:
 
 
 async def give_warn(msg: Message, ctx: AppContext, t: Target, reason: str, by_id: int | None,
-                    *, silent: bool = False) -> None:
-    """Warn someone; at the limit, the group's warn action is applied and the warnings start over."""
+                    *, silent: bool = False, by: str | None = None) -> None:
+    """Warn someone; at the limit, the group's warn action is applied and the warnings start over.
+    `by`: who warned, for the moderation log (default: the sender of `msg`)."""
     g = groups(ctx)
     conf = await g.conf(msg.chat.id)
     wid, count = await g.warn(msg.chat.id, t.id, reason, by_id)
     limit = conf["warn_limit"]
+    by = by_of(msg) if by is None else by
+    await modlog(msg.bot, ctx, msg.chat.id, "warn", t, by=by, reason=reason, extra=f"🔢 {count}/{limit}")
     if count >= limit:
         mode, seconds = conf["warn_mode"], conf["warn_time"]
         try:
@@ -168,6 +177,8 @@ async def give_warn(msg: Message, ctx: AppContext, t: Target, reason: str, by_id
             await notice(msg, f"⚠️ کاربر {t.handle} به سقف {limit} اخطار رسید ولی: {telegram_error(e)}")
             return
         await g.reset_warns(msg.chat.id, t.id)
+        await modlog(msg.bot, ctx, msg.chat.id, "warn_limit", t, by="ربات",
+                     seconds=seconds if mode != "kick" else 0, extra=f"🔨 {MODE_FA[mode]}")
         if silent:
             return
         lift = None
@@ -247,6 +258,7 @@ async def cmd_unwarn(msg: Message, ctx: AppContext, command: CommandObject) -> N
         return
     g = groups(ctx)
     if await g.unwarn_last(msg.chat.id, t.id):
+        await modlog(msg.bot, ctx, msg.chat.id, "unwarn", t, by=by_of(msg))
         await reply(msg, text("g_unwarn", who=t, count=await g.warn_count(msg.chat.id, t.id),
                               limit=await g.get(msg.chat.id, "warn_limit")))
     else:
@@ -261,6 +273,8 @@ async def cmd_resetwarns(msg: Message, ctx: AppContext, command: CommandObject) 
     if t is None:
         return
     n = await groups(ctx).reset_warns(msg.chat.id, t.id)
+    if n:
+        await modlog(msg.bot, ctx, msg.chat.id, "resetwarns", t, by=by_of(msg))
     await reply(msg, text("g_resetwarns" if n else "g_no_warns", who=t))
 
 
@@ -358,6 +372,7 @@ async def cmd_purge(msg: Message, ctx: AppContext) -> None:
         except TelegramAPIError as e:
             await notice(msg, telegram_error(e))
             return
+    await modlog(msg.bot, ctx, msg.chat.id, "purge", by=by_of(msg), extra=f"🗑 {max(done - 1, 0)} پیام")
     try:
         sent = await msg.bot.send_message(msg.chat.id, text("g_purged", count=max(done - 1, 0)),
                                           message_thread_id=msg.message_thread_id if msg.is_topic_message else None)

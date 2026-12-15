@@ -69,7 +69,7 @@ class GroupGate(BaseMiddleware):
 
 
 def build_group_router() -> Router:
-    from . import content, greet, misc, moderation, protect, replies
+    from . import content, greet, misc, moderation, modlog, protect, replies
     root = Router(name="group")
     root.message.filter(in_group)
     root.edited_message.filter(in_group)
@@ -81,7 +81,7 @@ def build_group_router() -> Router:
     root.message.middleware(protect.Guard())           # after the gate: locks / blocklist / flood before commands
     root.edited_message.middleware(protect.Guard(edited=True))
     root.message.middleware(CleanCommands())
-    for mod in (greet, moderation, content, replies, protect, misc):
+    for mod in (greet, moderation, modlog, content, replies, protect, misc):
         root.include_router(mod.router)
     root.include_router(protect.watch)              # last: every message no command took
     COMMAND_NAMES.update(command_names(root))

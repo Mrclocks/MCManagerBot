@@ -27,7 +27,7 @@ from ..core.htmlutil import Html, esc
 from ..core.secret import Box, SecretError, load_key
 from ..group.render import Btn, Content, deliver, length_problem
 from ..ui import send
-from .api import Client, GitHubError
+from .api import API, Client, GitHubError
 from .events import (EVENTS, EXTRA_URL, Event, first_line, is_bot, md_plain, person, render_text, short_duration,
                      template_of, values_of)
 from .store import conf_of, kinds_wanted, quiet_now, wants
@@ -331,12 +331,19 @@ class GitHubService:
             if "ci" in kinds:
                 events += await self.runs(repo, state)
         except GitHubError as e:
+            # a list read before the error may not have been processed: read it in full next time (not "304")
+            self.client.forget_cache(f"{API}/repos/{repo['full'] if repo else row['full_name']}/")
             await self.ctx.db.execute("UPDATE gh_repos SET state=?, last_poll=? WHERE id=?",
                                       (json.dumps(state), now, rid))
             await self.on_error(bot, row, e)
             if events and repo is not None:             # what was found before the error is still announced
                 await self.dispatch(bot, row, repo, subs, events)
             return len(events)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.client.forget_cache(f"{API}/repos/{repo['full'] if repo else row['full_name']}/")
+            raise
         await self.ctx.db.execute("UPDATE gh_repos SET state=?, last_poll=?, last_error='' WHERE id=?",
                                   (json.dumps(state), now, rid))
         await self.clear_alert(f"repo:{rid}")

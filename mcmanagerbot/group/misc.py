@@ -53,6 +53,10 @@ HELP = """دستورها با <code>/</code> یا <code>!</code> کار می‌�
 <code>/setflood 7|off</code> · <code>/setfloodmode mute|kick|ban</code>
 <code>/approve</code> · <code>/unapprove</code> · <code>/approved</code> (کاربر مورد اعتماد: معاف از قفل، کلمه‌ی ممنوع و فلود)
 
+📒 <b>گزارش و کپی تنظیمات</b>
+<code>/setlog @کانال</code> (ثبت بن، میوت، اخطار، فلود و … در یک کانال) · <code>/unsetlog</code> · <code>/logchannel</code>
+<code>/copysettings آیدی‌گروه</code> (تنظیمات و کلمات ممنوع یک گروه دیگر را اینجا کپی می‌کند)
+
 ℹ️ <b>دیگر</b>
 <code>/report</code> یا <code>@admin</code> (ریپلای) · <code>/admins</code> · <code>/id</code> · <code>/info</code>
 <code>/settings</code> · <code>/admincache</code> (به‌روز کردن فهرست مدیران) · <code>/kickme</code>"""
@@ -233,3 +237,39 @@ async def cmd_settings(msg: Message, ctx: AppContext) -> None:
         + (human_duration(c["clean_commands"]) if c["clean_commands"] else "❌ خاموش"),
         f"⚡️ پاسخ سریع: {quick} · 📜 قوانین: {'دارد' if c['rules'] else 'ندارد'}",
         "", "راهنما: /help"]))
+
+
+# ---- copying settings from another group -----------------------------------------------------------------------
+@router.message(Command("copysettings", "clonesettings", prefix=PREFIX))
+async def cmd_copysettings(msg: Message, ctx: AppContext, command: CommandObject) -> None:
+    """/copysettings -100123…: this group gets the settings and banned words of another group the bot manages.
+    The sender must be an admin (with "change group info") here and an admin of the other group too."""
+    from ..core.utils import ascii_digits
+    from .common import is_admin
+    if not await sender_is_admin(msg, "can_change_info"):
+        await notice(msg, "⛔️ فقط مدیرانی که اجازه‌ی «تغییر اطلاعات گروه» دارند می‌توانند تنظیمات را کپی کنند.")
+        return
+    if msg.from_user is None or msg.sender_chat is not None:
+        await notice(msg, "⚠️ مدیر ناشناس نمی‌تواند تنظیمات گروه دیگری را کپی کند؛ با حساب خودتان دستور را بفرستید "
+                          "یا از پنل ربات استفاده کنید.")
+        return
+    raw = ascii_digits((command.args or "").strip())
+    if not raw.lstrip("-").isdecimal():
+        await notice(msg, "آیدی گروهی که تنظیماتش کپی شود را بنویسید، مثلاً <code>/copysettings -1001234567890</code>\n"
+                          "(آیدی هر گروه در پنل ربات ← 👥 گروه‌ها دیده می‌شود.)")
+        return
+    src = int(raw)
+    if src == msg.chat.id:
+        await notice(msg, "⚠️ این همان گروه است.")
+        return
+    if not await groups(ctx).known(src):
+        await notice(msg, "⚠️ ربات آن گروه را مدیریت نمی‌کند.")
+        return
+    if not await is_admin(msg.bot, src, msg.from_user.id):     # nobody may read another group's settings
+        await notice(msg, "⚠️ شما باید مدیر آن گروه هم باشید.")
+        return
+    words = await groups(ctx).copy_settings(src, msg.chat.id)
+    title = await ctx.db.scalar("SELECT title FROM groups WHERE chat_id=?", (src,), "") or str(src)
+    await ctx.audit(msg.from_user.id, "group_copy", f"{src} -> {msg.chat.id}")
+    await reply(msg, f"✅ تنظیمات گروه «<b>{esc(title)}</b>» اینجا کپی شد (قفل‌ها، کپچا، اخطار، فلود، متن‌ها و "
+                     f"{words} کلمه‌ی ممنوع).\n<i>کانال گزارش، اخطارها و پاسخ‌های سریع این گروه تغییری نکرد.</i>")

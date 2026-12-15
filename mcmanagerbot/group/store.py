@@ -47,6 +47,8 @@ DEFAULT_CONF: dict[str, Any] = {
     "newbie_time": 0,             # seconds a newcomer may only send plain text; 0 = off
     "clean_commands": 0,          # seconds after which commands and the bot's answers to them are removed; 0 = keep
     "last_error": "",             # the latest message the bot could not send in this group (shown in the panel)
+    "log_chat": None,             # channel / group the moderation log is written to (modlog.py); None = no log
+    "log_title": "",              # its title when it was set (for the panel)
 }
 STRIKE_WINDOW = 86400             # a strike older than this is forgotten (the count starts again)
 CACHE_TTL = 120                   # seconds the blocklist / quick replies of a group are kept in memory
@@ -56,6 +58,9 @@ SEEN_EVERY = 6 * 3600             # a member's name is written again at most thi
 # every table that belongs to one group (a group's quick replies with chat_id NULL belong to all groups)
 TABLES = ("groups", "group_members", "group_warns", "group_replies", "group_blocklist", "group_captcha",
           "group_reply_off", "group_strikes", "group_approved", "gban_hits", "gh_subs", "gh_msgs", "tracked")
+# rows that name a message of the group: a supergroup numbers its messages from 1 again, so after a migration these
+# would point at other (newer) messages of the new chat - they are dropped instead of moved
+MESSAGE_TABLES = ("tracked", "gh_msgs")
 
 
 class Groups:
@@ -143,6 +148,27 @@ class Groups:
                              for w in DEFAULT_BLOCKLIST])
         self.changed(chat_id)
 
+    # settings that belong to one group only and are never copied to another
+    OWN_KEYS = ("last_error", "last_welcome", "log_chat", "log_title")
+
+    async def copy_settings(self, src: int, dst: int) -> int:
+        """Give group `dst` the settings of group `src`: every setting (texts, locks, captcha, warnings, flood, allowed
+        links...) and the banned-word list. Its log channel, warnings, members and quick replies stay its own.
+        Returns how many banned words it has now."""
+        conf = await self.conf(src)
+        mine = await self.conf(dst)
+        new = {k: (mine[k] if k in self.OWN_KEYS else v) for k, v in conf.items()}
+        # a copy, not the same lists (locks, allowed links): changing one group later must not change the other
+        stored = json.loads(json.dumps({k: v for k, v in new.items() if DEFAULT_CONF.get(k, object()) != v}))
+        words = [r["word"] for r in await self.db.fetchall("SELECT word FROM group_blocklist WHERE chat_id=?", (src,))]
+        await self.db.batch([("UPDATE groups SET conf=? WHERE chat_id=?", (json.dumps(stored, ensure_ascii=False), dst)),
+                             ("DELETE FROM group_blocklist WHERE chat_id=?", (dst,))]
+                            + [("INSERT OR IGNORE INTO group_blocklist(chat_id, word) VALUES(?,?)", (dst, w))
+                               for w in words])
+        self._conf[dst] = {**DEFAULT_CONF, **stored}
+        self.changed(dst)
+        return len(words)
+
     async def forget(self, chat_id: int) -> None:
         """Remove a group and everything it had, for good."""
         for table in TABLES:
@@ -154,7 +180,9 @@ class Groups:
 
     async def migrate(self, old: int, new: int) -> None:
         """A group became a supergroup (new id): everything moves with it atomically."""
-        ops = [(f"UPDATE OR REPLACE {table} SET chat_id=? WHERE chat_id=?", (new, old)) for table in TABLES]
+        ops = [(f"DELETE FROM {table} WHERE chat_id=?", (old,)) if table in MESSAGE_TABLES else
+               (f"UPDATE OR REPLACE {table} SET chat_id=? WHERE chat_id=?", (new, old)) for table in TABLES]
+        ops.append(("UPDATE group_captcha SET message_id=NULL WHERE chat_id=?", (new,)))   # same reason
         # the old group's "bot left" update may come first: the new supergroup is still managed
         ops.append(("UPDATE groups SET active=1 WHERE chat_id=?", (new,)))
         await self.db.batch(ops)

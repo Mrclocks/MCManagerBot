@@ -320,8 +320,31 @@ async def on_bot_rights(event: ChatMemberUpdated, ctx: AppContext) -> None:
         forget_recent(event.chat.id, event.bot.id, "bot_add")
         await groups(ctx).deactivate(event.chat.id)
         return
-    # bot added directly (e.g. promoted on join in a large supergroup where new_chat_members may be skipped)
+    # bot added directly (e.g. promoted on join in a large supergroup where new_chat_members may be skipped).
+    # A group that just became a supergroup also arrives here (as "added" to the new id), possibly before the
+    # migration message: so this is decided a little later, in the background, once the migration had its chance -
+    # otherwise the bot would leave (or announce as new) a managed group that only changed its id.
     if old_st in ("left", "kicked") and new_st in ("member", "administrator"):
+        task = asyncio.create_task(_bot_added_later(event, ctx), name=f"bot-added-{event.chat.id}")
+        _LATER.add(task)
+        task.add_done_callback(_LATER.discard)
+
+
+JOIN_GRACE = 5.0                     # seconds a "bot added" member update waits for a migration message
+_LATER: set[asyncio.Task] = set()    # those waiting (referenced so they are not garbage-collected)
+
+
+async def _bot_added_later(event: ChatMemberUpdated, ctx: AppContext) -> None:
+    try:
+        await asyncio.sleep(JOIN_GRACE)
+        if await groups(ctx).known(event.chat.id):        # migrated meanwhile, or the service message handled it
+            return
+        try:                                              # refused (and left) meanwhile: nothing more to do or tell
+            me = await event.bot.get_chat_member(event.chat.id, event.bot.id)
+            if me.status in ("left", "kicked"):
+                return
+        except TelegramAPIError:
+            return
         adder = event.from_user
         who: int | None = None
         if ctx.settings.get("groups_open"):
@@ -334,6 +357,8 @@ async def on_bot_rights(event: ChatMemberUpdated, ctx: AppContext) -> None:
                     who = uid
                     break
         await _handle_bot_added(event.bot, ctx, event.chat, who, adder.id if adder else None)
+    except Exception:
+        log.exception("handling the bot being added to %s failed", event.chat.id)
 
 
 @router.message(F.migrate_to_chat_id)
@@ -364,6 +389,8 @@ async def cb_captcha(cb: CallbackQuery, ctx: AppContext) -> None:
         first_time(chat.id, uid, "leave")                 # the kick is not a goodbye
         try:
             await punish(cb.bot, chat.id, uid, "kick")
+            from .modlog import modlog
+            await modlog(cb.bot, ctx, chat.id, "captcha", Target.of(cb.from_user), by="ربات", reason="جواب نادرست کپچا")
         except TelegramAPIError as e:
             log.info("captcha kick failed in %s: %s", chat.id, e)
         await delete(cb.bot, chat.id, row["message_id"] or cb.message.message_id)
@@ -388,6 +415,10 @@ async def expire_captchas(bot: Bot, ctx: AppContext, now: int) -> None:
         first_time(r["chat_id"], r["user_id"], "leave")    # the kick is not a goodbye
         try:
             await punish(bot, r["chat_id"], r["user_id"], "kick")
+            from .modlog import modlog
+            name = await groups(ctx).name_of(r["chat_id"], r["user_id"]) or str(r["user_id"])
+            await modlog(bot, ctx, r["chat_id"], "captcha", Target(r["user_id"], name), by="ربات",
+                         reason="کپچا در مهلت زده نشد")
         except TelegramAPIError as e:
             log.info("captcha kick failed in %s: %s", r["chat_id"], e)
         await delete(bot, r["chat_id"], r["message_id"])

@@ -20,6 +20,7 @@ from .backup import TOO_LARGE, make_backup_bytes
 
 log = logging.getLogger("mcmanagerbot.scheduler")
 TICK_SECONDS = 30
+BACKUP_RETRY = 3600                 # seconds before a daily backup nobody received is tried again
 UNPAID = ("awaiting_payment", "awaiting_receipt", "rejected")
 
 
@@ -51,6 +52,9 @@ async def daily_backup(bot: Bot, ctx: AppContext, now: int) -> None:
     owners = await ctx.admin_ids("backup")
     if not owners:
         return
+    # until it is delivered, the next try is in an hour (not on every tick: a full database copy every 30 seconds,
+    # e.g. while no owner has started the bot or the copy itself fails, would load the server for nothing)
+    await ctx.settings.set("last_backup_ts", now - 86400 + BACKUP_RETRY)
     data, name = await make_backup_bytes(ctx)
     delivered = False
     for owner in owners:
@@ -65,11 +69,17 @@ async def daily_backup(bot: Bot, ctx: AppContext, now: int) -> None:
             log.warning("backup delivery to %s failed: %s", owner, e)
     if delivered:
         await ctx.settings.set("last_backup_ts", now)
+        await ctx.settings.set("last_backup_ok", int(time.time()))
 
 
 async def captchas(bot: Bot, ctx: AppContext, now: int) -> None:
     from ..group.greet import expire_captchas
     await expire_captchas(bot, ctx, now)
+
+
+async def scheduled_broadcast(bot: Bot, ctx: AppContext, now: int) -> None:
+    from ..handlers.admin.broadcast_ui import run_scheduled
+    await run_scheduled(bot, ctx, now)
 
 
 STEPS = (
@@ -79,11 +89,14 @@ STEPS = (
     ("refresh_cards", refresh_cards),
     ("autoclose", autoclose),
     ("backup", daily_backup),
+    ("broadcast", scheduled_broadcast),
 )
+LAST_TICK = {"at": 0}                # when the scheduler last ran (the health page shows it)
 
 
 async def tick(bot: Bot, ctx: AppContext, now: int | None = None) -> None:
     now = now or int(time.time())
+    LAST_TICK["at"] = int(time.time())
     for name, step in STEPS:
         try:
             await step(bot, ctx, now)

@@ -134,7 +134,10 @@ async def h(tmp_path: Path):
     await ctx.settings.set("throttle_ms", 0)
     force_join.forget()
     greet._recent.clear()          # join / "bot added" de-duplication is process-wide: each test starts fresh
+    greet.JOIN_GRACE = 0           # "bot added" member updates are decided right away in tests
     yield Harness(bot, dp, ctx, session)
+    for task in list(greet._LATER):
+        task.cancel()
     force_join.forget()
     greet._recent.clear()
     await ctx.db.close()

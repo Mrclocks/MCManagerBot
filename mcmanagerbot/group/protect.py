@@ -480,8 +480,10 @@ async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, conf: dict) -
         return
     await g.reset_strikes(msg.chat.id, who.id)
     await _drop_notice(msg)                               # the action message takes its place
+    from .modlog import modlog
     if user is None:                                      # a channel identity at the limit: banned from the group
         await _ban_sender_chat(msg)
+        await modlog(msg.bot, ctx, msg.chat.id, "blocklist", who, by="ربات", extra=f"🔨 {MODE_FA['ban']}")
         try:
             await msg.bot.send_message(msg.chat.id, text("g_blocklist", who=who, action=ACTION["ban"], duration=""),
                                        message_thread_id=msg.message_thread_id if msg.is_topic_message else None)
@@ -491,7 +493,7 @@ async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, conf: dict) -
     t = Target.of(user)
     if mode == "warn":
         from .moderation import give_warn
-        await give_warn(msg, ctx, t, f"{limit} بار استفاده از کلمه‌ی ممنوع", None)
+        await give_warn(msg, ctx, t, f"{limit} بار استفاده از کلمه‌ی ممنوع", None, by="ربات")
         return
     seconds = int(conf["bl_time"]) if mode in ("mute", "ban") else 0
     try:
@@ -499,6 +501,8 @@ async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, conf: dict) -
     except TelegramAPIError as e:
         log.info("blocklist action failed in %s: %s", msg.chat.id, e)
         return
+    await modlog(msg.bot, ctx, msg.chat.id, "blocklist", t, by="ربات", seconds=seconds,
+                 reason=f"{limit} بار استفاده از کلمه‌ی ممنوع", extra=f"🔨 {MODE_FA[mode]}")
     try:
         await msg.bot.send_message(msg.chat.id, text("g_blocklist", who=Target.sender(msg), action=ACTION[mode],
                                                      duration=human_duration(seconds) if seconds else ""),
@@ -566,7 +570,7 @@ async def guard(msg: Message, ctx: AppContext, edited: bool = False) -> bool:
                     await _ban_sender_chat(msg)
                 return True
         elif msg.from_user and flooding(chat_id, msg.from_user.id, conf["flood_limit"]):
-            await _flood_hit(msg, conf)
+            await _flood_hit(msg, conf, ctx)
             return True
     return False
 
@@ -598,7 +602,7 @@ async def on_edit(msg: Message) -> None:
     """Edited messages are checked by Guard (an edit can't sneak in a link); nothing else to do."""
 
 
-async def _flood_hit(msg: Message, conf: dict) -> None:
+async def _flood_hit(msg: Message, conf: dict, ctx: AppContext | None = None) -> None:
     user = msg.from_user
     mode = conf["flood_mode"]
     seconds = conf["flood_time"] if mode != "kick" else 0
@@ -608,6 +612,10 @@ async def _flood_hit(msg: Message, conf: dict) -> None:
         log.info("flood action failed in %s: %s", msg.chat.id, e)
         return
     await delete(msg.bot, msg.chat.id, msg.message_id)
+    if ctx is not None:
+        from .modlog import modlog
+        await modlog(msg.bot, ctx, msg.chat.id, "flood", Target.of(user), by="ربات", seconds=seconds,
+                     extra=f"🔨 {MODE_FA[mode]}")
     try:
         await msg.bot.send_message(msg.chat.id, text("g_flood", who=Target.of(user),
                                                      action=ACTION[mode],
