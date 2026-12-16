@@ -153,7 +153,7 @@ async def test_bot_added_by_owner_registers_group_with_default_blocklist(h):
     assert any("مدیریت این گروه با من است" in t for t in sent_texts(h))
     assert not calls(h, "LeaveChat")
     words = {r["word"] for r in await h.ctx.db.fetchall("SELECT word FROM group_blocklist WHERE chat_id=?", (GROUP,))}
-    assert {"کیر", "کس کش", "تبلیغ", "مادرجنده"} <= words and len(words) == 16
+    assert {"کیر", "کس کش", "تبلیغ", "مادرجنده"} <= words and "مادر" not in words and len(words) == 15
 
 
 async def test_bot_added_by_stranger_leaves(h):
@@ -674,7 +674,7 @@ async def test_blocklist_from_the_panel(h):
     m = await say(h, MEMBER, "تبلیغ")
     assert m.message_id not in [d["message_id"] for d in calls(h, "DeleteMessage")]
     await h.press(f"adm:gb:{GROUP}:resetok", uid=OWNER)
-    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=?", (GROUP,)) == 16
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=?", (GROUP,)) == 15
 
 
 async def test_create_a_quick_reply_with_a_coloured_button(h):

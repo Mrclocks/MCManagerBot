@@ -13,6 +13,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, Message
 
 from ..core.htmlutil import esc, plain
+from ..services.cleaner import Recent
 from .common import (PREFIX, command_html, contains_word, delete, fill, groups, normalize, notice, reply, require,
                      sender_is_admin)
 from .render import DEFAULT_ALIGN, Btn, Content, deliver
@@ -26,7 +27,7 @@ MEDIA = ("photo", "video", "animation", "document", "audio", "voice", "video_not
 MATCH_FA = {"start": "اول پیام", "exact": "کل پیام", "contains": "هر جای پیام"}
 VARS = {"first": "نام کوچک فرستنده", "fullname": "نام کامل", "username": "یوزرنیم (یا لینک نام)",
         "mention": "نام با لینک", "id": "آیدی عددی", "chatname": "نام گروه"}
-_last: dict[tuple[int, int], float] = {}
+_last: dict[tuple[int, int, int], float] = Recent(20000)
 
 
 def triggers_of(row) -> list[str]:
@@ -110,8 +111,6 @@ async def answer(msg: Message, ctx: "AppContext", row) -> None:
     if sent is None:
         return
     _last[key] = now                                   # only a reply that was really sent starts the pause
-    if len(_last) > 20000:
-        _last.clear()
     if row["del_trigger"]:
         await delete(msg.bot, chat_id, msg.message_id)
     if sent is not None and row["autodel"] and not only:

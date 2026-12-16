@@ -32,6 +32,7 @@ class AppContext:
     # user id -> (monotonic time, username, full name) of the last write of their row (see CoreMiddleware._register)
     user_rows: dict = field(default_factory=dict)
     github: Any = None        # GitHubService (github/poller.py)
+    started_at: int = field(default_factory=lambda: int(time.time()))
 
     def forget_user(self, user_id: int) -> None:
         """The user's row changed elsewhere (e.g. marked as having blocked the bot): write it on their next update."""

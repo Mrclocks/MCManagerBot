@@ -26,6 +26,6 @@ async def make_backup_bytes(ctx: AppContext) -> tuple[bytes | None, str]:
         out = Path(d) / "backup.db"
         await ctx.db.backup_to(out)
         if out.stat().st_size <= TG_LIMIT:
-            return out.read_bytes(), name
+            return await asyncio.to_thread(out.read_bytes), name
         data = await asyncio.to_thread(_gzip, out)
         return (data, name + ".gz") if len(data) <= TG_LIMIT else (None, name)

@@ -21,11 +21,13 @@ log = logging.getLogger("mcmanagerbot.force_join")
 
 JOINED = {"member", "administrator", "creator"}
 MEMBER_TTL = 60                  # seconds a positive membership answer is trusted (/start always re-checks)
+ERROR_RETRY = 60                 # seconds to back off a broken channel on ordinary updates (/start re-checks)
 ALERT_GAP = 3600                 # at most one "cannot check the channel" warning per channel and hour
 CACHE_LIMIT = 50000
 
 _members: dict[tuple[int, str], float] = {}
 _alerts: dict[str, float] = {}
+_error_at: dict[str, float] = {}
 # channel -> the last error of a membership check (cleared by the next successful check). While a channel has one,
 # its members are NOT checked (users are let in), so the admin panel shows it until it is fixed.
 errors: dict[str, str] = {}
@@ -43,7 +45,11 @@ def parse_chat(text: str) -> str | None:
 
 
 def valid_link(url: str) -> bool:
-    return url.startswith(("https://t.me/", "http://t.me/", "https://telegram.me/")) and " " not in url
+    for prefix in ("https://t.me/", "http://t.me/", "https://telegram.me/"):
+        if url.startswith(prefix):
+            rest = url[len(prefix):]
+            return bool(rest) and not any(ch.isspace() for ch in rest)
+    return False
 
 
 def channels(ctx: AppContext, only_enabled: bool = True) -> list[dict]:
@@ -60,13 +66,14 @@ def forget(user_id: int | None = None) -> None:
     if user_id is None:
         _members.clear()
         _alerts.clear()
+        _error_at.clear()
         errors.clear()
         return
     for key in [k for k in _members if k[0] == user_id]:
         _members.pop(key, None)
 
 
-_alert_msgs: dict[int, int] = {}     # owner id -> message id of the last membership-check warning
+_alert_msgs: dict[tuple[int, str], int] = {}     # (owner id, chat) -> message id of the last warning
 
 
 async def _alert_owners(bot: Bot, ctx: AppContext, chat: str, error: str) -> None:
@@ -75,14 +82,15 @@ async def _alert_owners(bot: Bot, ctx: AppContext, chat: str, error: str) -> Non
         return
     _alerts[chat] = now
     for owner in await ctx.admin_ids("settings"):
-        if owner in _alert_msgs:                       # one warning per owner: the previous one is replaced
-            await ctx.cleaner.delete_now(bot, owner, [_alert_msgs.pop(owner)])
+        key = (owner, chat)
+        if key in _alert_msgs:                         # one warning per owner per channel
+            await ctx.cleaner.delete_now(bot, owner, [_alert_msgs.pop(key)])
         sent = await send(bot, owner, f"⚠️ <b>عضویت اجباری:</b> ربات نمی‌تواند عضویت کانال <code>{esc(chat)}</code> را بررسی کند "
                                f"(<code>{esc(error[:150])}</code>).\nتا رفع مشکل، کاربران بدون بررسی وارد می‌شوند. "
                                "ربات را ادمین کانال کنید.", kb([ab("📣 تنظیمات عضویت اجباری", "adm:fj")]),
                    kind="notice", ttl=6 * 3600)
         if sent is not None:
-            _alert_msgs[owner] = sent.message_id
+            _alert_msgs[key] = sent.message_id
 
 
 async def status(bot: Bot, chat: str, user_id: int) -> str:
@@ -93,19 +101,23 @@ async def status(bot: Bot, chat: str, user_id: int) -> str:
     return member.status
 
 
-async def is_member(bot: Bot, ctx: AppContext, user_id: int, chat: str) -> bool:
+async def is_member(bot: Bot, ctx: AppContext, user_id: int, chat: str, *, force_recheck: bool = False) -> bool:
     key = (user_id, chat)
     now = time.monotonic()
     if _members.get(key, 0) > now:
         return True
+    if not force_recheck and chat in errors and now - _error_at.get(chat, 0) < ERROR_RETRY:
+        return True                                   # back off broken channel checks on ordinary updates
     try:
         st = await status(bot, chat, user_id)
     except TelegramAPIError as e:
         log.warning("cannot check membership of %s in %s: %s", user_id, chat, e)
         errors[chat] = str(e)
+        _error_at[chat] = now
         await _alert_owners(bot, ctx, chat, str(e))
         return True                                   # fail open: a broken setup must not lock every user out
     errors.pop(chat, None)
+    _error_at.pop(chat, None)
     joined = st in JOINED
     if joined:
         if len(_members) > CACHE_LIMIT:
@@ -114,11 +126,11 @@ async def is_member(bot: Bot, ctx: AppContext, user_id: int, chat: str) -> bool:
     return joined
 
 
-async def missing(bot: Bot, ctx: AppContext, user_id: int) -> list[dict]:
+async def missing(bot: Bot, ctx: AppContext, user_id: int, *, force_recheck: bool = False) -> list[dict]:
     """The enabled channels this user has not joined yet."""
     if not active(ctx):
         return []
-    return [c for c in channels(ctx) if not await is_member(bot, ctx, user_id, c["chat"])]
+    return [c for c in channels(ctx) if not await is_member(bot, ctx, user_id, c["chat"], force_recheck=force_recheck)]
 
 
 def markup(ctx: AppContext, chans: list[dict]) -> InlineKeyboardMarkup:

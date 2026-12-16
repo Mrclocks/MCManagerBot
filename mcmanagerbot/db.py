@@ -58,6 +58,8 @@ class Database:
                 if bad:
                     raise RuntimeError(f"foreign key check failed after migration: {list(map(tuple, bad))[:5]}")
             finally:
+                if self.conn.in_transaction:
+                    await self.conn.rollback()
                 await self.conn.execute("PRAGMA foreign_keys=ON")
 
     def write_lock(self) -> asyncio.Lock:

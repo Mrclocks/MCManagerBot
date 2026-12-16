@@ -46,6 +46,9 @@ async def main() -> None:
     finally:
         sched.cancel()
         gh.cancel()
+        await asyncio.gather(sched, gh, return_exceptions=True)
+        if ctx.github is not None:
+            await ctx.github.close()
         await bot.session.close()
         await ctx.db.close()
 

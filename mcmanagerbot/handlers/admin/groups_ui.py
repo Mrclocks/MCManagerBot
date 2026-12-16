@@ -234,7 +234,9 @@ async def group_screen(event, ctx: AppContext, cid: int) -> None:
             [ab("🌊 ضد فلود", f"{b}:f"), ab("🔞 کلمات ممنوع", f"{b}:bl")],
             [ab("⚡️ پاسخ سریع", f"adm:gq:{cid}"), ab("📜 قوانین", f"{b}:r")],
             [ab(f"✅ مورد اعتماد ({trusted})", f"adm:ga:{cid}"), ab("🎨 نمایش پیام‌ها", f"{b}:d")],
-            [ab(f"🐙 گیت‌هاب ({github})", f"adm:ghg:{cid}")],
+            [ab(f"🐙 گیت‌هاب ({github})", f"adm:ghg:{cid}"),
+             ab("📒 کانال گزارش" + (" ✅" if conf.get("log_chat") else ""), f"adm:glog:{cid}")],
+            [ab("📋 کپی تنظیمات از گروه دیگر", f"adm:gcp:{cid}")],
             [ab("🗑 حذف کامل گروه", f"{b}:del"), ab("🔙 بازگشت", "adm:gr")]]
     await show(event, "\n".join(lines), kb(*rows))
 
@@ -600,3 +602,91 @@ async def in_approve(msg: Message, ctx: AppContext, d: dict, state: FSMContext) 
         await ctx.audit(msg.from_user.id, "group_setting", f"{cid} approve {found[0]}")
         await flash(msg, f"✅ {esc(found[1])} مورد اعتماد شد.", seconds=6)
     await approved_screen(msg, ctx, cid)
+
+
+# ---- the moderation log channel (group/modlog.py) -------------------------------------------------------------------
+async def log_screen(event, ctx: AppContext, cid: int) -> None:
+    if await group_row(ctx, cid) is None:
+        return await list_screen(event, ctx)
+    conf = await groups(ctx).conf(cid)
+    rows = [[ab("✏️ تعیین کانال" if not conf.get("log_chat") else "✏️ تغییر کانال", f"adm:glog:{cid}:set")]]
+    if conf.get("log_chat"):
+        rows.append([ab("🗑 برداشتن کانال گزارش", f"adm:glog:{cid}:rm", "danger")])
+    rows.append([ab("🔙 بازگشت", f"adm:g:{cid}")])
+    now = (f"<b>{esc(conf.get('log_title') or '')}</b> (<code>{conf['log_chat']}</code>)" if conf.get("log_chat")
+           else "<i>(تعیین نشده)</i>")
+    await show(event, "📒 <b>کانال گزارش مدیریت</b>\n"
+                      "هر بن، میوت، اخراج، اخطار، فلود، کلمه‌ی ممنوع، کپچا و پاک‌سازی این گروه در این کانال هم ثبت "
+                      "می‌شود؛ حتی وقتی پیام‌های گروه پاک شده‌اند، سابقه می‌ماند.\n\n"
+                      f"کانال فعلی: {now}\n\n"
+                      "<i>ربات باید ادمین آن کانال باشد (با اجازه‌ی ارسال پیام). در خود گروه هم می‌شود: "
+                      "<code>/setlog @MyLogChannel</code></i>", kb(*rows))
+
+
+@router.callback_query(F.data.regexp(r"^adm:glog:-?\d+(:set|:rm)?$"))
+async def cb_log(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    parts = cb.data.split(":")
+    cid = int(parts[2])
+    if await group_row(ctx, cid) is None:
+        return await list_screen(cb, ctx)
+    action = parts[3] if len(parts) > 3 else ""
+    if action == "set":
+        return await ask(cb, state, "gr_log", "📒 آیدی عددی کانال گزارش (مثل <code>-1001234567890</code>) یا "
+                         "@یوزرنیمش را بفرستید.\n<i>اول ربات را ادمین آن کانال کنید.</i>", f"adm:glog:{cid}", cid=cid)
+    if action == "rm":
+        await groups(ctx).set(cid, log_chat=None, log_title="")
+        await ctx.audit(cb.from_user.id, "group_setting", f"{cid} log_chat=-")
+    await log_screen(cb, ctx, cid)
+
+
+@on_input("gr_log")
+async def in_log(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    from ...group.modlog import set_log_chat
+    cid = d["cid"]
+    if await group_row(ctx, cid) is not None:
+        ok, html_text = await set_log_chat(msg.bot, ctx, cid, msg.text or "")
+        if ok:
+            await ctx.audit(msg.from_user.id, "group_setting", f"{cid} log_chat={(msg.text or '').strip()[:60]}")
+        await flash(msg, html_text, seconds=6 if ok else 10)
+    await log_screen(msg, ctx, cid)
+
+
+# ---- copying another group's settings ----------------------------------------------------------------------------
+async def copy_screen(event, ctx: AppContext, cid: int) -> None:
+    g = await group_row(ctx, cid)
+    if g is None:
+        return await list_screen(event, ctx)
+    others = await ctx.db.fetchall("SELECT chat_id, title, active FROM groups WHERE chat_id<>? "
+                                   "ORDER BY active DESC, title LIMIT 60", (cid,))
+    rows = [[ab(f"{'🟢' if o['active'] else '⚪️'} {o['title'] or o['chat_id']}", f"adm:gcp:{cid}:{o['chat_id']}")]
+            for o in others]
+    rows.append([ab("🔙 بازگشت", f"adm:g:{cid}")])
+    await show(event, f"📋 <b>کپی تنظیمات به «{esc(g['title'] or cid)}»</b>\n"
+                      "تنظیمات کدام گروه اینجا کپی شود؟ همه‌ی تنظیمات (قفل‌ها، کپچا، اخطار، فلود، خوش‌آمد، قوانین، "
+                      "لینک‌های مجاز) و فهرست کلمات ممنوع جایگزین می‌شوند.\n"
+                      "<i>کانال گزارش، اخطارها، اعضای مورد اعتماد و پاسخ‌های سریع این گروه تغییری نمی‌کنند.</i>"
+                      + ("" if others else "\n\n<i>گروه دیگری ثبت نشده است.</i>"), kb(*rows))
+
+
+@router.callback_query(F.data.regexp(r"^adm:gcp:-?\d+(:-?\d+(:ok)?)?$"))
+async def cb_copy(cb: CallbackQuery, ctx: AppContext) -> None:
+    parts = cb.data.split(":")
+    cid = int(parts[2])
+    g = await group_row(ctx, cid)
+    if g is None:
+        return await list_screen(cb, ctx)
+    if len(parts) == 3:
+        return await copy_screen(cb, ctx, cid)
+    src = int(parts[3])
+    s = await group_row(ctx, src)
+    if s is None or src == cid:
+        return await copy_screen(cb, ctx, cid)
+    if len(parts) == 4:
+        return await show(cb, f"📋 تنظیمات «{esc(s['title'] or src)}» روی «{esc(g['title'] or cid)}» نوشته شود؟\n"
+                              "<i>تنظیمات فعلی این گروه و کلمات ممنوعش جایگزین می‌شوند.</i>",
+                          kb([ab("✅ بله، کپی شود", f"adm:gcp:{cid}:{src}:ok", "success"),
+                              ab("↩️ نه", f"adm:gcp:{cid}")]))
+    words = await groups(ctx).copy_settings(src, cid)
+    await ctx.audit(cb.from_user.id, "group_copy", f"{src} -> {cid}")
+    await cb.answer(f"✅ کپی شد ({words} کلمه‌ی ممنوع).", show_alert=False)
+    await group_screen(cb, ctx, cid)

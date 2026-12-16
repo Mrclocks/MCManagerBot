@@ -93,20 +93,7 @@ class CoreMiddleware(BaseMiddleware):
                     await self._deny(event, ctx.texts.get("banned" if banned else "maintenance"))
                 return None
 
-        # forced channel membership (admins exempt): nothing else works until the user has joined
-        if role is None and not is_edit and not self._join_exempt(event) and force_join.active(ctx):
-            if self._is_start(event):
-                force_join.forget(user.id)                # entering the bot: always ask Telegram again
-            chans = await force_join.missing(event.bot, ctx, user.id)
-            if chans:
-                if isinstance(event, CallbackQuery):
-                    await self._ack(event)
-                await show(event, ctx.texts.get("force_join"), force_join.markup(ctx, chans))
-                if isinstance(event, Message):
-                    await ctx.cleaner.drop_input(event.bot, event.chat.id, event.message_id)
-                return None
-
-        # messages per minute (admins exempt): a flood is ignored, the sender is told at most once a minute
+        # messages per minute (admins exempt): enforced BEFORE force_join so non-members cannot flood getChatMember
         if role is None and isinstance(event, Message) and not is_edit and self._too_fast(user.id):
             t = time.monotonic()
             if t - self._slowed.get(user.id, -RATE_WINDOW) >= RATE_WINDOW:
@@ -115,7 +102,7 @@ class CoreMiddleware(BaseMiddleware):
                 await send(event.bot, event.chat.id, ctx.texts.get("slow_down"), kind="notice", ttl=60)
             return None
 
-        # throttle (admins exempt)
+        # throttle (admins exempt): enforced BEFORE force_join
         gap = ctx.settings.get("throttle_ms", 600) / 1000
         t = time.monotonic()
         if is_cb:
@@ -124,6 +111,20 @@ class CoreMiddleware(BaseMiddleware):
                 return None
             self._last[user.id] = t
             self._prune(self._last, t - 60)
+
+        # forced channel membership (admins exempt): nothing else works until the user has joined
+        if role is None and not is_edit and not self._join_exempt(event) and force_join.active(ctx):
+            is_start = self._is_start(event)
+            if is_start:
+                force_join.forget(user.id)                # entering the bot: always ask Telegram again
+            chans = await force_join.missing(event.bot, ctx, user.id, force_recheck=is_start)
+            if chans:
+                if isinstance(event, CallbackQuery):
+                    await self._ack(event)
+                await show(event, ctx.texts.get("force_join"), force_join.markup(ctx, chans))
+                if isinstance(event, Message):
+                    await ctx.cleaner.drop_input(event.bot, event.chat.id, event.message_id)
+                return None
 
         try:
             result = await handler(event, data)
@@ -143,17 +144,18 @@ class CoreMiddleware(BaseMiddleware):
         if last and t - last[0] < SEEN_EVERY and last[1] == user.username and last[2] == user.full_name:
             return False
         now = int(time.time())
-        is_new = await self.ctx.db.scalar("SELECT 1 FROM users WHERE id=?", (user.id,)) is None
-        ops = []
-        if user.username:            # a username belongs to one person: whoever had it before no longer does
-            ops.append(("UPDATE users SET username=NULL WHERE username=? COLLATE NOCASE AND id<>?", (user.username, user.id)))
-        ops.append(("INSERT INTO users(id, username, first_name, created_at, last_seen) VALUES(?,?,?,?,?) "
-                    "ON CONFLICT(id) DO UPDATE SET username=excluded.username, "
-                    "first_name=excluded.first_name, last_seen=excluded.last_seen, blocked=0, "
-                    # someone banned by id before they ever came (last_seen 0) joins now
-                    "created_at=CASE WHEN users.last_seen=0 THEN excluded.created_at ELSE users.created_at END",
-                    (user.id, user.username, user.full_name, now, now)))
-        await self.ctx.db.batch(ops)
+        async with self.ctx.db.write_lock():
+            is_new = await self.ctx.db.scalar("SELECT 1 FROM users WHERE id=?", (user.id,)) is None
+            ops = []
+            if user.username:            # a username belongs to one person: whoever had it before no longer does
+                ops.append(("UPDATE users SET username=NULL WHERE username=? COLLATE NOCASE AND id<>?", (user.username, user.id)))
+            ops.append(("INSERT INTO users(id, username, first_name, created_at, last_seen) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(id) DO UPDATE SET username=excluded.username, "
+                        "first_name=excluded.first_name, last_seen=excluded.last_seen, blocked=0, "
+                        # someone banned by id before they ever came (last_seen 0) joins now
+                        "created_at=CASE WHEN users.last_seen=0 THEN excluded.created_at ELSE users.created_at END",
+                        (user.id, user.username, user.full_name, now, now)))
+            await self.ctx.db.batch(ops)
         if len(written) > 50000:
             written.clear()
         written[user.id] = (t, user.username, user.full_name)

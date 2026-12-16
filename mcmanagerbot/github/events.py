@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ..core.buttons import BtnDef, GROUPS as BTN_GROUPS, register as register_buttons
-from ..core.htmlutil import Html, cut_text, esc, fill
+from ..core.htmlutil import Html, cut_text, esc, fill, is_tg_html, plain
 from ..core.texts import GROUPS as TEXT_GROUPS, TextDef, register as register_texts
 
 if TYPE_CHECKING:
@@ -173,8 +173,13 @@ def render_text(template: str, values: dict[str, Any]) -> str:
         lines.append(line)
     while lines and not lines[-1].strip():
         lines.pop()
+    raw_out = fill("\n".join(lines), **{k: ("" if v is None else v) for k, v in values.items()})
+    # if dropping an empty-var line broke a multiline custom HTML tag, fall back safely to full template fill
+    if "<" in raw_out and not is_tg_html(raw_out):
+        full_out = fill(template, **{k: ("" if v is None else v) for k, v in values.items()})
+        raw_out = full_out if ("<" not in full_out or is_tg_html(full_out)) else esc(plain(raw_out))
     from ..group.common import rtl
-    return rtl(fill("\n".join(lines), **{k: ("" if v is None else v) for k, v in values.items()}))
+    return rtl(raw_out)
 
 
 def template_of(ctx: "AppContext", key: str, conf: dict | None = None) -> str:

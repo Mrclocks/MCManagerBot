@@ -16,6 +16,7 @@ from ..context import AppContext
 from ..core.htmlutil import esc
 from ..core.utils import ascii_digits
 from ..services import bans
+from ..services.cleaner import Recent
 from .common import (MODE_FA, PREFIX, Target, delete, groups, human_duration, is_admin, log, notice, punish,
                      reply, require, rough_duration, sender_is_admin, target, text)
 from .content import blocked_word
@@ -59,10 +60,12 @@ ALIASES = {"url": "link", "links": "link", "fwd": "forward", "forwards": "forwar
            "استیکر": "sticker", "ویس": "voice", "فایل": "document", "ربات": "bots", "همه": "all",
            "کانال": "channel", "channels": "channel"}
 MEDIA_LOCKS = ("photo", "video", "gif", "sticker", "voice", "videonote", "audio", "document")
-_LINK = re.compile(r"(https?://|www\.|t\.me/|telegram\.me/|\b[\w-]+\.(com|ir|org|net|me|io|xyz|info)\b)", re.I)
+_TLDS = "com|ir|org|net|me|io|xyz|info|ru|cc|gg|shop|site|online|app|dev|co|ly|vip|top|pro|tv|ai|uk|de|fr"
+_LINK = re.compile(rf"(https?://|www\.|t\.me/|telegram\.me/|telegram\.dog/|\b[\w-]+\.(?:{_TLDS})\b)", re.I)
 _LATIN = re.compile(r"[A-Za-z]{3,}")
-_URL_TOKEN = re.compile(r"\S*(?:https?://|www\.|t\.me/|telegram\.me/|\b[\w-]+\.(?:com|ir|org|net|me|io|xyz|info)\b)\S*",
+_URL_TOKEN = re.compile(rf"\S*(?:https?://|www\.|t\.me/|telegram\.me/|telegram\.dog/|\b[\w-]+\.(?:{_TLDS})\b)\S*",
                         re.I)
+_AT_ADMIN = re.compile(r"^@admins?\b", re.I)
 # what a newcomer may not send while newbie_time lasts (plain text only)
 NEWBIE_LOCKS = ("link", "forward", "inline", "contact", "location", "poll", "game") + MEDIA_LOCKS
 
@@ -304,17 +307,32 @@ async def cmd_approved(msg: Message, ctx: AppContext) -> None:
 # ---- the watcher -------------------------------------------------------------------------------------------
 FLOOD_WINDOW = 10                               # seconds
 FLOOD_MIN = 3                                   # the smallest flood limit (fewer would punish normal chatting)
-_flood: dict[tuple[int, int], deque] = {}
+_flood: dict[tuple[int, int], deque] = Recent(20000)
+_media_groups: dict[tuple[int, str], float] = Recent(10000)
+
+
+def _new_album(chat_id: int, mgid: str | None) -> bool:
+    """Count a media album once toward flood limits instead of skipping albums completely."""
+    if mgid is None:
+        return True
+    key = (chat_id, mgid)
+    now = time.monotonic()
+    if now - _media_groups.get(key, -1e9) < FLOOD_WINDOW:
+        return False
+    _media_groups[key] = now
+    return True
 
 
 def flooding(chat_id: int, user_id: int, limit: int, now: float | None = None) -> bool:
     now = time.monotonic() if now is None else now
-    q = _flood.setdefault((chat_id, user_id), deque())
+    key = (chat_id, user_id)
+    q = _flood.get(key)
+    if q is None:
+        q = deque()
+    _flood[key] = q
     q.append(now)
     while q and now - q[0] > FLOOD_WINDOW:
         q.popleft()
-    if len(_flood) > 20000:
-        _flood.clear()
     if len(q) > limit:
         q.clear()
         return True
@@ -331,29 +349,63 @@ def broken_lock(msg: Message, locks, allowed: list[str] = (), linked: int | None
     if "channel" in locks and msg.sender_chat is not None and msg.sender_chat.id not in (msg.chat.id, linked):
         return "channel"
     text = msg.text or msg.caption or ""
-    bare_command = bool(re.fullmatch(r"[/!][\w@]+", text.strip()))   # /rules, !report: not "text" to lock
-    checks = {
-        "text": bool(msg.text) and not bare_command,
-        "forward": msg.forward_origin is not None,
-        "photo": bool(msg.photo), "video": msg.video is not None, "gif": msg.animation is not None,
-        "sticker": msg.sticker is not None, "voice": msg.voice is not None, "videonote": msg.video_note is not None,
-        "audio": msg.audio is not None, "document": msg.document is not None and msg.animation is None,
-        "poll": msg.poll is not None, "contact": msg.contact is not None,
-        "location": msg.location is not None or msg.venue is not None, "game": msg.game is not None,
-        "inline": msg.via_bot is not None,
-        "english": bool(_LATIN.search(re.sub(r"(https?://\S+|@\w+|[/!]\w+)", "", text))),
-    }
-    ents = list(_entities(msg))
-    if "link" in locks:
-        links = links_in(msg)
-        checks["link"] = any(not link_allowed(x, allowed) for x in links) or (not links and bool(_LINK.search(text)))
-    checks["mention"] = any(e.type == "text_mention" or (e.type == "mention" and not link_allowed(e.extract_from(src),
-                                                                                                  allowed))
-                            for e, src in ents)
-    checks["emoji"] = any(e.type == "custom_emoji" for e, _ in ents)
+    ents = None
     for k in locks:
-        if checks.get(k):
+        if k == "text":
+            if bool(msg.text) and not re.fullmatch(r"[/!][\w@]+", text.strip()):
+                return k
+        elif k == "forward" and msg.forward_origin is not None:
             return k
+        elif k == "photo" and bool(msg.photo):
+            return k
+        elif k == "video" and msg.video is not None:
+            return k
+        elif k == "gif" and msg.animation is not None:
+            return k
+        elif k == "sticker" and msg.sticker is not None:
+            return k
+        elif k == "voice" and msg.voice is not None:
+            return k
+        elif k == "videonote" and msg.video_note is not None:
+            return k
+        elif k == "audio" and msg.audio is not None:
+            return k
+        elif k == "document" and msg.document is not None and msg.animation is None:
+            return k
+        elif k == "poll" and msg.poll is not None:
+            return k
+        elif k == "contact" and msg.contact is not None:
+            return k
+        elif k == "location" and (msg.location is not None or msg.venue is not None):
+            return k
+        elif k == "game" and msg.game is not None:
+            return k
+        elif k == "inline" and msg.via_bot is not None:
+            return k
+        elif k == "english":
+            stripped = re.sub(r"(https?://\S+|@\w+|[/!]\w+)", "", text)
+            if allowed:
+                stripped = _URL_TOKEN.sub(lambda m: "" if link_allowed(m.group(0), allowed) else m.group(0), stripped)
+            if _LATIN.search(stripped):
+                return k
+        elif k == "link":
+            links = links_in(msg)
+            if any(not link_allowed(x, allowed) for x in links) or (not links and bool(_LINK.search(text))):
+                return k
+        elif k == "mention":
+            if ents is None:
+                ents = list(_entities(msg))
+            # allow @admin / @admins report triggers even when mentions are locked
+            if any(e.type == "text_mention" or (e.type == "mention"
+                                                and not _AT_ADMIN.match(e.extract_from(src))
+                                                and not link_allowed(e.extract_from(src), allowed))
+                   for e, src in ents):
+                return k
+        elif k == "emoji":
+            if ents is None:
+                ents = list(_entities(msg))
+            if any(e.type == "custom_emoji" for e, _ in ents):
+                return k
     return None
 
 
@@ -367,8 +419,8 @@ async def _ban_sender_chat(msg: Message) -> None:
 
 
 NOTICE_TTL = 60                                 # seconds a "your message was removed" notice stays
-_notices: dict[tuple[int, int], int] = {}       # (chat, sender) -> their latest notice (only one at a time)
-_linked: dict[int, tuple[float, int | None]] = {}
+_notices: dict[tuple[int, int], int] = Recent(20000)       # (chat, sender) -> their latest notice
+_linked: dict[int, tuple[float, int | None]] = Recent(5000)
 
 
 def _sender_key(msg: Message) -> int:
@@ -390,8 +442,6 @@ async def _notice(msg: Message, ctx: AppContext, html_text: str) -> None:
     except TelegramAPIError as e:
         log.info("notice in %s failed: %s", msg.chat.id, e)
         return
-    if len(_notices) > 20000:
-        _notices.clear()
     _notices[(msg.chat.id, _sender_key(msg))] = sent.message_id
     await ctx.cleaner.track(msg.chat.id, sent.message_id, "notice", NOTICE_TTL)
 
@@ -405,8 +455,6 @@ async def linked_chat(bot, chat_id: int) -> int | None:
         linked = getattr(await bot.get_chat(chat_id), "linked_chat_id", None)
     except TelegramAPIError:
         linked = None
-    if len(_linked) > 5000:
-        _linked.clear()
     _linked[chat_id] = (time.monotonic(), linked)
     return linked
 
@@ -432,8 +480,10 @@ async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, conf: dict) -
         return
     await g.reset_strikes(msg.chat.id, who.id)
     await _drop_notice(msg)                               # the action message takes its place
+    from .modlog import modlog
     if user is None:                                      # a channel identity at the limit: banned from the group
         await _ban_sender_chat(msg)
+        await modlog(msg.bot, ctx, msg.chat.id, "blocklist", who, by="ربات", extra=f"🔨 {MODE_FA['ban']}")
         try:
             await msg.bot.send_message(msg.chat.id, text("g_blocklist", who=who, action=ACTION["ban"], duration=""),
                                        message_thread_id=msg.message_thread_id if msg.is_topic_message else None)
@@ -443,7 +493,7 @@ async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, conf: dict) -
     t = Target.of(user)
     if mode == "warn":
         from .moderation import give_warn
-        await give_warn(msg, ctx, t, f"{limit} بار استفاده از کلمه‌ی ممنوع", None)
+        await give_warn(msg, ctx, t, f"{limit} بار استفاده از کلمه‌ی ممنوع", None, by="ربات")
         return
     seconds = int(conf["bl_time"]) if mode in ("mute", "ban") else 0
     try:
@@ -451,6 +501,8 @@ async def _blocklist_hit(msg: Message, ctx: AppContext, word: str, conf: dict) -
     except TelegramAPIError as e:
         log.info("blocklist action failed in %s: %s", msg.chat.id, e)
         return
+    await modlog(msg.bot, ctx, msg.chat.id, "blocklist", t, by="ربات", seconds=seconds,
+                 reason=f"{limit} بار استفاده از کلمه‌ی ممنوع", extra=f"🔨 {MODE_FA[mode]}")
     try:
         await msg.bot.send_message(msg.chat.id, text("g_blocklist", who=Target.sender(msg), action=ACTION[mode],
                                                      duration=human_duration(seconds) if seconds else ""),
@@ -510,7 +562,7 @@ async def guard(msg: Message, ctx: AppContext, edited: bool = False) -> bool:
     if body and (word := await blocked_word(ctx, chat_id, body)):
         await _blocklist_hit(msg, ctx, word, conf)
         return True
-    if not edited and conf["flood_limit"] and msg.media_group_id is None:
+    if not edited and conf["flood_limit"] and _new_album(chat_id, msg.media_group_id):
         if msg.sender_chat is not None:                  # writing "as a channel" counts too (it used to bypass flood)
             if flooding(chat_id, msg.sender_chat.id, conf["flood_limit"]):
                 await delete(msg.bot, chat_id, msg.message_id)
@@ -518,7 +570,7 @@ async def guard(msg: Message, ctx: AppContext, edited: bool = False) -> bool:
                     await _ban_sender_chat(msg)
                 return True
         elif msg.from_user and flooding(chat_id, msg.from_user.id, conf["flood_limit"]):
-            await _flood_hit(msg, conf)
+            await _flood_hit(msg, conf, ctx)
             return True
     return False
 
@@ -550,7 +602,7 @@ async def on_edit(msg: Message) -> None:
     """Edited messages are checked by Guard (an edit can't sneak in a link); nothing else to do."""
 
 
-async def _flood_hit(msg: Message, conf: dict) -> None:
+async def _flood_hit(msg: Message, conf: dict, ctx: AppContext | None = None) -> None:
     user = msg.from_user
     mode = conf["flood_mode"]
     seconds = conf["flood_time"] if mode != "kick" else 0
@@ -560,9 +612,14 @@ async def _flood_hit(msg: Message, conf: dict) -> None:
         log.info("flood action failed in %s: %s", msg.chat.id, e)
         return
     await delete(msg.bot, msg.chat.id, msg.message_id)
+    if ctx is not None:
+        from .modlog import modlog
+        await modlog(msg.bot, ctx, msg.chat.id, "flood", Target.of(user), by="ربات", seconds=seconds,
+                     extra=f"🔨 {MODE_FA[mode]}")
     try:
         await msg.bot.send_message(msg.chat.id, text("g_flood", who=Target.of(user),
                                                      action=ACTION[mode],
-                                                     duration=human_duration(seconds) if seconds else ""))
+                                                     duration=human_duration(seconds) if seconds else ""),
+                                   message_thread_id=msg.message_thread_id if msg.is_topic_message else None)
     except TelegramAPIError:
         pass

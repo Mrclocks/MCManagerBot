@@ -1,4 +1,4 @@
-"""Maintenance commands: python -m mcmanagerbot.tools backup|restore|check."""
+"""Maintenance commands: python -m mcmanagerbot.tools backup | restore FILE | changed FILE."""
 from __future__ import annotations
 
 import os
@@ -58,6 +58,26 @@ def restore(src: Path, db_path: Path) -> None:
     os.chmod(db_path, 0o600)
 
 
+def schema_version(path: Path) -> int:
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return con.execute("PRAGMA user_version").fetchone()[0]
+    finally:
+        con.close()
+
+
+def schema_changed(src: Path, db_path: Path) -> bool:
+    """The live database's schema differs from the backup's (a newer version migrated it). Used by a failed update's
+    rollback: only then must the backup be restored, otherwise the live database (with everything written since
+    the backup) is kept."""
+    if not db_path.exists():
+        return True
+    try:
+        return schema_version(db_path) != schema_version(src)
+    except sqlite3.DatabaseError:
+        return True
+
+
 def main(argv: list[str]) -> int:
     cmd = argv[0] if argv else ""
     cfg = load_config()
@@ -66,8 +86,12 @@ def main(argv: list[str]) -> int:
     elif cmd == "restore" and len(argv) == 2:
         restore(Path(argv[1]), cfg.db_path)
         print("restored")
+    elif cmd == "changed" and len(argv) == 2:           # exit 0: the schema changed since that backup
+        changed = schema_changed(Path(argv[1]), cfg.db_path)
+        print("changed" if changed else "same")
+        return 0 if changed else 1
     else:
-        print("usage: python -m mcmanagerbot.tools backup | restore FILE")
+        print("usage: python -m mcmanagerbot.tools backup | restore FILE | changed FILE")
         return 2
     return 0
 
