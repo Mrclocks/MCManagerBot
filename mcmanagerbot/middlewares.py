@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, Message, TelegramObject
 
 from .context import AppContext
 from .core import htmlutil
-from .services import force_join
+from .services import force_join, history
 from .ui import send, show
 
 
@@ -40,7 +40,11 @@ class CoreMiddleware(BaseMiddleware):
         user = data.get("event_from_user")
         if user is None or user.is_bot:
             return await handler(event, data)
-        return await self._handle(handler, event, data, user)
+        tokens = history.begin(user.id)              # 📜 whose changes these are (settings history)
+        try:
+            return await self._handle(handler, event, data, user)
+        finally:
+            history.end(tokens)
 
     @staticmethod
     def _join_exempt(event: TelegramObject) -> bool:

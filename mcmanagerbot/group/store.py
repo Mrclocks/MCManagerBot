@@ -167,6 +167,8 @@ class Groups:
                                for w in words])
         self._conf[dst] = {**DEFAULT_CONF, **stored}
         self.changed(dst)
+        from ..services import history                   # (the settings can be taken back; the word list cannot)
+        await history.record(self.ctx, f"g:{dst}", mine, new)
         return len(words)
 
     async def forget(self, chat_id: int) -> None:
@@ -206,10 +208,13 @@ class Groups:
         if unknown:
             raise KeyError(f"unknown group settings: {sorted(unknown)}")
         conf = await self.conf(chat_id)
+        before = {k: conf[k] for k in values}
         conf.update(values)
         stored = {k: v for k, v in conf.items() if DEFAULT_CONF.get(k, object()) != v}
         await self.db.execute("UPDATE groups SET conf=? WHERE chat_id=?", (json.dumps(stored, ensure_ascii=False), chat_id))
         self._conf[chat_id] = conf
+        from ..services import history                   # 📜 a person's change can be taken back
+        await history.record(self.ctx, f"g:{chat_id}", before, values)
 
     # ---- members seen (so @username works for people who are not in the bot's private users) -------------
     async def seen(self, chat_id: int, user) -> None:

@@ -97,7 +97,7 @@ async def write_step(event, ctx: AppContext, state: FSMContext, kind: str, cat: 
         if row:
             await state.set_data({"kind": kind, "cat": row["category"], "tid": row["id"]})
             return await show(event, t(ctx, kind, "open", ticket_id=row["id"], category=label),
-                              kb([close_btn(ctx, row["id"])], nav))
+                              kb(nav, [close_btn(ctx, row["id"])]))
     await state.set_data({"kind": kind, "cat": cat})
     await show(event, t(ctx, kind, "prompt", category=label), kb(nav))
 
@@ -126,6 +126,17 @@ async def own_ticket(cb: CallbackQuery, ctx: AppContext, open_only: bool = True)
 
 
 @router.callback_query(F.data.regexp(r"^tk:close:\d+$"))
+async def cb_close_ask(cb: CallbackQuery, ctx: AppContext) -> None:
+    """🔒 asks first: the button sits next to the ones pressed all the time, a slip must not end the conversation."""
+    row = await own_ticket(cb, ctx)
+    if not row:
+        return
+    await show(cb, ctx.texts.get("ticket_close_ask", ticket_id=row["id"]),
+               kb([ctx.buttons.make("ticket_close_yes", f"tk:closeok:{row['id']}"),
+                   ctx.buttons.make("ticket_close_no", f"tk:v:{row['id']}")]))
+
+
+@router.callback_query(F.data.regexp(r"^tk:closeok:\d+$"))
 async def cb_close(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     row = await own_ticket(cb, ctx)
     if not row:
@@ -296,11 +307,11 @@ async def render(ctx: AppContext, row, page: int = 0, seen: int | None = None, b
     for r in await ctx.db.fetchall(f"SELECT * FROM pay_requests WHERE ticket_id=? AND status IN ({marks}) ORDER BY id",
                                    (row["id"], *payreq.TO_PAY)):
         rows.append([payreq.pay_button(ctx, r)])
-    if row["status"] != "closed":
-        rows.append([close_btn(ctx, row["id"])])
-    else:
+    if row["status"] == "closed":
         rows.append([ctx.buttons.make("ticket_new", f"tk:new:{row['kind']}")])
     rows.append([mine_btn(ctx), home_btn(ctx)])
+    if row["status"] != "closed":                 # last, away from the buttons pressed all the time
+        rows.append([close_btn(ctx, row["id"])])
     return join_fit([x for x in lines if x is not None]), kb(*rows)
 
 

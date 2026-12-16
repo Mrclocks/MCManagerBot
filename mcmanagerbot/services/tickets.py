@@ -251,8 +251,9 @@ async def card_text(ctx: AppContext, row) -> str:
 
 
 async def retire_cards(bot: Bot, ctx: AppContext, tid: int) -> None:
-    """The conversation was answered / closed: its cards leave every admin's chat."""
-    await ctx.db.execute("DELETE FROM ticket_notifs WHERE ticket_id=?", (tid,))
+    """The conversation was answered / closed: its cards leave every admin's chat (and nobody is reminded of it)."""
+    await ctx.db.batch([("DELETE FROM ticket_notifs WHERE ticket_id=?", (tid,)),
+                        ("DELETE FROM ticket_snooze WHERE ticket_id=?", (tid,))])
     rows = await ctx.db.fetchall("SELECT chat_id, message_id FROM tracked WHERE kind='card' AND ticket_id=?", (tid,))
     by_chat: dict[int, list[int]] = {}
     for r in rows:
@@ -266,8 +267,36 @@ async def retire_own_card(bot: Bot, ctx: AppContext, tid: int, admin_id: int, ke
     that is being turned into the conversation's screen."""
     rows = await ctx.db.fetchall("SELECT message_id FROM tracked WHERE kind='card' AND chat_id=? AND ticket_id=?",
                                  (admin_id, tid))
-    await ctx.db.execute("DELETE FROM ticket_notifs WHERE ticket_id=? AND admin_id=?", (tid, admin_id))
+    await ctx.db.batch([("DELETE FROM ticket_notifs WHERE ticket_id=? AND admin_id=?", (tid, admin_id)),
+                        ("DELETE FROM ticket_snooze WHERE ticket_id=? AND admin_id=?", (tid, admin_id))])
     await ctx.cleaner.remove(bot, admin_id, [r["message_id"] for r in rows if r["message_id"] != keep])
+
+
+# ---- ⏰ later, with a reminder -------------------------------------------------------------------------------------
+async def snooze(ctx: AppContext, tid: int, admin_id: int, due: int) -> None:
+    """Remind this admin of the conversation at `due` (its card comes back) unless it is answered, closed or the user
+    writes again first (then everyone gets the card anyway)."""
+    await ctx.db.execute("INSERT OR REPLACE INTO ticket_snooze(ticket_id, admin_id, due) VALUES(?,?,?)",
+                         (tid, admin_id, due))
+
+
+async def snoozed(ctx: AppContext, admin_id: int) -> dict[int, int]:
+    """{ticket id: due} of the reminders one admin set."""
+    return {r["ticket_id"]: r["due"] for r in await ctx.db.fetchall(
+        "SELECT ticket_id, due FROM ticket_snooze WHERE admin_id=?", (admin_id,))}
+
+
+async def wake_snoozed(bot: Bot, ctx: AppContext, now: int | None = None) -> None:
+    """Reminders that are due: the card comes back (with a sound) if the conversation still waits for us."""
+    now = now or int(time.time())
+    rows = await ctx.db.fetchall("SELECT ticket_id, admin_id FROM ticket_snooze WHERE due<=? ORDER BY due LIMIT 50",
+                                 (now,))
+    support = set(await ctx.admin_ids("support")) if rows else set()
+    for r in rows:
+        await ctx.db.execute("DELETE FROM ticket_snooze WHERE ticket_id=? AND admin_id=?", (r["ticket_id"], r["admin_id"]))
+        row = await get(ctx, r["ticket_id"])
+        if row and row["status"] == "open" and r["admin_id"] in support:
+            await _replace_card(bot, ctx, row, r["admin_id"])
 
 
 async def _replace_card(bot: Bot, ctx: AppContext, row, admin_id: int, silent: bool = False) -> bool:
@@ -289,6 +318,7 @@ async def _replace_card(bot: Bot, ctx: AppContext, row, admin_id: int, silent: b
 async def deliver_to_admins(bot: Bot, ctx: AppContext, tid: int, msg: Message | None = None) -> int:
     """The user wrote: every support admin gets the conversation's card again (or sees it live on its open screen)."""
     row = await get(ctx, tid)
+    await ctx.db.execute("DELETE FROM ticket_snooze WHERE ticket_id=?", (tid,))   # everyone gets the card now anyway
     sent = 0
     for admin_id in await ctx.admin_ids("support"):
         if LIVE is not None and await LIVE(bot, ctx, tid, admin_id):   # watching it right now: updated in place

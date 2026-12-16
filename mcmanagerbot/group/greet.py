@@ -94,7 +94,8 @@ async def _handle_bot_added(bot: Bot, ctx: AppContext, chat: Chat, who: int | No
         await tell_owners(bot, ctx, f"👥 ربات به گروه «{title}» اضافه شد و مدیریتش را شروع کرد.\n"
                                     f"🆔 <code>{chat.id}</code> · تنظیمات: /admin ← ⚙️ تنظیمات ← 👥 گروه")
         try:
-            await bot.send_message(chat.id, text("g_intro"))
+            from .profiles import intro_hint, intro_markup      # ⚡️ quick setup: a profile in one tap
+            await bot.send_message(chat.id, text("g_intro") + intro_hint(), reply_markup=intro_markup())
         except TelegramAPIError as e:
             log.warning("intro in %s failed: %s", chat.id, e)
 

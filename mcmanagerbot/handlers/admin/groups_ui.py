@@ -16,6 +16,7 @@ from ...group.common import RIGHTS_FA, groups, human_duration, parse_duration
 from ...group.content import add_words, remove_words, split_words
 from ...group.protect import FLOOD_MIN, FLOOD_WINDOW, LOCKS, MEDIA_LOCKS, clean_allowed
 from ...group.store import DEFAULT_BLOCKLIST, DEFAULT_CONF
+from ...services import history
 from ...ui import ab, flash, kb, show
 from .guards import guard
 from .inputs import ask, on_input
@@ -184,10 +185,7 @@ async def cb_list(cb: CallbackQuery, ctx: AppContext) -> None:
 @router.callback_query(F.data.in_({"adm:gr:open", "adm:gr:rich"}))
 async def cb_global(cb: CallbackQuery, ctx: AppContext) -> None:
     key = "groups_open" if cb.data.endswith("open") else "group_rich"
-    if key == "group_rich":
-        await ctx.settings.set(key, not ctx.settings.get(key, True))
-    else:
-        await ctx.settings.toggle(key)
+    await history.set_bot(ctx, key, not ctx.settings.get(key, key == "group_rich"))
     await ctx.audit(cb.from_user.id, "setting", f"{key}={ctx.settings.get(key)}")
     await list_screen(cb, ctx)
 
@@ -236,7 +234,8 @@ async def group_screen(event, ctx: AppContext, cid: int) -> None:
             [ab(f"✅ مورد اعتماد ({trusted})", f"adm:ga:{cid}"), ab("🎨 نمایش پیام‌ها", f"{b}:d")],
             [ab(f"🐙 گیت‌هاب ({github})", f"adm:ghg:{cid}"),
              ab("📒 کانال گزارش" + (" ✅" if conf.get("log_chat") else ""), f"adm:glog:{cid}")],
-            [ab("📋 کپی تنظیمات از گروه دیگر", f"adm:gcp:{cid}")],
+            [ab("🛡 پروفایل آماده", f"adm:gp:{cid}"), ab("🧪 آزمایش قوانین", f"adm:gt:{cid}")],
+            [ab("📜 تاریخچه", f"adm:gy:{cid}"), ab("📋 کپی از گروه دیگر", f"adm:gcp:{cid}")],
             [ab("🗑 حذف کامل گروه", f"{b}:del"), ab("🔙 بازگشت", "adm:gr")]]
     await show(event, "\n".join(lines), kb(*rows))
 
