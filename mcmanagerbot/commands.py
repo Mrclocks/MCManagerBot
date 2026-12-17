@@ -23,6 +23,7 @@ COMMANDS_FA = {
 }
 # groups: commands members can use (not listed for them) and the list the group's admins see
 GROUP_FA = {
+    "ask": "🧠 سؤال از داکیومنت (یا ریپلای روی سؤال کسی)",
     "rules": "📜 قوانین گروه",
     "notes": "⚡️ پاسخ‌های سریع",
     "warns": "⚠️ اخطارهای من / کاربر",

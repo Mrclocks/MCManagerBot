@@ -21,7 +21,7 @@ from .common import (MODE_FA, PREFIX, Target, delete, groups, human_duration, is
                      reply, require, rough_duration, sender_is_admin, target, text)
 from .content import blocked_word
 from .replies import run as run_replies
-from .texts import ACTION, NEXT, html
+from .texts import ACTION, NEXT
 
 router = Router(name="group-protect")      # commands
 watch = Router(name="group-watch")         # every other message (must be the last group router)
@@ -591,9 +591,12 @@ class Guard(BaseMiddleware):
 
 @watch.message()
 async def on_message(msg: Message, ctx: AppContext) -> None:
-    """Every message no command took (already checked by Guard): quick replies."""
+    """Every message no command took (already checked by Guard): AI mentions/replies, then quick replies."""
     body = msg.text or msg.caption or ""
     if body and not msg.is_automatic_forward:
+        from .ai import handle_passive
+        if await handle_passive(msg, ctx):
+            return
         await run_replies(msg, ctx, body)
 
 

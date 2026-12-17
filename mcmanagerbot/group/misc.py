@@ -58,6 +58,7 @@ HELP = """دستورها با <code>/</code> یا <code>!</code> کار می‌�
 <code>/copysettings آیدی‌گروه</code> (تنظیمات و کلمات ممنوع یک گروه دیگر را اینجا کپی می‌کند)
 
 ℹ️ <b>دیگر</b>
+<code>/ask سؤال</code> (یا ریپلای روی سؤال کسی با <code>/ask</code> — پاسخ از داکیومنت پروژه)
 <code>/report</code> یا <code>@admin</code> (ریپلای) · <code>/admins</code> · <code>/id</code> · <code>/info</code>
 <code>/settings</code> · <code>/admincache</code> (به‌روز کردن فهرست مدیران) · <code>/kickme</code>"""
 

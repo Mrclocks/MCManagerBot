@@ -35,6 +35,8 @@ async def cmd_start(msg: Message, ctx: AppContext, role: str | None, state: FSMC
     arg = (command.args or "").strip()
     if arg in ("feature", "bug", "pm"):              # deep links, e.g. from a group's quick reply buttons
         return await tickets.section(msg, ctx, state, arg)
+    if arg == "support":                             # deep link from AI "✉️ پشتیبانی" button
+        return await tickets.section(msg, ctx, state, "pm")
     if re.fullmatch(r"gs-?\d+", arg) and can(role, "settings"):   # "⚙️ group settings" from /admin in a group
         from .admin.groups_ui import group_screen
         return await group_screen(msg, ctx, int(arg[2:]))

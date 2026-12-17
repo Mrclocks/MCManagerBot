@@ -504,4 +504,58 @@ MIGRATIONS: list[str] = [
         PRIMARY KEY (user_id, key, day)
     );
     """,
+    # ---- 19: AI answers from project docs (connections, models, doc sections, usage, answer tracking) ----------------
+    """
+    CREATE TABLE ai_conns (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        provider    TEXT NOT NULL,
+        title       TEXT NOT NULL DEFAULT '',
+        base_url    TEXT NOT NULL DEFAULT '',
+        key_enc     TEXT NOT NULL DEFAULT '',
+        key_hint    TEXT NOT NULL DEFAULT '',
+        opts        TEXT NOT NULL DEFAULT '{}',
+        status      TEXT NOT NULL DEFAULT '',
+        last_error  TEXT NOT NULL DEFAULT '',
+        checked_at  INTEGER NOT NULL DEFAULT 0,
+        created_at  INTEGER NOT NULL
+    );
+    CREATE TABLE ai_models (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        conn_id     INTEGER NOT NULL REFERENCES ai_conns(id) ON DELETE CASCADE,
+        model       TEXT NOT NULL,
+        label       TEXT NOT NULL DEFAULT '',
+        price_in    REAL,
+        price_out   REAL,
+        recommended INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (conn_id, model)
+    );
+    CREATE TABLE ai_sections (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        path        TEXT NOT NULL,
+        blob_sha    TEXT NOT NULL,
+        anchor      TEXT NOT NULL DEFAULT '',
+        title       TEXT NOT NULL,
+        body        TEXT NOT NULL,
+        url         TEXT NOT NULL,
+        tokens      INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX idx_ai_sections_path ON ai_sections(path);
+    CREATE TABLE ai_usage (
+        day         INTEGER NOT NULL,
+        chat_id     INTEGER NOT NULL,
+        user_id     INTEGER NOT NULL,
+        model_id    INTEGER,
+        questions   INTEGER NOT NULL DEFAULT 0,
+        tok_in      INTEGER NOT NULL DEFAULT 0,
+        tok_out     INTEGER NOT NULL DEFAULT 0,
+        cost_micro  INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (day, chat_id, user_id, model_id)
+    );
+    CREATE TABLE ai_answers (
+        chat_id     INTEGER NOT NULL,
+        message_id  INTEGER NOT NULL,
+        ts          INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, message_id)
+    );
+    """,
 ]

@@ -1,2 +1,4 @@
 aiogram>=3.30,<4
 aiosqlite>=0.20
+anthropic>=0.40
+cryptography>=42
