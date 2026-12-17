@@ -119,7 +119,8 @@ async def _is_ai_answer(ctx: AppContext, chat_id: int, message_id: int) -> bool:
     ) is not None
 
 
-MIN_PASSIVE_WORDS = 3
+MIN_REPLY_WORDS = 3
+MIN_MENTION_WORDS = 2
 
 
 async def _serve(
@@ -245,16 +246,16 @@ async def handle_passive(msg: Message, ctx: AppContext) -> bool:
     # 1. Reply to one of the bot's AI answers (ignore short replies like "ممنون" / "👍")
     r = msg.reply_to_message
     if r is not None and not r.forum_topic_created and conf.get("ai_reply"):
-        if len(body.split()) >= MIN_PASSIVE_WORDS and await _is_ai_answer(ctx, msg.chat.id, r.message_id):
+        if len(body.split()) >= MIN_REPLY_WORDS and await _is_ai_answer(ctx, msg.chat.id, r.message_id):
             prev = (r.text or r.caption or "").strip()
             await _serve(msg, ctx, question=body, context=prev, reply_to=msg.message_id, thread_id=thread_id, passive=True)
             return True
 
-    # 2. Mention of the bot (ignore very short mentions)
+    # 2. Mention of the bot (allow short 2-word questions like "@bot قیمتش چنده؟")
     if conf.get("ai_mention"):
         uname = await bot_username(msg.bot)
         q = _strip_mention(msg, uname)
-        if q and len(q.split()) >= MIN_PASSIVE_WORDS:
+        if q and len(q.split()) >= MIN_MENTION_WORDS:
             await _serve(msg, ctx, question=q, context="", reply_to=msg.message_id, thread_id=thread_id, passive=True)
             return True
 

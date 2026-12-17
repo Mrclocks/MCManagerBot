@@ -378,14 +378,23 @@ async def list_models(conn_row, *, api_key: str = "", db=None) -> list[tuple[str
 async def _probe_anthropic(row_copy: dict, api_key: str, opts: dict[str, Any]) -> None:
     """Verify an Anthropic connection with a 1-token messages.create call when models.list() fell back."""
     client = ANTHROPIC_CLIENT(**_anthropic_kwargs(row_copy, api_key, opts))
-    try:
-        await client.messages.create(
-            model=CLAUDE_KNOWN[0][0],
-            max_tokens=1,
-            messages=[{"role": "user", "content": "hi"}],
-        )
-    except Exception as e:
-        raise _map_anthropic_error(e)
+    last_err: ProviderError | None = None
+    for mid, _, _, _ in CLAUDE_KNOWN:
+        try:
+            await client.messages.create(
+                model=mid,
+                max_tokens=1,
+                messages=[{"role": "user", "content": "hi"}],
+            )
+            return
+        except Exception as e:
+            err = _map_anthropic_error(e)
+            if err.status == 404:
+                last_err = err
+                continue
+            raise err
+    if last_err is not None:
+        raise last_err
 
 
 async def check(conn_row, *, api_key: str = "", db=None) -> tuple[int, list[ModelInfo]]:
@@ -436,7 +445,7 @@ async def check(conn_row, *, api_key: str = "", db=None) -> tuple[int, list[Mode
     return len(models), models
 
 
-_OUTPUT_CONFIG_HINTS = ("output_config", "effort", "format", "json_schema", "structured")
+_OUTPUT_CONFIG_HINTS = ("output_config", "effort", "json_schema", "structured")
 
 
 async def complete(
