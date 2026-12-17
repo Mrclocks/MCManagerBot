@@ -1,0 +1,734 @@
+"""Comprehensive tests for AI answers from project docs (providers, gateways, crypto, docs, budget, group & panel)."""
+from __future__ import annotations
+
+import base64
+import json
+import re
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
+
+import anthropic
+try:
+    import httpx2 as httpx
+except ImportError:
+    import httpx
+import pytest
+from aiogram.types import MessageEntity
+
+from conftest import OWNER
+from helpers import crawl
+from test_groups import ADMIN, GROUP, MEMBER, calls, gmsg, private_to, say, setup_group
+
+from mcmanagerbot.ai import budget, crypto, docs, providers
+from mcmanagerbot.github.api import Response as GhResponse
+from mcmanagerbot.group import ai as group_ai
+from mcmanagerbot.group.common import groups
+
+
+@pytest.fixture(autouse=True)
+def _reset_ai_state():
+    group_ai.reset_memory()
+    budget._LAST_NOTIFY.clear()
+    providers.MISMATCH_COUNTS.clear()
+    docs._LAST_SCHED_RUN.clear()
+    yield
+    group_ai.reset_memory()
+    budget._LAST_NOTIFY.clear()
+    providers.MISMATCH_COUNTS.clear()
+    docs._LAST_SCHED_RUN.clear()
+
+
+def _mk_anthropic_err(cls, status: int, msg: str = "err"):
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    resp = httpx.Response(status, request=req, json={"error": {"message": msg}})
+    return cls(msg, response=resp, body={"error": {"message": msg}})
+
+
+class FakeAnthropicHub:
+    """Fake AsyncAnthropic factory recording every client init, models.list(), and messages.create()."""
+
+    def __init__(self):
+        self.inits: list[dict] = []
+        self.requests: list[dict] = []
+        self.models: list[dict] = [
+            {"id": "claude-haiku-5-5", "display_name": "Claude Haiku 5.5"},
+            {"id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5"},
+            {"id": "claude-opus-5-5", "display_name": "Claude Opus 5.5"},
+            {"id": "claude-extra-1", "display_name": "Extra Model"},
+        ]
+        self.models_error: Exception | None = None
+        self.auth_mode: str = "any"           # "any" | "x-api-key" | "bearer" | "none"
+        self.reject_output_config: bool = False
+        self.create_error: Exception | None = None
+        self.response_text: str = '{"found": true, "answer": "نصب با pip انجام می‌شود.", "sections": [1]}'
+        self.stop_reason: str = "end_turn"
+        self.response_model: str | None = None
+        self.usage_in: int = 1000
+        self.usage_out: int = 200
+        self.cache_write: int = 0
+        self.cache_read: int = 0
+
+    def factory(self, **kw):
+        self.inits.append(kw)
+        hub = self
+
+        def _check_auth():
+            if hub.auth_mode == "none":
+                raise _mk_anthropic_err(anthropic.AuthenticationError, 401, "bad key")
+            if hub.auth_mode == "bearer" and not kw.get("auth_token"):
+                raise _mk_anthropic_err(anthropic.AuthenticationError, 401, "need bearer")
+            if hub.auth_mode == "x-api-key" and not kw.get("api_key"):
+                raise _mk_anthropic_err(anthropic.AuthenticationError, 401, "need x-api-key")
+
+        class _Models:
+            async def list(self):
+                _check_auth()
+                if hub.models_error is not None:
+                    raise hub.models_error
+                return SimpleNamespace(data=[SimpleNamespace(**m) for m in hub.models])
+
+        class _Messages:
+            async def create(self, **ckw):
+                _check_auth()
+                hub.requests.append({**ckw, "_client": kw})
+                if hub.reject_output_config and "output_config" in ckw:
+                    raise _mk_anthropic_err(anthropic.BadRequestError, 400, "output_config unsupported")
+                if hub.create_error is not None:
+                    raise hub.create_error
+                blocks = [SimpleNamespace(type="text", text=hub.response_text)]
+                u = SimpleNamespace(
+                    input_tokens=hub.usage_in,
+                    output_tokens=hub.usage_out,
+                    cache_creation_input_tokens=hub.cache_write,
+                    cache_read_input_tokens=hub.cache_read,
+                )
+                return SimpleNamespace(
+                    content=blocks,
+                    stop_reason=hub.stop_reason,
+                    model=hub.response_model if hub.response_model is not None else ckw["model"],
+                    usage=u,
+                )
+
+        return SimpleNamespace(models=_Models(), messages=_Messages())
+
+
+class FakeOpenAIHub:
+    """Fake aiohttp transport for OpenAI-compatible providers."""
+
+    def __init__(self):
+        self.calls: list[tuple[str, str, dict, dict | None]] = []
+        self.status_models: int = 200
+        self.models: list[dict] = [{"id": "gpt-4o-mini", "name": "GPT-4o mini"}]
+        self.status_chat: int = 200
+        self.chat_text: str = '{"found": true, "answer": "پاسخ از مدل پشتیبان", "sections": []}'
+        self.prompt_tokens: int = 500
+        self.completion_tokens: int = 100
+
+    async def transport(self, method: str, url: str, headers: dict, body: dict | None, timeout: float):
+        self.calls.append((method, url, headers, body))
+        if url.endswith("/models"):
+            if self.status_models != 200:
+                return providers.HttpResponse(self.status_models, {"error": {"message": "unauthorized"}})
+            return providers.HttpResponse(200, {"data": self.models})
+        if self.status_chat != 200:
+            return providers.HttpResponse(self.status_chat, {"error": {"message": "server fail"}})
+        return providers.HttpResponse(200, {
+            "model": (body or {}).get("model", "gpt-4o-mini"),
+            "choices": [{"message": {"content": self.chat_text}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": self.prompt_tokens, "completion_tokens": self.completion_tokens},
+        })
+
+
+class FakeDocsGitHub:
+    """Fake GitHub transport for docs indexing."""
+
+    def __init__(self, repo: str = "acme/docsrepo", branch: str = "main"):
+        self.repo = repo
+        self.branch = branch
+        self.sha = "sha11111111"
+        self.files: dict[str, tuple[str, str]] = {}   # path -> (blob_sha, text)
+        self.content_requests: list[str] = []
+
+    async def __call__(self, method: str, url: str, headers: dict) -> GhResponse:
+        u = urlparse(url)
+        p = u.path
+        base = f"/repos/{self.repo}"
+        h = {"x-ratelimit-remaining": "4999", "x-ratelimit-limit": "5000", "x-ratelimit-reset": "9999999999"}
+        if p == base:
+            return GhResponse(200, h, {"default_branch": self.branch})
+        if p == f"{base}/branches/{self.branch}":
+            return GhResponse(200, h, {"name": self.branch, "commit": {"sha": self.sha}})
+        if p == f"{base}/git/trees/{self.sha}":
+            tree = [
+                {"path": fp, "type": "blob", "sha": bsha, "size": len(txt.encode())}
+                for fp, (bsha, txt) in self.files.items()
+            ]
+            return GhResponse(200, h, {"tree": tree})
+        prefix = f"{base}/contents/"
+        if p.startswith(prefix):
+            fp = p[len(prefix):]
+            self.content_requests.append(fp)
+            if fp in self.files:
+                _, txt = self.files[fp]
+                return GhResponse(200, h, {"content": base64.b64encode(txt.encode()).decode()})
+            return GhResponse(404, h, {"message": "Not Found"})
+        parse_qs(u.query)
+        return GhResponse(404, h, {"message": "Not Found"})
+
+
+async def _connect_claude(h, monkeypatch, hub: FakeAnthropicHub, key: str = "sk-ant-secretkey-1234"):
+    monkeypatch.setattr(providers, "ANTHROPIC_CLIENT", hub.factory)
+    await h.press("adm:ai:cn:new:anthropic", uid=OWNER)
+    await h.say(key, uid=OWNER)
+    c = await h.ctx.db.fetchone("SELECT * FROM ai_conns WHERE provider='anthropic' ORDER BY id DESC LIMIT 1")
+    m = await h.ctx.db.fetchone(
+        "SELECT * FROM ai_models WHERE conn_id=? AND model='claude-haiku-5-5'", (c["id"],)
+    )
+    return c, m
+
+
+async def _seed_doc_section(h, title: str = "نصب ربات", body: str = "برای نصب از pip استفاده کنید.",
+                            url: str = "https://github.com/acme/repo/blob/main/docs/install.md#نصب-ربات"):
+    sid = await h.ctx.db.execute(
+        "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
+        ("docs/install.md", "b1", "نصب-ربات", title, body, url, 20),
+    )
+    return sid
+
+
+def _rich_str(d: dict) -> str:
+    return json.dumps(d, ensure_ascii=False, default=str)
+
+
+# ---- 1. Connect Claude -----------------------------------------------------------------------------------------------
+async def test_1_connect_claude_encrypts_deletes_and_orders_models(h, monkeypatch):
+    await h.ctx.settings.set("cleanup_inputs", False)   # key must STILL be deleted
+    hub = FakeAnthropicHub()
+    key = "sk-ant-api03-verysecret-9876"
+    c, _ = await _connect_claude(h, monkeypatch, hub, key=key)
+
+    assert c["status"] == "ok"
+    assert c["key_enc"] and c["key_enc"] != key
+    assert key not in c["key_enc"]
+    assert c["key_hint"] == "sk-ant…9876"
+    assert any(n in ("DeleteMessage", "DeleteMessages") for n, _ in h.session.calls), "key message must always be deleted"
+
+    # Recommended Claude models listed first
+    await h.press("adm:ai:sw:m", uid=OWNER)
+    _, rows = h.screen()
+    labels = [b[0] for r in rows for b in r if b[1] and b[1].startswith("adm:ai:pk:m:")]
+    assert len(labels) == 4
+    assert "Haiku 5.5" in labels[0] or "Sonnet 5.5" in labels[0] or "Opus 5.5" in labels[0]
+    assert "Extra Model" in labels[-1]
+
+
+# ---- 2. Connect OpenAI-compatible 401 -> status error ----------------------------------------------------------------
+async def test_2_connect_openai_401_sets_error(h, monkeypatch):
+    oai = FakeOpenAIHub()
+    oai.status_models = 401
+    monkeypatch.setattr(providers, "TRANSPORT", oai.transport)
+
+    await h.press("adm:ai:cn:new:openai", uid=OWNER)
+    await h.say("sk-bad-key-0000", uid=OWNER)
+
+    c = await h.ctx.db.fetchone("SELECT * FROM ai_conns WHERE provider='openai'")
+    assert c["status"] == "error"
+    assert "نامعتبر" in c["last_error"]
+    text, _ = h.screen()
+    assert "❌" in text and "نامعتبر" in text
+
+
+# ---- 3. Non-owner admin perms ----------------------------------------------------------------------------------------
+async def test_3_non_owner_admin_blocked_from_keys_but_can_switch_models(h, monkeypatch):
+    await h.ctx.db.execute("INSERT INTO admins(user_id, role, added_at) VALUES(?, 'admin', 1)", (ADMIN,))
+    hub = FakeAnthropicHub()
+    _, m = await _connect_claude(h, monkeypatch, hub)
+
+    # Admin cannot open connections screen (no screen shown to ADMIN)
+    before = len(h.session.calls)
+    await h.press("adm:ai:cn", uid=ADMIN)
+    shown = [n for n, _ in h.session.calls[before:] if n in ("SendMessage", "EditMessageText")]
+    assert not shown, "admin must not access ai_keys router"
+
+    # Admin CAN open AI home (without 🔌 button) and switch main model
+    await h.press("adm:ai", uid=ADMIN)
+    _, rows = h.screen()
+    cbs = [b[1] for r in rows for b in r]
+    assert "adm:ai:cn" not in cbs
+    assert "adm:ai:sw" in cbs
+
+    await h.press(f"adm:ai:pk:m:{m['id']}", uid=ADMIN)
+    assert h.ctx.settings.get("ai_main") == m["id"]
+
+
+# ---- 4. Role switch + undo -------------------------------------------------------------------------------------------
+async def test_4_role_switch_has_undo_and_restores(h, monkeypatch):
+    hub = FakeAnthropicHub()
+    _, m = await _connect_claude(h, monkeypatch, hub)
+    assert h.ctx.settings.get("ai_main") is None
+
+    await h.press(f"adm:ai:pk:m:{m['id']}", uid=OWNER)
+    assert h.ctx.settings.get("ai_main") == m["id"]
+    _, rows = h.screen()
+    undo_cbs = [b[1] for r in rows for b in r if b[1] and b[1].startswith("adm:undo:")]
+    assert undo_cbs, "undo button must appear after picking main model"
+
+    await h.press(undo_cbs[0], uid=OWNER)
+    assert h.ctx.settings.get("ai_main") is None
+
+
+# ---- 5. Docs indexing ------------------------------------------------------------------------------------------------
+async def test_5_docs_indexing_incremental_and_urls(h):
+    gh = FakeDocsGitHub()
+    gh.files = {
+        "docs/install.md": ("b1", "مقدمه\n\n# نصب ربات\nمتن نصب\n\n## نصب ربات\nتوضیح دوم\n```\n# not a heading\n```\n"),
+        "docs/faq.md": ("b2", "# سوالات متداول\nپاسخ اول\n"),
+    }
+    h.ctx.github.client.transport = gh
+    await h.ctx.settings.set("ai_docs", {"repo": gh.repo, "branch": "main", "path": "docs", "url": ""})
+
+    st = await docs.sync_docs(h.ctx)
+    assert st["files"] == 2
+    assert st["sections"] == 4   # intro + نصب ربات + نصب ربات (dup) + سوالات متداول
+    assert len(gh.content_requests) == 2
+
+    rows = await h.ctx.db.fetchall("SELECT path, anchor, title, url FROM ai_sections ORDER BY path, id")
+    anchors = [r["anchor"] for r in rows if r["path"] == "docs/install.md"]
+    assert "نصب-ربات" in anchors
+    assert "نصب-ربات-1" in anchors
+    assert all("not a heading" not in r["title"] for r in rows)
+    anchored = [r for r in rows if r["path"] == "docs/install.md" and r["anchor"]]
+    assert anchored[0]["url"].startswith(f"https://github.com/{gh.repo}/blob/main/docs/install.md#")
+
+    # Second run with unchanged head sha makes NO content requests
+    gh.content_requests.clear()
+    await docs.sync_docs(h.ctx)
+    assert gh.content_requests == []
+
+    # Changed blob re-reads only that file; deleted file's sections go
+    gh.sha = "sha22222222"
+    gh.files = {"docs/install.md": ("b1_new", "# نصب جدید\nمتن تازه\n")}
+    await h.ctx.settings.set("ai_docs", {
+        "repo": gh.repo, "branch": "main", "path": "docs",
+        "url": "https://docs.example.com/{path}#{anchor}",
+    })
+    st2 = await docs.sync_docs(h.ctx)
+    assert gh.content_requests == ["docs/install.md"]
+    assert st2["files"] == 1
+    rows2 = await h.ctx.db.fetchall("SELECT path, url FROM ai_sections")
+    assert all(r["path"] == "docs/install.md" for r in rows2)
+    assert rows2[0]["url"] == "https://docs.example.com/install#نصب-جدید"
+
+
+# ---- 6. /ask in group -> rich message + Haiku cost -------------------------------------------------------------------
+async def test_6_ask_in_group_sends_rich_with_doc_buttons_and_tracks_cost(h, monkeypatch):
+    await setup_group(h)
+    hub = FakeAnthropicHub()
+    _, m = await _connect_claude(h, monkeypatch, hub)
+    sid = await _seed_doc_section(h)
+    hub.response_text = json.dumps({"found": True, "answer": "با pip نصب کنید.", "sections": [sid]})
+    hub.usage_in = 10000
+    hub.usage_out = 2000
+
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await groups(h.ctx).set(GROUP, ai_on=True)
+
+    await say(h, MEMBER, "/ask چطور نصب کنم؟")
+    assert len(hub.requests) == 1
+    sys_text = hub.requests[0]["system"][0]["text"]
+    assert f'<section id="{sid}"' in sys_text
+    assert "<question>چطور نصب کنم؟</question>" in hub.requests[0]["messages"][0]["content"]
+
+    rich_calls = calls(h, "SendRichMessage")
+    assert len(rich_calls) == 1
+    blob = str(rich_calls[0])
+    assert "نصب ربات" in blob
+    assert "https://github.com/acme/repo/blob/main/docs/install.md" in blob
+
+    # Haiku 5.5 cost: (10000*0.10 + 2000*0.50) / 1e6 = 0.002 USD = 2000 micro
+    row = await h.ctx.db.fetchone("SELECT * FROM ai_usage WHERE chat_id=? AND user_id=?", (GROUP, MEMBER))
+    assert row["questions"] == 1
+    assert row["cost_micro"] == 2000
+
+
+# ---- 7. Reply form of /ask -------------------------------------------------------------------------------------------
+async def test_7_ask_reply_form_and_admins_only_setting(h, monkeypatch):
+    await setup_group(h)
+    hub = FakeAnthropicHub()
+    _, m = await _connect_claude(h, monkeypatch, hub)
+    sid = await _seed_doc_section(h)
+    hub.response_text = json.dumps({"found": True, "answer": "جواب ریپلای", "sections": [sid]})
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await groups(h.ctx).set(GROUP, ai_on=True, ai_reply_ask="admins")
+
+    member_q = gmsg(MEMBER, "چطور کانفیگ کنم؟")
+    # MEMBER trying reply /ask when ai_reply_ask == "admins" -> notice, no request
+    await say(h, MEMBER, "/ask", reply_to=member_q)
+    assert len(hub.requests) == 0
+    assert any("فقط مدیران" in t for t in private_to(h, MEMBER))
+
+    # ADMIN replying /ask -> answers MEMBER's question as reply to MEMBER's message
+    await say(h, ADMIN, "/ask توضیح کوتاه", reply_to=member_q)
+    assert len(hub.requests) == 1
+    user_msg = hub.requests[0]["messages"][0]["content"]
+    assert "<question>چطور کانفیگ کنم؟</question>" in user_msg
+    assert "<context>توضیح کوتاه</context>" in user_msg
+    rc = calls(h, "SendRichMessage")[-1]
+    assert rc["reply_parameters"]["message_id"] == member_q.message_id
+
+
+# ---- 8. Rich refused -> plain message with inline URL buttons --------------------------------------------------------
+async def test_8_rich_refused_falls_back_to_plain_with_url_buttons(h, monkeypatch):
+    await setup_group(h)
+    h.session.reject_rich = True
+    hub = FakeAnthropicHub()
+    _, m = await _connect_claude(h, monkeypatch, hub)
+    sid = await _seed_doc_section(h)
+    hub.response_text = json.dumps({"found": True, "answer": "پاسخ ساده", "sections": [sid]})
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await groups(h.ctx).set(GROUP, ai_on=True)
+
+    await say(h, ADMIN, "/ask نصب؟")
+    plain_msgs = [d for d in calls(h, "SendMessage") if d.get("chat_id") == GROUP and "پاسخ ساده" in d.get("text", "")]
+    assert len(plain_msgs) == 1
+    kbd = plain_msgs[0]["reply_markup"]["inline_keyboard"]
+    assert any("install.md" in (b.get("url") or "") for row in kbd for b in row)
+
+
+# ---- 9. found:false, invalid JSON, refusal ---------------------------------------------------------------------------
+async def test_9_not_found_invalid_json_and_refusal(h, monkeypatch):
+    await setup_group(h)
+    hub = FakeAnthropicHub()
+    _, m = await _connect_claude(h, monkeypatch, hub)
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await groups(h.ctx).set(GROUP, ai_on=True)
+
+    # found: false -> not found + support button
+    hub.response_text = '{"found": false, "answer": "", "sections": []}'
+    await say(h, ADMIN, "/ask هوا چطوره؟")
+    rc = _rich_str(calls(h, "SendRichMessage")[-1])
+    assert "در داکیومنت پیدا نکردم" in rc
+    assert "t.me/testbot?start=support" in rc
+
+    # invalid JSON -> whole text used, no doc buttons
+    hub.response_text = "این یک پاسخ متنی بدون جی‌سون است"
+    await say(h, ADMIN, "/ask توضیح بده")
+    rc2 = _rich_str(calls(h, "SendRichMessage")[-1])
+    assert "این یک پاسخ متنی بدون جی‌سون است" in rc2
+    assert "start=support" not in rc2
+
+    # Claude refusal -> not found
+    hub.stop_reason = "refusal"
+    hub.response_text = ""
+    await say(h, ADMIN, "/ask ممنوع")
+    rc3 = _rich_str(calls(h, "SendRichMessage")[-1])
+    assert "در داکیومنت پیدا نکردم" in rc3
+
+
+# ---- 10. Main fails (500) -> backup answers + owner notified once ----------------------------------------------------
+async def test_10_main_fails_backup_answers_and_owner_notified_once(h, monkeypatch):
+    await setup_group(h)
+    hub = FakeAnthropicHub()
+    _, m_main = await _connect_claude(h, monkeypatch, hub)
+
+    oai = FakeOpenAIHub()
+    monkeypatch.setattr(providers, "TRANSPORT", oai.transport)
+    await h.press("adm:ai:cn:new:openai", uid=OWNER)
+    await h.say("sk-openai-backup-1111", uid=OWNER)
+    m_bak = await h.ctx.db.fetchone("SELECT * FROM ai_models WHERE model='gpt-4o-mini'")
+
+    await h.ctx.settings.set("ai_main", m_main["id"])
+    await h.ctx.settings.set("ai_backup", m_bak["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await groups(h.ctx).set(GROUP, ai_on=True)
+
+    hub.create_error = _mk_anthropic_err(anthropic.InternalServerError, 500, "down")
+
+    await say(h, ADMIN, "/ask تست یک")
+    await say(h, ADMIN, "/ask تست دو")
+
+    # Backup answered both
+    usage_bak = await h.ctx.db.fetchone("SELECT * FROM ai_usage WHERE model_id=?", (m_bak["id"],))
+    assert usage_bak["questions"] == 2
+    # Owner notified once (rate limited to 1/hour)
+    owner_alerts = [
+        d for d in calls(h, "SendMessage")
+        if d.get("chat_id") == OWNER and "پشتیبان پاسخ داد" in d.get("text", "")
+    ]
+    assert len(owner_alerts) == 1
+
+
+# ---- 11. Budget cap & 80% warning ------------------------------------------------------------------------------------
+async def test_11_budget_cap_and_80_percent_warning(h, monkeypatch):
+    await setup_group(h)
+    hub = FakeAnthropicHub()
+    _, m = await _connect_claude(h, monkeypatch, hub)
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await h.ctx.settings.set("ai_day_usd", 0.01)
+    await groups(h.ctx).set(GROUP, ai_on=True)
+
+    # 85% of $0.01 = $0.0085 -> 85,000 input tokens at $0.10/1M = $0.0085
+    hub.usage_in = 85000
+    hub.usage_out = 0
+    hub.response_text = '{"found": true, "answer": "بله", "sections": []}'
+    await say(h, ADMIN, "/ask اول")
+    warns = [d for d in calls(h, "SendMessage") if d.get("chat_id") == OWNER and "۸۰٪" in d.get("text", "")]
+    assert len(warns) == 1
+
+    # Next call pushes past $0.01 -> 100% alert
+    hub.usage_in = 20000
+    await say(h, ADMIN, "/ask دوم")
+    assert len(hub.requests) == 2
+
+    # Third call blocked by daily cap -> no API request, cap notice
+    await say(h, ADMIN, "/ask سوم")
+    assert len(hub.requests) == 2
+    assert "سقف استفاده‌ی امروز تمام شده" in _rich_str(calls(h, "SendRichMessage")[-1])
+
+
+# ---- 12. Per-member cooldown and daily limit (admin exempt) ----------------------------------------------------------
+async def test_12_member_cooldown_and_daily_limit_admin_exempt(h, monkeypatch):
+    await setup_group(h)
+    hub = FakeAnthropicHub()
+    _, m = await _connect_claude(h, monkeypatch, hub)
+    hub.response_text = '{"found": true, "answer": "باشه", "sections": []}'
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await groups(h.ctx).set(GROUP, ai_on=True, ai_cooldown=60, ai_user_daily=1)
+
+    await say(h, MEMBER, "/ask سؤال ۱")
+    assert len(hub.requests) == 1
+    # Immediate second question -> cooldown blocks
+    await say(h, MEMBER, "/ask سؤال ۲")
+    assert len(hub.requests) == 1
+    assert any("ثانیه دیگر" in t for t in private_to(h, MEMBER))
+
+    # Clear cooldown; daily limit (1) now blocks MEMBER
+    group_ai._COOLDOWNS.clear()
+    await say(h, MEMBER, "/ask سؤال ۳")
+    assert len(hub.requests) == 1
+    assert any("سقف سؤال روزانه" in t for t in private_to(h, MEMBER))
+
+    # Admin is exempt from both cooldown and daily limit
+    await say(h, ADMIN, "/ask ادمین ۱")
+    await say(h, ADMIN, "/ask ادمین ۲")
+    assert len(hub.requests) == 3
+
+
+# ---- 13. Mention & reply-to-AI triggers + quick replies untouched ----------------------------------------------------
+async def test_13_mention_reply_triggers_and_quick_replies_still_work(h, monkeypatch):
+    await setup_group(h)
+    hub = FakeAnthropicHub()
+    _, m = await _connect_claude(h, monkeypatch, hub)
+    hub.response_text = '{"found": true, "answer": "جواب اول", "sections": []}'
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await groups(h.ctx).set(GROUP, ai_on=True, ai_mention=True, ai_reply=True, ai_cooldown=0)
+
+    # Register a quick reply
+    await say(h, ADMIN, "/save سلام علیک سلام!")
+
+    # Mention triggers AI
+    ent = [MessageEntity(type="mention", offset=0, length=8)]
+    await say(h, ADMIN, "@testbot نصب چطوریه؟", entities=ent)
+    assert len(hub.requests) == 1
+    assert "نصب چطوریه؟" in hub.requests[0]["messages"][0]["content"]
+
+    # Record message_id of the bot's AI answer and reply to it
+    ans_row = await h.ctx.db.fetchone("SELECT message_id FROM ai_answers WHERE chat_id=? ORDER BY ts DESC LIMIT 1", (GROUP,))
+    assert ans_row is not None
+    bot_ans_msg = gmsg(99, "جواب اول")
+    bot_ans_msg = bot_ans_msg.model_copy(update={"message_id": ans_row["message_id"]})
+    await say(h, ADMIN, "توضیح بیشتر بده", reply_to=bot_ans_msg)
+    assert len(hub.requests) == 2
+    assert "<context>جواب اول</context>" in hub.requests[1]["messages"][0]["content"]
+
+    # Normal message still triggers quick reply
+    await say(h, MEMBER, "#سلام")
+    assert any("علیک سلام" in d.get("text", "") for d in calls(h, "SendMessage"))
+
+    # With ai_mention=False and ai_reply=False, neither triggers
+    await groups(h.ctx).set(GROUP, ai_mention=False, ai_reply=False)
+    await say(h, ADMIN, "@testbot دوباره", entities=ent)
+    await say(h, ADMIN, "باز هم", reply_to=bot_ans_msg)
+    assert len(hub.requests) == 2
+
+
+# ---- 14. Group AI section toggles + history --------------------------------------------------------------------------
+async def test_14_group_ai_section_toggles_and_history(h):
+    await setup_group(h)
+    await h.press(f"adm:g:{GROUP}:ai", uid=OWNER)
+    text, _ = h.screen()
+    assert "هوش مصنوعی" in text
+
+    await h.press(f"adm:gs:{GROUP}:ai_on:t", uid=OWNER)
+    assert await groups(h.ctx).get(GROUP, "ai_on") is True
+
+    hist = await h.ctx.db.fetchall("SELECT * FROM setting_history WHERE scope=?", (f"g:{GROUP}",))
+    assert any("ai_on" in r["new"] for r in hist)
+
+
+# ---- 15. Crawl from adm:ai -------------------------------------------------------------------------------------------
+async def test_15_crawl_ai_panel(h, monkeypatch):
+    await setup_group(h)
+    hub = FakeAnthropicHub()
+    c, m = await _connect_claude(h, monkeypatch, hub)
+    await h.ctx.settings.set("ai_main", m["id"])
+
+    skip = re.compile(r":delok$|:test$|:redetect$|:sync$|:nokey$")
+    seen = await crawl(h, OWNER, ["adm:ai"], skip, limit=200)
+    for expected in ("adm:ai:sw", "adm:ai:cn", "adm:ai:cn:new", f"adm:ai:cn:{c['id']}", "adm:ai:kb",
+                     "adm:ai:rl", "adm:ai:gr", "adm:ai:$", "adm:ai:t"):
+        assert expected in seen, expected
+
+
+# ---- 16. Decrypt failure -> rekey + home warning + skipped -----------------------------------------------------------
+async def test_16_decrypt_failure_marks_rekey_and_warns(h, monkeypatch):
+    await setup_group(h)
+    hub = FakeAnthropicHub()
+    c, m = await _connect_claude(h, monkeypatch, hub)
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+
+    # Delete secret.key to simulate restoring backup on a new server
+    kp = crypto.key_file_path(h.ctx.config)
+    assert kp.is_file()
+    kp.unlink()
+
+    # Opening home screen detects rekey and shows warning
+    await h.press("adm:ai", uid=OWNER)
+    text, _ = h.screen()
+    assert "دوباره وارد شود" in text
+    row = await h.ctx.db.fetchone("SELECT status FROM ai_conns WHERE id=?", (c["id"],))
+    assert row["status"] == "rekey"
+
+    # Answering skips the rekey connection without calling provider
+    await groups(h.ctx).set(GROUP, ai_on=True)
+    await say(h, ADMIN, "/ask تست")
+    assert len(hub.requests) == 0
+
+
+# ---- §5.1 Tests: claude_gw URL norm, auth auto-detect, output_config retry, models fallback, mismatch, unpriced -----
+async def test_5_1_claude_gw_url_normalization_and_bearer_autodetect(h, monkeypatch):
+    hub = FakeAnthropicHub()
+    hub.auth_mode = "bearer"   # x-api-key fails 401, Bearer works
+    monkeypatch.setattr(providers, "ANTHROPIC_CLIENT", hub.factory)
+
+    await h.press("adm:ai:cn:new:claude_gw", uid=OWNER)
+    await h.say("https://gw.example.com/v1/", uid=OWNER)
+    await h.say("gw-token-abcdef1234", uid=OWNER)
+
+    c = await h.ctx.db.fetchone("SELECT * FROM ai_conns WHERE provider='claude_gw'")
+    assert c["status"] == "ok"
+    assert c["base_url"] == "https://gw.example.com"   # /v1/ stripped
+    opts = json.loads(c["opts"])
+    assert opts["auth"] == "bearer"
+
+    # Gateway models must have NULL prices
+    m = await h.ctx.db.fetchone("SELECT * FROM ai_models WHERE conn_id=? AND model='claude-haiku-5-5'", (c["id"],))
+    assert m["price_in"] is None and m["price_out"] is None
+
+    # Subsequent completion uses auth_token
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await setup_group(h)
+    await groups(h.ctx).set(GROUP, ai_on=True)
+    hub.inits.clear()
+    await say(h, ADMIN, "/ask سلام")
+    assert hub.inits[-1].get("auth_token") == "gw-token-abcdef1234"
+    assert "api_key" not in hub.inits[-1]
+
+
+async def test_5_1_gateway_rejects_output_config_retries_and_remembers(h, monkeypatch):
+    await setup_group(h)
+    hub = FakeAnthropicHub()
+    hub.reject_output_config = True
+    c, m = await _connect_claude(h, monkeypatch, hub)
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await groups(h.ctx).set(GROUP, ai_on=True)
+
+    # First question: 1 rejected attempt + 1 retry without output_config -> answered
+    await say(h, ADMIN, "/ask سؤال ۱")
+    assert len(hub.requests) == 2
+    assert "output_config" in hub.requests[0]
+    assert "output_config" not in hub.requests[1]
+    assert "نصب با pip" in str(calls(h, "SendRichMessage")[-1])
+
+    # Next question: sent directly without output_config (1 request only)
+    hub.requests.clear()
+    await say(h, ADMIN, "/ask سؤال ۲")
+    assert len(hub.requests) == 1
+    assert "output_config" not in hub.requests[0]
+
+
+async def test_5_1_models_list_failure_falls_back_and_manual_model_add(h, monkeypatch):
+    hub = FakeAnthropicHub()
+    hub.models_error = _mk_anthropic_err(anthropic.NotFoundError, 404, "no models endpoint")
+    monkeypatch.setattr(providers, "ANTHROPIC_CLIENT", hub.factory)
+
+    await h.press("adm:ai:cn:new:claude_gw", uid=OWNER)
+    await h.say("https://gw.example.com", uid=OWNER)
+    await h.say("gw-key-1234567890", uid=OWNER)
+
+    c = await h.ctx.db.fetchone("SELECT * FROM ai_conns WHERE provider='claude_gw'")
+    assert c["status"] == "ok"
+    models = await h.ctx.db.fetchall("SELECT model FROM ai_models WHERE conn_id=?", (c["id"],))
+    assert {r["model"] for r in models} == {"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"}
+
+    # Manual model add works and validates
+    await h.press(f"adm:ai:cn:{c['id']}:addm", uid=OWNER)
+    await h.say("invalid model with spaces!", uid=OWNER)
+    assert await h.ctx.db.scalar("SELECT 1 FROM ai_models WHERE model='invalid model with spaces!'") is None
+
+    await h.press(f"adm:ai:cn:{c['id']}:addm", uid=OWNER)
+    await h.say("my-custom/claude:v1", uid=OWNER)
+    assert await h.ctx.db.scalar("SELECT 1 FROM ai_models WHERE model='my-custom/claude:v1'") == 1
+
+
+async def test_5_1_model_mismatch_warns_without_blocking(h, monkeypatch):
+    await setup_group(h)
+    hub = FakeAnthropicHub()
+    hub.response_model = "gpt-3.5-turbo"
+    c, m = await _connect_claude(h, monkeypatch, hub)
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await groups(h.ctx).set(GROUP, ai_on=True)
+
+    await say(h, ADMIN, "/ask تست مدل")
+    # Answer still delivered
+    assert "نصب با pip" in str(calls(h, "SendRichMessage")[-1])
+    # Warning stored and shown on home screen
+    row = await h.ctx.db.fetchone("SELECT last_error FROM ai_conns WHERE id=?", (c["id"],))
+    assert "مدل درخواستی" in row["last_error"] and "gpt-3.5-turbo" in row["last_error"]
+    await h.press("adm:ai", uid=OWNER)
+    assert "gpt-3.5-turbo" in h.screen()[0]
+
+
+async def test_5_1_unpriced_daily_cap_blocks(h, monkeypatch):
+    await setup_group(h)
+    oai = FakeOpenAIHub()
+    monkeypatch.setattr(providers, "TRANSPORT", oai.transport)
+    await h.press("adm:ai:cn:new:openai", uid=OWNER)
+    await h.say("sk-oai-1234567890", uid=OWNER)
+    m = await h.ctx.db.fetchone("SELECT * FROM ai_models WHERE model='gpt-4o-mini'")
+    assert m["price_in"] is None
+
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await h.ctx.settings.set("ai_unpriced_daily", 1)
+    await groups(h.ctx).set(GROUP, ai_on=True)
+
+    await say(h, ADMIN, "/ask ۱")
+    chat_calls = [c for c in oai.calls if c[1].endswith("/chat/completions")]
+    assert len(chat_calls) == 1
+
+    await say(h, ADMIN, "/ask ۲")
+    chat_calls2 = [c for c in oai.calls if c[1].endswith("/chat/completions")]
+    assert len(chat_calls2) == 1
+    assert "سقف استفاده‌ی امروز تمام شده" in _rich_str(calls(h, "SendRichMessage")[-1])

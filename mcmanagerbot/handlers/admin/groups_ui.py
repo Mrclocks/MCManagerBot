@@ -67,6 +67,15 @@ SPEC: dict[str, tuple] = {
     "private_notices": ("toggle", "🙈 پیام خطا فقط برای خود شخص", None,
                         "پیام‌هایی مثل «این دستور فقط برای مدیران است» را فقط همان شخص می‌بیند (اگر تلگرام اجازه ندهد، "
                         "بعد از یک دقیقه پاک می‌شوند)."),
+    "ai_on": ("toggle", "🧠 پاسخ هوش مصنوعی", None, "پاسخ خودکار به سؤال‌ها از روی داکیومنت پروژه در این گروه."),
+    "ai_mention": ("toggle", "📣 جواب به منشن", None, "با منشن کردن @ربات و نوشتن سؤال، ربات پاسخ دهد."),
+    "ai_reply": ("toggle", "↪️ جواب به ریپلای روی جواب ربات", None,
+                 "ریپلای روی پاسخ هوش مصنوعی ربات به‌عنوان سؤال بعدی در نظر گرفته شود."),
+    "ai_reply_ask": ("cycle", "↩️ /ask روی پیام دیگران", {"all": "👥 همه", "admins": "👮 فقط مدیران"},
+                     "چه کسی می‌تواند با ریپلای /ask روی پیام دیگری از ربات بخواهد جواب دهد."),
+    "ai_user_daily": ("num", "🔢 سؤال روزانه‌ی هر نفر", (1, 500), "حداکثر سؤال هر عضو در روز (مدیران نامحدودند)."),
+    "ai_cooldown": ("dur", "⏳ فاصله‌ی دو سؤال", (0, 10, 30, 60, 300, 900),
+                    "حداقل فاصله بین دو سؤال یک عضو (مدیران معاف‌اند)."),
 }
 
 # section -> (title, keys, description)
@@ -79,6 +88,8 @@ SECTIONS: dict[str, tuple[str, tuple[str, ...], str]] = {
     "r": ("📜 قوانین", ("rules_rich",), ""),
     "d": ("🎨 نمایش پیام‌ها", ("help_rich", "private_notices", "clean_commands"),
           "متن پیام‌ها (اخطار، بن، کپچا و …) و دکمه‌هایشان در فهرست گروه‌ها ← «✍️ متن‌ها و دکمه‌های گروه» ویرایش می‌شوند."),
+    "ai": ("🧠 هوش مصنوعی", ("ai_on", "ai_mention", "ai_reply", "ai_reply_ask", "ai_user_daily", "ai_cooldown"),
+           "تنظیمات کلی، مدل‌ها و داکیومنت در «⚙️ تنظیمات ← 🧠 هوش مصنوعی» هستند."),
 }
 # where each key lives (for "back" after typing a value); "locks" = the locks screen
 SECTION_OF = {k: sec for sec, (_, keys, _) in SECTIONS.items() for k in keys} | {"lock_notice": "locks"}
@@ -90,8 +101,8 @@ SHOWN_IF = {
     "bl_time": lambda c: c["blocklist_mode"] in ("ban", "mute"),
     "captcha_time": lambda c: c["captcha_on"],
 }
-ZERO = {"warn_expire": "هرگز", "newbie_time": "خاموش", "clean_commands": "خاموش"}     # a 0 duration means...
-MAX_DUR = {"captcha_time": 86400, "clean_commands": 86400}
+ZERO = {"warn_expire": "هرگز", "newbie_time": "خاموش", "clean_commands": "خاموش", "ai_cooldown": "بدون فاصله"}     # a 0 duration means...
+MAX_DUR = {"captcha_time": 86400, "clean_commands": 86400, "ai_cooldown": 3600}
 
 
 def visible(keys, conf: dict) -> list[str]:
@@ -234,6 +245,7 @@ async def group_screen(event, ctx: AppContext, cid: int) -> None:
             [ab(f"✅ مورد اعتماد ({trusted})", f"adm:ga:{cid}"), ab("🎨 نمایش پیام‌ها", f"{b}:d")],
             [ab(f"🐙 گیت‌هاب ({github})", f"adm:ghg:{cid}"),
              ab("📒 کانال گزارش" + (" ✅" if conf.get("log_chat") else ""), f"adm:glog:{cid}")],
+            [ab("🧠 هوش مصنوعی" + (" 🟢" if conf.get("ai_on") else ""), f"{b}:ai")],
             [ab("🛡 پروفایل آماده", f"adm:gp:{cid}"), ab("🧪 آزمایش قوانین", f"adm:gt:{cid}")],
             [ab("📜 تاریخچه", f"adm:gy:{cid}"), ab("📋 کپی از گروه دیگر", f"adm:gcp:{cid}")],
             [ab("🗑 حذف کامل گروه", f"{b}:del"), ab("🔙 بازگشت", "adm:gr")]]
@@ -285,7 +297,7 @@ async def cb_group(cb: CallbackQuery, ctx: AppContext) -> None:
     await group_screen(cb, ctx, int(cb.data.split(":")[2]))
 
 
-@router.callback_query(F.data.regexp(r"^adm:g:-?\d+:(w|c|wr|f|bl|r|d)$"))
+@router.callback_query(F.data.regexp(r"^adm:g:-?\d+:(w|c|wr|f|bl|r|d|ai)$"))
 async def cb_section(cb: CallbackQuery, ctx: AppContext) -> None:
     _, _, cid, sec = cb.data.split(":")
     await section_screen(cb, ctx, int(cid), sec)

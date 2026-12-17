@@ -614,8 +614,8 @@ async def test_panel_lists_groups_and_every_button_works(h):
     skip = re.compile(r":delok$|:resetok$|:pv$")
     seen = await crawl(h, OWNER, [f"adm:g:{GROUP}", "adm:gq:0"], skip, limit=400)
     for prefix in (f"adm:gs:{GROUP}:warn_limit", f"adm:gl:{GROUP}", f"adm:ge:{GROUP}:welcome", f"adm:gb:{GROUP}:add",
-                   "adm:gqi:", "adm:gqs:", "adm:gqb:", "adm:gqk:", f"adm:gp:{GROUP}:strict:ok", f"adm:gt:{GROUP}:m",
-                   f"adm:gy:{GROUP}", "adm:undo:"):
+                   f"adm:g:{GROUP}:ai", "adm:gqi:", "adm:gqs:", "adm:gqb:", "adm:gqk:",
+                   f"adm:gp:{GROUP}:strict:ok", f"adm:gt:{GROUP}:m", f"adm:gy:{GROUP}", "adm:undo:"):
         assert any(c.startswith(prefix) for c in seen), prefix
     assert await h.ctx.db.scalar("SELECT 1 FROM groups WHERE chat_id=?", (GROUP,)), "nothing was deleted"
 

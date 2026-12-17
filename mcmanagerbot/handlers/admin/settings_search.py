@@ -3,7 +3,6 @@ settings categories and their screens, the locks and every editable text and but
 several groups are managed asks which group first."""
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 
 from aiogram import F, Router
@@ -11,7 +10,8 @@ from aiogram.types import CallbackQuery
 
 from ...context import AppContext
 from ...core.buttons import BTN_DEFS
-from ...core.htmlutil import esc, plain
+from ...core.htmlutil import esc
+from ...core.textnorm import norm
 from ...core.texts import TEXT_DEFS
 from ...ui import ab, kb, show
 from .categories import CATEGORIES, SETTING_META, SETTINGS
@@ -29,14 +29,6 @@ class Entry:
     words: str          # what a query is matched against (normalized)
     target: str         # the screen; "{cid}" = a group chosen when needed
     perm: str | None
-
-
-_ARABIC = str.maketrans({"ي": "ی", "ك": "ک", "‌": " ", "ـ": "", "أ": "ا", "إ": "ا", "ة": "ه"})
-
-
-def norm(text: str) -> str:
-    text = plain(text or "").translate(_ARABIC).casefold()
-    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", text)).strip()
 
 
 def _short(label: str) -> str:
@@ -83,6 +75,12 @@ def _build() -> list[Entry]:
         add(label, "👥 گروه", words, target, "settings")
     add("👥 گروه‌ها", "⚙️ تنظیمات", "گروه group", "adm:gr", "settings")
     add("🐙 گیت‌هاب", "⚙️ تنظیمات", "github repo", "adm:gh", "settings")
+    add("🧠 هوش مصنوعی", "⚙️ تنظیمات", "هوش مصنوعی AI مدل کلید api claude gemini سقف هزینه داکیومنت قوانین", "adm:ai", "settings")
+    add("🔁 تعویض مدل هوش مصنوعی", "🧠 هوش مصنوعی", "AI مدل claude gemini openai پشتیبان اصلی", "adm:ai:sw", "settings")
+    add("🔌 اتصال‌های هوش مصنوعی", "🧠 هوش مصنوعی", "AI کلید api claude gemini openai deepseek ollama", "adm:ai:cn", "ai_keys")
+    add("📚 داکیومنت هوش مصنوعی", "🧠 هوش مصنوعی", "AI داکیومنت docs github", "adm:ai:kb", "settings")
+    add("📜 قوانین هوش مصنوعی", "🧠 هوش مصنوعی", "AI قوانین rules", "adm:ai:rl", "settings")
+    add("💰 سقف هزینه‌ی هوش مصنوعی", "🧠 هوش مصنوعی", "AI سقف هزینه بودجه budget قیمت", "adm:ai:$", "settings")
     add("⚡️ پاسخ‌های آماده", "⚙️ تنظیمات", "canned پاسخ آماده", "adm:cn", "support")
     for key, d in TEXT_DEFS.items():
         add(f"✍️ {d.title}", "🎨 ظاهر › ✍️ متن‌ها", key, f"adm:tx:{key}", "settings")

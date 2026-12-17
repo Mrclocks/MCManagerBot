@@ -15,6 +15,7 @@ _PERMS: dict[str, set[str]] = {
     "admins": {"owner"},                        # manage admins
     "backup": {"owner"},
     "github_token": {"owner"},                  # the GitHub token (it can read private repositories)
+    "ai_keys": {"owner"},                       # AI provider connections, API keys, model prices, money caps
 }
 
 

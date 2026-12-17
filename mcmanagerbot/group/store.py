@@ -49,6 +49,12 @@ DEFAULT_CONF: dict[str, Any] = {
     "last_error": "",             # the latest message the bot could not send in this group (shown in the panel)
     "log_chat": None,             # channel / group the moderation log is written to (modlog.py); None = no log
     "log_title": "",              # its title when it was set (for the panel)
+    "ai_on": False,               # answer questions in this group
+    "ai_mention": True,           # @bot question
+    "ai_reply": True,             # a reply to one of the bot's AI answers is a follow-up question
+    "ai_reply_ask": "all",        # who may use /ask as a reply to someone else's message: "all" | "admins"
+    "ai_user_daily": 20,          # questions per member per day (admins unlimited)
+    "ai_cooldown": 30,            # seconds between two questions of the same member (admins exempt)
 }
 STRIKE_WINDOW = 86400             # a strike older than this is forgotten (the count starts again)
 CACHE_TTL = 120                   # seconds the blocklist / quick replies of a group are kept in memory
@@ -57,10 +63,11 @@ SEEN_EVERY = 6 * 3600             # a member's name is written again at most thi
 
 # every table that belongs to one group (a group's quick replies with chat_id NULL belong to all groups)
 TABLES = ("groups", "group_members", "group_warns", "group_replies", "group_blocklist", "group_captcha",
-          "group_reply_off", "group_strikes", "group_approved", "gban_hits", "gh_subs", "gh_msgs", "tracked")
+          "group_reply_off", "group_strikes", "group_approved", "gban_hits", "gh_subs", "gh_msgs", "tracked",
+          "ai_answers")
 # rows that name a message of the group: a supergroup numbers its messages from 1 again, so after a migration these
 # would point at other (newer) messages of the new chat - they are dropped instead of moved
-MESSAGE_TABLES = ("tracked", "gh_msgs")
+MESSAGE_TABLES = ("tracked", "gh_msgs", "ai_answers")
 
 
 class Groups:

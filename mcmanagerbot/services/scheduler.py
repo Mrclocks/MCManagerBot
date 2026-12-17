@@ -86,6 +86,11 @@ async def scheduled_broadcast(bot: Bot, ctx: AppContext, now: int) -> None:
     await run_scheduled(bot, ctx, now)
 
 
+async def ai_docs(bot: Bot, ctx: AppContext, now: int) -> None:
+    from ..ai.docs import scheduler_step
+    await scheduler_step(bot, ctx, now)
+
+
 STEPS = (
     ("captchas", captchas),
     ("expire_payreqs", expire_payreqs),
@@ -95,6 +100,7 @@ STEPS = (
     ("snoozed", snoozed),
     ("backup", daily_backup),
     ("broadcast", scheduled_broadcast),
+    ("ai_docs", ai_docs),
 )
 LAST_TICK = {"at": 0}                # when the scheduler last ran (the health page shows it)
 
