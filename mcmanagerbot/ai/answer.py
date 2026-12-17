@@ -182,9 +182,11 @@ async def answer(
     system = f"{FIXED_RULES}\n\nAdditional rules:\n{admin_rules}"
     sections, _ = await docs.retrieve_sections(ctx, f"{question}\n{context}".strip())
     cached_prefix = docs.format_sections(sections) if sections else "(No documentation sections indexed yet.)"
-    user_block = f"<question>{question}</question>"
+    safe_q = (question or "").replace("<", "&lt;").replace(">", "&gt;")
+    user_block = f"<question>{safe_q}</question>"
     if context and context.strip():
-        user_block += f"\n<context>{context.strip()}</context>"
+        safe_ctx = context.strip().replace("<", "&lt;").replace(">", "&gt;")
+        user_block += f"\n<context>{safe_ctx}</context>"
 
     last_err: str | None = None
     main_err: str | None = None

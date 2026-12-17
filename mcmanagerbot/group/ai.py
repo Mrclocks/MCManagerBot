@@ -119,6 +119,9 @@ async def _is_ai_answer(ctx: AppContext, chat_id: int, message_id: int) -> bool:
     ) is not None
 
 
+MIN_PASSIVE_WORDS = 3
+
+
 async def _serve(
     msg: Message,
     ctx: AppContext,
@@ -127,6 +130,7 @@ async def _serve(
     context: str,
     reply_to: int,
     thread_id: int | None,
+    passive: bool = False,
 ) -> None:
     conf = await groups(ctx).conf(msg.chat.id)
     is_adm = await sender_is_admin(msg)
@@ -138,12 +142,14 @@ async def _serve(
             now_m = time.monotonic()
             last_m = _COOLDOWNS.get((msg.chat.id, uid), -1e9)
             if now_m - last_m < cd:
-                rem = max(1, int(cd - (now_m - last_m)))
-                await notice(msg, f"⏳ لطفاً {rem} ثانیه دیگر دوباره بپرسید.")
+                if not passive:
+                    rem = max(1, int(cd - (now_m - last_m)))
+                    await notice(msg, f"⏳ لطفاً {rem} ثانیه دیگر دوباره بپرسید.")
                 return
         daily = int(conf.get("ai_user_daily") or 0)
         if daily > 0 and await budget.user_today(ctx, msg.chat.id, uid) >= daily:
-            await notice(msg, f"🔢 سقف سؤال روزانه‌ی شما در این گروه ({daily} سؤال) تمام شده است.")
+            if not passive:
+                await notice(msg, f"🔢 سقف سؤال روزانه‌ی شما در این گروه ({daily} سؤال) تمام شده است.")
             return
         if cd > 0:
             _COOLDOWNS[(msg.chat.id, uid)] = time.monotonic()
@@ -236,20 +242,20 @@ async def handle_passive(msg: Message, ctx: AppContext) -> bool:
 
     thread_id = msg.message_thread_id if msg.is_topic_message else None
 
-    # 1. Reply to one of the bot's AI answers
+    # 1. Reply to one of the bot's AI answers (ignore short replies like "ممنون" / "👍")
     r = msg.reply_to_message
     if r is not None and not r.forum_topic_created and conf.get("ai_reply"):
-        if await _is_ai_answer(ctx, msg.chat.id, r.message_id):
+        if len(body.split()) >= MIN_PASSIVE_WORDS and await _is_ai_answer(ctx, msg.chat.id, r.message_id):
             prev = (r.text or r.caption or "").strip()
-            await _serve(msg, ctx, question=body, context=prev, reply_to=msg.message_id, thread_id=thread_id)
+            await _serve(msg, ctx, question=body, context=prev, reply_to=msg.message_id, thread_id=thread_id, passive=True)
             return True
 
-    # 2. Mention of the bot
+    # 2. Mention of the bot (ignore very short mentions)
     if conf.get("ai_mention"):
         uname = await bot_username(msg.bot)
         q = _strip_mention(msg, uname)
-        if q:
-            await _serve(msg, ctx, question=q, context="", reply_to=msg.message_id, thread_id=thread_id)
+        if q and len(q.split()) >= MIN_PASSIVE_WORDS:
+            await _serve(msg, ctx, question=q, context="", reply_to=msg.message_id, thread_id=thread_id, passive=True)
             return True
 
     return False

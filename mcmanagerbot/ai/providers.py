@@ -302,8 +302,8 @@ def _extract_openrouter_price(item: dict) -> tuple[float | None, float | None]:
         return None, None
 
 
-async def fetch_models(conn_row, *, api_key: str = "", db=None) -> list[ModelInfo]:
-    """Fetch available models (with optional pricing/recommended metadata)."""
+async def fetch_models(conn_row, *, api_key: str = "", db=None) -> tuple[list[ModelInfo], bool]:
+    """Fetch available models. Returns (models, used_fallback)."""
     provider = conn_row["provider"]
     pdef = PROVIDERS.get(provider)
     kind = pdef.kind if pdef else "openai"
@@ -318,15 +318,17 @@ async def fetch_models(conn_row, *, api_key: str = "", db=None) -> list[ModelInf
             items = list(getattr(page, "data", None) or page or [])
         except Exception as e:
             err = _map_anthropic_error(e)
-            if err.kind == "auth":
+            # Only fall back when the gateway lacks a models endpoint (4xx bad_request / 404);
+            # auth, network, server, rate, and quota errors must fail loudly.
+            if err.kind != "bad_request":
                 raise err
             opts["models_api"] = False
             await _save_opts(db, conn_id, opts)
-            return _fallback_claude_models(is_gw=is_gw)
+            return _fallback_claude_models(is_gw=is_gw), True
         if not items:
             opts["models_api"] = False
             await _save_opts(db, conn_id, opts)
-            return _fallback_claude_models(is_gw=is_gw)
+            return _fallback_claude_models(is_gw=is_gw), True
         out: list[ModelInfo] = []
         seen: set[str] = set()
         for it in items:
@@ -336,9 +338,8 @@ async def fetch_models(conn_row, *, api_key: str = "", db=None) -> list[ModelInf
             seen.add(mid)
             disp = getattr(it, "display_name", None) or (it.get("display_name") if isinstance(it, dict) else "") or mid
             out.append(_claude_model_info(mid, disp, is_gw=is_gw))
-        # Ensure known Claude models appear if returned, sorted recommended first
         out.sort(key=lambda m: (0 if m.recommended else 1, m.label))
-        return out
+        return out, False
 
     # OpenAI-compatible
     url = _effective_url(conn_row)
@@ -365,13 +366,26 @@ async def fetch_models(conn_row, *, api_key: str = "", db=None) -> list[ModelInf
         label = str(it.get("name") or mid).strip()
         pin, pout = _extract_openrouter_price(it) if provider == "openrouter" else (None, None)
         out.append(ModelInfo(mid, label, pin, pout, recommended=False))
-    return out
+    return out, False
 
 
 async def list_models(conn_row, *, api_key: str = "", db=None) -> list[tuple[str, str]]:
     """Return [(model_id, label), ...] for a connection."""
-    models = await fetch_models(conn_row, api_key=api_key, db=db)
+    models, _ = await fetch_models(conn_row, api_key=api_key, db=db)
     return [(m.model, m.label) for m in models]
+
+
+async def _probe_anthropic(row_copy: dict, api_key: str, opts: dict[str, Any]) -> None:
+    """Verify an Anthropic connection with a 1-token messages.create call when models.list() fell back."""
+    client = ANTHROPIC_CLIENT(**_anthropic_kwargs(row_copy, api_key, opts))
+    try:
+        await client.messages.create(
+            model=CLAUDE_KNOWN[0][0],
+            max_tokens=1,
+            messages=[{"role": "user", "content": "hi"}],
+        )
+    except Exception as e:
+        raise _map_anthropic_error(e)
 
 
 async def check(conn_row, *, api_key: str = "", db=None) -> tuple[int, list[ModelInfo]]:
@@ -396,23 +410,33 @@ async def check(conn_row, *, api_key: str = "", db=None) -> tuple[int, list[Mode
     if kind == "anthropic":
         # Auth header auto-detection: try x-api-key first, on auth error retry once with Bearer
         first_mode = opts.get("auth") or "x-api-key"
-        row_copy = dict(conn_row)
-        row_copy["opts"] = json.dumps({**opts, "auth": first_mode})
+
+        async def _try_mode(mode: str) -> list[ModelInfo]:
+            mode_opts = {**opts, "auth": mode}
+            row_copy = dict(conn_row)
+            row_copy["opts"] = json.dumps(mode_opts)
+            models, used_fallback = await fetch_models(row_copy, api_key=api_key, db=db)
+            if used_fallback:
+                await _probe_anthropic(row_copy, api_key, mode_opts)
+            return models
+
         try:
-            models = await fetch_models(row_copy, api_key=api_key, db=db)
+            models = await _try_mode(first_mode)
             await _merge_save_auth(first_mode)
             return len(models), models
         except ProviderError as e:
             if e.kind != "auth":
                 raise
             alt_mode = "bearer" if first_mode == "x-api-key" else "x-api-key"
-            row_copy["opts"] = json.dumps({**opts, "auth": alt_mode})
-            models = await fetch_models(row_copy, api_key=api_key, db=db)
+            models = await _try_mode(alt_mode)
             await _merge_save_auth(alt_mode)
             return len(models), models
 
-    models = await fetch_models(conn_row, api_key=api_key, db=db)
+    models, _ = await fetch_models(conn_row, api_key=api_key, db=db)
     return len(models), models
+
+
+_OUTPUT_CONFIG_HINTS = ("output_config", "effort", "format", "json_schema", "structured")
 
 
 async def complete(
@@ -469,14 +493,16 @@ async def complete(
                 break
             except Exception as e:
                 err = _map_anthropic_error(e)
-                if err.kind == "bad_request":
+                if err.kind == "bad_request" and err.status == 400:
                     msg_lower = str(e).lower()
                     if use_cache and "cache_control" in msg_lower:
                         use_cache = False
                         opts["cache"] = False
                         await _save_opts(db, conn_id, opts)
                         continue
-                    if use_effort or (use_structured and output_schema is not None):
+                    if (use_effort or (use_structured and output_schema is not None)) and any(
+                        h in msg_lower for h in _OUTPUT_CONFIG_HINTS
+                    ):
                         use_effort = False
                         use_structured = False
                         opts["effort"] = False
