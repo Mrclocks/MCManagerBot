@@ -150,7 +150,9 @@ async def home_screen(event, ctx: AppContext, role: str | None) -> None:
         [ab("👥 گروه‌ها", "adm:ai:gr"), ab("💰 سقف هزینه", "adm:ai:$")],
     ]
     if can(role, "ai_keys"):
-        rows.append([ab("🔌 اتصال‌ها", "adm:ai:cn")])
+        rows.append([ab("🔌 اتصال‌ها", "adm:ai:cn"), ab("♻️ بازنشانی تنظیمات", "adm:ai:rst")])
+    else:
+        rows.append([ab("♻️ بازنشانی تنظیمات", "adm:ai:rst")])
     rows.append([ab("🔙 بازگشت", "adm:set")])
     await show(event, "\n".join(lines), kb(*rows))
 
@@ -167,6 +169,33 @@ async def cb_toggle(cb: CallbackQuery, ctx: AppContext, role: str | None) -> Non
         return await cb.answer("⚠️ ابتدا یک مدل اصلی انتخاب کنید.", show_alert=True)
     await history.set_bot(ctx, "ai_on", not cur)
     await ctx.audit(cb.from_user.id, "setting", f"ai_on={not cur}")
+    await home_screen(cb, ctx, role)
+
+
+@router.callback_query(F.data.in_({"adm:ai:rst", "adm:ai:rstok"}))
+async def cb_reset_all(cb: CallbackQuery, ctx: AppContext, role: str | None) -> None:
+    if cb.data == "adm:ai:rst":
+        cap_note = "، سقف‌های هزینه" if can(role, "ai_keys") else ""
+        return await show(
+            cb,
+            f"♻️ <b>بازنشانی تنظیمات هوش مصنوعی</b>\n\n"
+            f"همه‌ی تنظیمات هوش مصنوعی (روشن/خاموش، مدل اصلی و پشتیبان، قوانین، تنظیمات و ایندکس داکیومنت{cap_note}) "
+            f"به حالت پیش‌فرض برمی‌گردد تا از اول تنظیم کنید.\n\n"
+            f"<i>اتصال‌ها و کلیدهای API ثبت‌شده حفظ می‌شوند؛ برای حذف آن‌ها به «🔌 اتصال‌ها» بروید.</i>",
+            kb([ab("✅ بله، بازنشانی شود", "adm:ai:rstok"), ab("↩️ نه", "adm:ai")]),
+        )
+    await ctx.settings.set("ai_on", False)
+    await ctx.settings.set("ai_main", None)
+    await ctx.settings.set("ai_backup", None)
+    await ctx.settings.set("ai_rules", "")
+    await docs.clear_docs(ctx)
+    if can(role, "ai_keys"):
+        await ctx.settings.set("ai_day_usd", 1.0)
+        await ctx.settings.set("ai_month_usd", 10.0)
+        await ctx.settings.set("ai_unpriced_daily", 200)
+        await ctx.settings.set("ai_warned", {"day": 0, "level": 0})
+    await ctx.audit(cb.from_user.id, "ai_reset", "defaults")
+    await cb.answer("✅ تنظیمات هوش مصنوعی به پیش‌فرض برگشت.", show_alert=True)
     await home_screen(cb, ctx, role)
 
 
@@ -652,7 +681,7 @@ async def docs_screen(event, ctx: AppContext) -> None:
     rows = [
         [ab("📦 ریپو", "adm:ai:kb:repo"), ab("🌿 برنچ", "adm:ai:kb:br")],
         [ab("📁 پوشه", "adm:ai:kb:path"), ab("🔗 آدرس سایت", "adm:ai:kb:url")],
-        [ab("🔄 به‌روزرسانی الان", "adm:ai:kb:sync")],
+        [ab("🔄 به‌روزرسانی الان", "adm:ai:kb:sync"), ab("🗑 حذف داکیومنت", "adm:ai:kb:del")],
         [ab("🔙 بازگشت", "adm:ai")],
     ]
     await show(event, "\n".join(lines), kb(*rows))
@@ -660,6 +689,21 @@ async def docs_screen(event, ctx: AppContext) -> None:
 
 @router.callback_query(F.data == "adm:ai:kb")
 async def cb_docs(cb: CallbackQuery, ctx: AppContext) -> None:
+    await docs_screen(cb, ctx)
+
+
+@router.callback_query(F.data.in_({"adm:ai:kb:del", "adm:ai:kb:delok"}))
+async def cb_docs_delete(cb: CallbackQuery, ctx: AppContext) -> None:
+    if cb.data == "adm:ai:kb:del":
+        return await show(
+            cb,
+            "🗑 <b>حذف تنظیمات و ایندکس داکیومنت</b>\n\n"
+            "ریپو، برنچ، پوشه، الگوی آدرس سایت و همه‌ی بخش‌های ایندکس‌شده پاک می‌شوند و به پیش‌فرض برمی‌گردند. ادامه؟",
+            kb([ab("✅ بله، حذف شود", "adm:ai:kb:delok"), ab("↩️ نه", "adm:ai:kb")]),
+        )
+    await docs.clear_docs(ctx)
+    await ctx.audit(cb.from_user.id, "ai_docs", "cleared")
+    await cb.answer("✅ داکیومنت پاک و به پیش‌فرض بازنشانی شد.", show_alert=True)
     await docs_screen(cb, ctx)
 
 
@@ -876,7 +920,7 @@ async def money_screen(event, ctx: AppContext, role: str | None) -> None:
     rows = []
     if can(role, "ai_keys"):
         rows.append([ab("💵 سقف روزانه", "adm:ai:$:day"), ab("🗓 سقف ماهانه", "adm:ai:$:mon")])
-        rows.append([ab("🔢 سقف مدل‌های بدون قیمت", "adm:ai:$:unp")])
+        rows.append([ab("🔢 سقف مدل‌های بدون قیمت", "adm:ai:$:unp"), ab("♻️ سقف‌های پیش‌فرض", "adm:ai:$:rst")])
         # Quick price buttons for active main/backup models or unpriced models
         priced_ids = [x for x in (ctx.settings.get("ai_main"), ctx.settings.get("ai_backup")) if x]
         if priced_ids:
@@ -894,9 +938,16 @@ async def cb_money(cb: CallbackQuery, ctx: AppContext, role: str | None) -> None
     await money_screen(cb, ctx, role)
 
 
-@keys_router.callback_query(F.data.regexp(r"^adm:ai:\$:(day|mon|unp)$"))
+@keys_router.callback_query(F.data.regexp(r"^adm:ai:\$:(day|mon|unp|rst)$"))
 async def cb_money_edit(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     kind = cb.data.split(":")[3]
+    if kind == "rst":
+        await ctx.settings.set("ai_day_usd", 1.0)
+        await ctx.settings.set("ai_month_usd", 10.0)
+        await ctx.settings.set("ai_unpriced_daily", 200)
+        await ctx.audit(cb.from_user.id, "ai_cap", "reset_defaults")
+        await cb.answer("✅ سقف‌های هزینه به پیش‌فرض برگشتند.", show_alert=True)
+        return await money_screen(cb, ctx, "owner")
     if kind == "day":
         await ask(cb, state, "ai_cap_day", "💵 سقف هزینه‌ی روزانه را به دلار بفرستید (مثلاً <code>1.5</code> یا <code>0</code> برای توقف):", "adm:ai:$")
     elif kind == "mon":
@@ -996,7 +1047,7 @@ async def in_ai_test(msg: Message, ctx: AppContext, d: dict, state: FSMContext) 
     res = await answer(msg.bot, ctx, chat_id=msg.chat.id, user_id=msg.from_user.id, question=q)
     uname = await bot_username(msg.bot)
     content = await build_answer_content(ctx, uname, res)
-    await deliver(msg.bot, ctx, msg.chat.id, content)
+    sent = await deliver(msg.bot, ctx, msg.chat.id, content)
 
     sec_titles: list[str] = []
     if res.section_ids:
@@ -1018,3 +1069,6 @@ async def in_ai_test(msg: Message, ctx: AppContext, d: dict, state: FSMContext) 
     if res.error:
         lines.append(f"⚠️ خطا: {esc(res.error)}")
     await show(msg, "\n".join(lines), kb([ab("🧪 سؤال دیگر", "adm:ai:t"), ab("🔙 بازگشت", "adm:ai")]))
+    if sent is not None:
+        # Track the preview answer as 'peek' so navigating back, asking again, or /start deletes it automatically
+        await ctx.cleaner.track(msg.chat.id, sent.message_id, "peek")

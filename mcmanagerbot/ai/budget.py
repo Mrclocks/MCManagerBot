@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from ..core.htmlutil import esc
-from ..group.greet import tell_owners
+from ..ui import send
 from .providers import Usage
 
 if TYPE_CHECKING:
@@ -14,6 +14,12 @@ if TYPE_CHECKING:
 
 _LAST_NOTIFY: dict[tuple[int, str], float] = {}
 NOTIFY_COOLDOWN = 3600
+
+
+async def _notify_owners(bot, ctx: AppContext, html_text: str) -> None:
+    """Send a tracked notice to owners so automatic clean-up and /start wipe remove it."""
+    for uid in await ctx.admin_ids("admins"):
+        await send(bot, uid, html_text, kind="notice", ttl=86400)
 
 
 def utc_day(now: float | None = None) -> int:
@@ -163,13 +169,13 @@ async def record_usage(
     if new_level > prev_level:
         await ctx.settings.set("ai_warned", {"day": day, "level": new_level})
         if new_level == 100:
-            await tell_owners(
+            await _notify_owners(
                 bot, ctx,
                 f"⏸ <b>سقف هزینه‌ی روزانه‌ی هوش مصنوعی پر شد</b> (${t['cost_usd']:.2f} از ${day_cap:.2f}).\n"
                 "تا فردا (UTC) یا افزایش سقف، پاسخی داده نمی‌شود.",
             )
         else:
-            await tell_owners(
+            await _notify_owners(
                 bot, ctx,
                 f"⚠️ <b>۸۰٪ سقف هزینه‌ی روزانه‌ی هوش مصنوعی مصرف شد</b> (${t['cost_usd']:.2f} از ${day_cap:.2f}).",
             )
@@ -187,7 +193,7 @@ def _should_notify(ctx: AppContext, kind: str) -> bool:
 async def notify_fallback(bot, ctx: AppContext, main_label: str, backup_label: str, reason: str) -> None:
     if bot is None or not _should_notify(ctx, "fallback"):
         return
-    await tell_owners(
+    await _notify_owners(
         bot, ctx,
         f"🛟 <b>مدل اصلی هوش مصنوعی خطا داد و پشتیبان پاسخ داد</b>\n"
         f"اصلی: {esc(main_label)} ({esc(reason)})\nپشتیبان: {esc(backup_label)}",
@@ -197,7 +203,7 @@ async def notify_fallback(bot, ctx: AppContext, main_label: str, backup_label: s
 async def notify_both_failed(bot, ctx: AppContext, reason: str) -> None:
     if bot is None or not _should_notify(ctx, "failed"):
         return
-    await tell_owners(
+    await _notify_owners(
         bot, ctx,
         f"❌ <b>پاسخ هوش مصنوعی ناموفق بود</b>\nعلت: {esc(reason)}",
     )

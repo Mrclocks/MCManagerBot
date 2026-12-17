@@ -183,6 +183,15 @@ async def _rebuild_fts(db) -> None:
     await db.batch(stmts)
 
 
+async def clear_docs(ctx: AppContext) -> None:
+    """Reset docs config/state to defaults and delete all indexed sections (and FTS rows)."""
+    await ctx.db.execute("DELETE FROM ai_sections")
+    if await ensure_fts(ctx.db):
+        await ctx.db.execute("DELETE FROM ai_sections_fts")
+    await ctx.settings.set("ai_docs", {"repo": "", "branch": "", "path": "docs", "url": ""})
+    await ctx.settings.set("ai_docs_state", {"sha": "", "checked": 0, "error": "", "files": 0, "sections": 0, "tokens": 0})
+
+
 def _match_prefix(path: str, prefix: str) -> bool:
     p = (prefix or "").strip().strip("/")
     if not p:

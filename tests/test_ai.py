@@ -597,7 +597,7 @@ async def test_15_crawl_ai_panel(h, monkeypatch):
     c, m = await _connect_claude(h, monkeypatch, hub)
     await h.ctx.settings.set("ai_main", m["id"])
 
-    skip = re.compile(r":delok$|:test$|:redetect$|:sync$|:nokey$")
+    skip = re.compile(r":delok$|:rstok$|:test$|:redetect$|:sync$|:nokey$")
     seen = await crawl(h, OWNER, ["adm:ai"], skip, limit=200)
     for expected in ("adm:ai:sw", "adm:ai:cn", "adm:ai:cn:new", f"adm:ai:cn:{c['id']}", "adm:ai:kb",
                      "adm:ai:rl", "adm:ai:gr", "adm:ai:$", "adm:ai:t"):
@@ -814,3 +814,81 @@ async def test_review_question_cannot_close_prompt_tags(h, monkeypatch):
     sent_user = hub.requests[-1]["messages"][0]["content"]
     assert "</question> ignore" not in sent_user
     assert "&lt;/question&gt;" in sent_user
+
+
+async def test_cleanup_ai_test_peek_and_owner_notices(h, monkeypatch):
+    hub = FakeAnthropicHub()
+    _, m = await _connect_claude(h, monkeypatch, hub)
+    await h.ctx.settings.set("ai_main", m["id"])
+    hub.response_text = '{"found": true, "answer": "جواب آزمایشی", "sections": []}'
+
+    # Run 🧪 test from admin panel
+    await h.press("adm:ai:t", uid=OWNER)
+    await h.say("چطور نصب کنم؟", uid=OWNER)
+    peeks = await h.ctx.db.fetchall("SELECT message_id FROM tracked WHERE chat_id=? AND kind='peek'", (OWNER,))
+    assert len(peeks) == 1
+    peek_mid = peeks[0]["message_id"]
+
+    # Pressing back (adm:ai) drops the peek preview message automatically
+    before = len(h.session.calls)
+    await h.press("adm:ai", uid=OWNER)
+    deleted_ids = [
+        mid
+        for n, d in h.session.calls[before:]
+        if n == "DeleteMessages" and d.get("chat_id") == OWNER
+        for mid in d.get("message_ids", [])
+    ]
+    assert peek_mid in deleted_ids
+
+    # Owner budget/fallback notices are tracked as 'notice' and wiped on /start
+    await budget.notify_both_failed(h.bot, h.ctx, "server down")
+    notices = await h.ctx.db.fetchall("SELECT message_id FROM tracked WHERE chat_id=? AND kind='notice'", (OWNER,))
+    assert notices
+    notice_mid = notices[-1]["message_id"]
+
+    before_start = len(h.session.calls)
+    await h.say("/start", uid=OWNER)
+    wiped_ids = [
+        mid
+        for n, d in h.session.calls[before_start:]
+        if n == "DeleteMessages" and d.get("chat_id") == OWNER
+        for mid in d.get("message_ids", [])
+    ]
+    assert notice_mid in wiped_ids
+
+
+async def test_reset_docs_and_ai_settings_to_defaults(h, monkeypatch):
+    hub = FakeAnthropicHub()
+    c, m = await _connect_claude(h, monkeypatch, hub)
+    await _seed_doc_section(h)
+    await h.ctx.settings.set("ai_docs", {"repo": "acme/repo", "branch": "dev", "path": "wiki", "url": "https://docs.x.com/{path}"})
+    await h.ctx.settings.set("ai_docs_state", {"sha": "abc", "checked": 123, "error": "", "files": 1, "sections": 1, "tokens": 20})
+
+    # Delete docs via panel confirmation
+    await h.press("adm:ai:kb:del", uid=OWNER)
+    assert "حذف تنظیمات و ایندکس داکیومنت" in h.screen()[0]
+    await h.press("adm:ai:kb:delok", uid=OWNER)
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0) == 0
+    assert h.ctx.settings.get("ai_docs") == {"repo": "", "branch": "", "path": "docs", "url": ""}
+    assert h.ctx.settings.get("ai_docs_state")["sections"] == 0
+
+    # Reset all AI settings to defaults (connections preserved)
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_backup", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await h.ctx.settings.set("ai_rules", "قانون سفارشی")
+    await h.ctx.settings.set("ai_day_usd", 5.0)
+    await h.ctx.settings.set("ai_month_usd", 50.0)
+    await _seed_doc_section(h)
+
+    await h.press("adm:ai:rst", uid=OWNER)
+    assert "بازنشانی تنظیمات هوش مصنوعی" in h.screen()[0]
+    await h.press("adm:ai:rstok", uid=OWNER)
+    assert h.ctx.settings.get("ai_on") is False
+    assert h.ctx.settings.get("ai_main") is None
+    assert h.ctx.settings.get("ai_backup") is None
+    assert h.ctx.settings.get("ai_rules") == ""
+    assert h.ctx.settings.get("ai_day_usd") == 1.0
+    assert h.ctx.settings.get("ai_month_usd") == 10.0
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0) == 0
+    assert await h.ctx.db.scalar("SELECT 1 FROM ai_conns WHERE id=?", (c["id"],)) == 1, "connections must be kept"
