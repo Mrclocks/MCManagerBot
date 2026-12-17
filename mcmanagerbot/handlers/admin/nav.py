@@ -46,6 +46,7 @@ _ROUTES: list[tuple[str, str, str | None, str | None]] = [
     ("adm:ai:cn:new", "➕ اتصال جدید", "adm:ai:cn", "ai_keys"),
     (r"adm:ai:cn:\d+", "🔌 جزئیات اتصال", "adm:ai:cn", "ai_keys"),
     ("adm:ai:kb", "📚 داکیومنت", "adm:ai", "settings"),
+    ("adm:ai:kb:repo", "📦 انتخاب ریپو", "adm:ai:kb", "settings"),
     ("adm:ai:rl", "📜 قوانین", "adm:ai", "settings"),
     ("adm:ai:gr", "👥 گروه‌ها", "adm:ai", "settings"),
     (r"adm:ai:\$", "💰 سقف هزینه", "adm:ai", "settings"),

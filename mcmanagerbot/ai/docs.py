@@ -254,10 +254,23 @@ async def sync_docs(ctx: AppContext, *, force: bool = False) -> dict[str, Any]:
 
         removed = [p for p in existing if p not in wanted]
         changed = [item for item in selected if existing.get(item["path"]) != item.get("sha", "")]
+        unchanged_paths = [item["path"] for item in selected if existing.get(item["path"]) == item.get("sha", "")]
 
         stmts: list[tuple[str, tuple[Any, ...]]] = []
         for p in removed:
             stmts.append(("DELETE FROM ai_sections WHERE path=?", (p,)))
+
+        # If repo/branch/path/url template changed while blob_sha stayed identical, refresh URLs without re-fetching
+        if unchanged_paths:
+            placeholders = ",".join("?" for _ in unchanged_paths)
+            urows = await ctx.db.fetchall(
+                f"SELECT id, path, anchor, url FROM ai_sections WHERE path IN ({placeholders})",
+                tuple(unchanged_paths),
+            )
+            for ur in urows:
+                new_url = section_url(repo, branch, ur["path"], ur["anchor"], docs_path, url_tpl)
+                if new_url != ur["url"]:
+                    stmts.append(("UPDATE ai_sections SET url=? WHERE id=?", (new_url, ur["id"])))
 
         for item in changed:
             p = item["path"]

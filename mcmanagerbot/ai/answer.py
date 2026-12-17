@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -99,6 +100,15 @@ def parse_answer(raw: str) -> tuple[bool, str, list[int]]:
                                 pass
                             break
     if obj is None or "answer" not in obj:
+        # Handle truncated JSON (e.g. stop_reason == "max_tokens") without leaking raw JSON syntax
+        m = re.search(r'"answer"\s*:\s*"((?:\\.|[^"\\])*)', s)
+        if m:
+            try:
+                ans = json.loads(f'"{m.group(1)}"').strip()
+            except ValueError:
+                ans = m.group(1).strip()
+            if ans:
+                return True, ans, []
         return True, s, []
     found = bool(obj.get("found", True))
     ans = str(obj.get("answer") or "").strip()

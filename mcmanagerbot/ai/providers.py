@@ -385,6 +385,14 @@ async def check(conn_row, *, api_key: str = "", db=None) -> tuple[int, list[Mode
     opts = _conn_opts(conn_row)
     conn_id = conn_row["id"] if "id" in conn_row.keys() else 0
 
+    async def _merge_save_auth(mode: str) -> None:
+        if db is not None and conn_id:
+            fresh = await db.fetchone("SELECT opts FROM ai_conns WHERE id=?", (conn_id,))
+            merged = _conn_opts(fresh) if fresh else dict(opts)
+            if merged.get("auth") != mode:
+                merged["auth"] = mode
+                await _save_opts(db, conn_id, merged)
+
     if kind == "anthropic":
         # Auth header auto-detection: try x-api-key first, on auth error retry once with Bearer
         first_mode = opts.get("auth") or "x-api-key"
@@ -392,9 +400,7 @@ async def check(conn_row, *, api_key: str = "", db=None) -> tuple[int, list[Mode
         row_copy["opts"] = json.dumps({**opts, "auth": first_mode})
         try:
             models = await fetch_models(row_copy, api_key=api_key, db=db)
-            if opts.get("auth") != first_mode:
-                opts["auth"] = first_mode
-                await _save_opts(db, conn_id, opts)
+            await _merge_save_auth(first_mode)
             return len(models), models
         except ProviderError as e:
             if e.kind != "auth":
@@ -402,8 +408,7 @@ async def check(conn_row, *, api_key: str = "", db=None) -> tuple[int, list[Mode
             alt_mode = "bearer" if first_mode == "x-api-key" else "x-api-key"
             row_copy["opts"] = json.dumps({**opts, "auth": alt_mode})
             models = await fetch_models(row_copy, api_key=api_key, db=db)
-            opts["auth"] = alt_mode
-            await _save_opts(db, conn_id, opts)
+            await _merge_save_auth(alt_mode)
             return len(models), models
 
     models = await fetch_models(conn_row, api_key=api_key, db=db)

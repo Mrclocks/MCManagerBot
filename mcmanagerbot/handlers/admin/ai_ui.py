@@ -448,8 +448,9 @@ async def conn_detail_screen(event, ctx: AppContext, conn_id: int) -> None:
         lines.append(f"🔎 آخرین تست: {ago(c['checked_at'])} پیش")
     if c["last_error"]:
         lines.append(f"\n⚠️ {esc(c['last_error'])}")
-    if c["provider"] == "claude_gw" and any(m["price_in"] is None or m["price_out"] is None for m in models):
-        lines.append("\n💲 قیمت این سرویس را وارد کنید تا سقف هزینه درست کار کند (از بخش «💰 سقف هزینه»).")
+    unpriced = [m for m in models if m["price_in"] is None or m["price_out"] is None]
+    if c["provider"] == "claude_gw" and unpriced:
+        lines.append("\n💲 قیمت این سرویس را وارد کنید تا سقف هزینه درست کار کند.")
 
     rows = []
     r1 = [ab("🔄 تست دوباره", f"adm:ai:cn:{conn_id}:test")]
@@ -465,7 +466,10 @@ async def conn_detail_screen(event, ctx: AppContext, conn_id: int) -> None:
     if r2:
         rows.append(r2)
 
-    rows.append([ab("✍️ افزودن مدل با نام", f"adm:ai:cn:{conn_id}:addm")])
+    r3 = [ab("✍️ افزودن مدل با نام", f"adm:ai:cn:{conn_id}:addm")]
+    if unpriced:
+        r3.append(ab("💲 تنظیم قیمت", f"adm:ai:pr:{unpriced[0]['id']}"))
+    rows.append(r3)
     rows.append([ab("🗑 حذف", f"adm:ai:cn:{conn_id}:del"), ab("🔙 بازگشت", "adm:ai:cn")])
     await show(event, "\n".join(lines), kb(*rows))
 
