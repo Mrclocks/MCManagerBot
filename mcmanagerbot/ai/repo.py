@@ -35,7 +35,7 @@ SKIP_FILES = {
     "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock",
     "cargo.lock", "composer.lock", "gemfile.lock",
 }
-MAX_SINGLE_FILE_BYTES = 150 * 1024       # skip generated/huge files (>150 KB)
+MAX_SINGLE_FILE_BYTES = 512 * 1024       # skip huge generated/data blobs (>512 KB)
 MAX_REPO_MAP_CHARS = 12000               # ~3-4K tokens max for the cached repo map
 MAX_CODE_CHUNK_LINES = 80
 MAX_SLICE_LINES = 120

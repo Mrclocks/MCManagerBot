@@ -643,29 +643,18 @@ async def _sync_local_repo_docs(
         return state
 
     files = local_repo.scan_local_files(ctx.config, docs_path=docs_path, include_code=include_code)
-    selected: list[tuple[str, str, str]] = []
-    total_bytes = 0
-    truncated = False
-    for p, sha, text in files:
-        sz = len(text.encode("utf-8", errors="ignore"))
-        if len(selected) >= MAX_FILES or (total_bytes + sz > MAX_BYTES and selected):
-            truncated = True
-            break
-        selected.append((p, sha, text))
-        total_bytes += sz
-
-    local_repo.save_repo_map(ctx.config, local_repo.build_repo_map(selected))
+    local_repo.save_repo_map(ctx.config, local_repo.build_repo_map(files))
 
     existing_rows = await ctx.db.fetchall("SELECT DISTINCT path, blob_sha FROM ai_sections")
     existing = {r["path"]: r["blob_sha"] for r in existing_rows}
-    wanted = {p: sha for p, sha, _ in selected}
+    wanted = {p: sha for p, sha, _ in files}
 
     stmts: list[tuple[str, tuple[Any, ...]]] = []
     for old_p in existing:
         if old_p not in wanted:
             stmts.append(("DELETE FROM ai_sections WHERE path=?", (old_p,)))
 
-    for p, bsha, text in selected:
+    for p, bsha, text in files:
         if not force and existing.get(p) == bsha:
             continue
         is_doc = local_repo.is_doc_file(p)
@@ -688,9 +677,7 @@ async def _sync_local_repo_docs(
     tok_cnt = await ctx.db.scalar("SELECT COALESCE(SUM(tokens), 0) FROM ai_sections", (), 0)
 
     warn = ""
-    if truncated:
-        warn = "⚠️ بخشی از فایل‌ها به‌دلیل محدودیت (حداکثر ۳۰۰ فایل / ۲ مگابایت) ایندکس نشد."
-    elif sec_cnt == 0:
+    if sec_cnt == 0:
         warn = "⚠️ فایل قابل ایندکس در ریپو پیدا نشد."
 
     new_state = {
@@ -762,16 +749,7 @@ async def sync_docs(ctx: AppContext, *, force: bool = False) -> dict[str, Any]:
             key=lambda x: x["path"],
         )
 
-        selected: list[dict] = []
-        total_bytes = 0
-        truncated = False
-        for item in md_files:
-            sz = int(item.get("size") or 0)
-            if len(selected) >= MAX_FILES or (total_bytes + sz > MAX_BYTES and selected):
-                truncated = True
-                break
-            selected.append(item)
-            total_bytes += sz
+        selected = md_files
 
         existing_rows = await ctx.db.fetchall("SELECT DISTINCT path, blob_sha FROM ai_sections")
         existing = {r["path"]: r["blob_sha"] for r in existing_rows}
@@ -828,9 +806,7 @@ async def sync_docs(ctx: AppContext, *, force: bool = False) -> dict[str, Any]:
         tok_cnt = await ctx.db.scalar("SELECT COALESCE(SUM(tokens), 0) FROM ai_sections", (), 0)
 
         warn = ""
-        if truncated:
-            warn = "⚠️ بخشی از فایل‌های داکیومنت به‌دلیل محدودیت (حداکثر ۳۰۰ فایل / ۲ مگابایت) ایندکس نشد."
-        elif sec_cnt == 0:
+        if sec_cnt == 0:
             warn = "⚠️ فایل Markdown در مسیر انتخاب‌شده پیدا نشد."
 
         new_state = {
