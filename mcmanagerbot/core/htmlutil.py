@@ -11,6 +11,8 @@ _TG_EMOJI = re.compile(r"<tg-emoji\b[^>]*>(.*?)</tg-emoji>", re.S)
 _TAGS = re.compile(r"<[^>]+>")
 _BLOCKQUOTE_TAG = re.compile(r"</?blockquote\b[^>]*>", re.I)
 
+TEXT_LIMIT, CAPTION_LIMIT = 4096, 1024           # Telegram's limits (visible characters)
+
 
 def esc(value: object) -> str:
     return html.escape(str(value), quote=False)

@@ -22,7 +22,8 @@ from aiogram.types import (CopyTextButton, EphemeralMessageParameters, InlineKey
                            RichTextItalic, RichTextSpoiler, RichTextStrikethrough, RichTextTextMention, RichTextUnderline,
                            RichTextUrl, User)
 
-from ..core.htmlutil import fit_plain, has_premium, markup_has_icons, plain, strip_icons, strip_premium
+from ..core.htmlutil import (CAPTION_LIMIT, TEXT_LIMIT, fit_plain, has_premium, markup_has_icons, plain, strip_icons,
+                              strip_premium)
 
 if TYPE_CHECKING:
     from ..context import AppContext
@@ -48,7 +49,6 @@ def rich_on(ctx: "AppContext") -> bool:
     """The main switch (groups list): off = every message is sent simple, whatever its own look is."""
     return bool(ctx.settings.get("group_rich", True))
 NO_CAPTION = ("sticker", "video_note")
-TEXT_LIMIT, CAPTION_LIMIT = 4096, 1024           # Telegram's limits (visible characters)
 ROOM = 150                                       # kept free for what shortcodes ({mention}, {chatname}...) add
 
 

@@ -7,13 +7,14 @@ import time
 from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .. import menu
 from ..context import AppContext
+from ..core.htmlutil import esc
 from ..core.perms import can
 from ..services import force_join
-from ..ui import ab, flash, kb, show
+from ..ui import ab, flash, kb, send, show
 from . import pay, tickets
 
 router = Router(name="start")
@@ -37,6 +38,18 @@ async def cmd_start(msg: Message, ctx: AppContext, role: str | None, state: FSMC
         return await tickets.section(msg, ctx, state, arg)
     if arg == "support":                             # deep link from AI "✉️ پشتیبانی" button
         return await tickets.section(msg, ctx, state, "pm")
+    if re.fullmatch(r"aiq\d+", arg):                 # ✉️ support under "not found": the question comes along
+        await tickets.section(msg, ctx, state, "pm")
+        row = await ctx.db.fetchone("SELECT question FROM ai_handoff WHERE id=? AND user_id=?",
+                                    (int(arg[3:]), msg.from_user.id))
+        if row:
+            await send(msg.bot, msg.chat.id,
+                       "🤖 سؤالی که ربات جوابش را پیدا نکرد:\n<blockquote>" + esc(row["question"]) + "</blockquote>\n"
+                       "با دکمه‌ی زیر کپی کنید و برای پشتیبانی بفرستید (یا کامل‌ترش کنید).",
+                       InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                           text="📋 کپی سؤال", copy_text=CopyTextButton(text=row["question"][:256]))]]),
+                       kind="notice", ttl=3600)
+        return
     if re.fullmatch(r"gs-?\d+", arg) and can(role, "settings"):   # "⚙️ group settings" from /admin in a group
         from .admin.groups_ui import group_screen
         return await group_screen(msg, ctx, int(arg[2:]))

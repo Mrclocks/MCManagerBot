@@ -88,7 +88,12 @@ async def scheduled_broadcast(bot: Bot, ctx: AppContext, now: int) -> None:
 
 async def ai_docs(bot: Bot, ctx: AppContext, now: int) -> None:
     from ..ai.docs import scheduler_step
-    await scheduler_step(bot, ctx, now)
+    await scheduler_step(bot, ctx, now)          # starts background syncs; never waits for a crawl
+
+
+async def ai_unanswered(bot: Bot, ctx: AppContext, now: int) -> None:
+    from ..group.ai import answer_unanswered
+    await answer_unanswered(bot, ctx)
 
 
 STEPS = (
@@ -101,6 +106,7 @@ STEPS = (
     ("backup", daily_backup),
     ("broadcast", scheduled_broadcast),
     ("ai_docs", ai_docs),
+    ("ai_unanswered", ai_unanswered),
 )
 LAST_TICK = {"at": 0}                # when the scheduler last ran (the health page shows it)
 

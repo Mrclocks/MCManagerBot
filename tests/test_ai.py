@@ -29,12 +29,14 @@ from mcmanagerbot.group.common import groups
 def _reset_ai_state():
     group_ai.reset_memory()
     budget._LAST_NOTIFY.clear()
-    providers.MISMATCH_COUNTS.clear()
+    providers._ANTHROPIC_CLIENTS.clear()
+    docs._FTS.clear()
     docs._LAST_SCHED_RUN.clear()
     yield
     group_ai.reset_memory()
     budget._LAST_NOTIFY.clear()
-    providers.MISMATCH_COUNTS.clear()
+    providers._ANTHROPIC_CLIENTS.clear()
+    docs._FTS.clear()
     docs._LAST_SCHED_RUN.clear()
 
 
@@ -60,7 +62,7 @@ class FakeAnthropicHub:
         self.auth_mode: str = "any"           # "any" | "x-api-key" | "bearer" | "none"
         self.reject_output_config: bool = False
         self.create_error: Exception | None = None
-        self.response_text: str = '{"found": true, "answer": "نصب با pip انجام می‌شود.", "sections": [1]}'
+        self.response_text: str | list = "نصب با pip انجام می‌شود.\nSOURCES: 1"
         self.stop_reason: str = "end_turn"
         self.response_model: str | None = None
         self.usage_in: int = 1000
@@ -95,7 +97,10 @@ class FakeAnthropicHub:
                     raise _mk_anthropic_err(anthropic.BadRequestError, 400, "output_config unsupported")
                 if hub.create_error is not None:
                     raise hub.create_error
-                blocks = [SimpleNamespace(type="text", text=hub.response_text)]
+                spec = hub.response_text if isinstance(hub.response_text, list) else [hub.response_text]
+                blocks = [SimpleNamespace(type="text", text=b) if isinstance(b, str) else
+                          SimpleNamespace(type="tool_use", id=f"tu{i}", name=b["tool"], input=b["input"])
+                          for i, b in enumerate(spec)]
                 u = SimpleNamespace(
                     input_tokens=hub.usage_in,
                     output_tokens=hub.usage_out,
@@ -120,7 +125,7 @@ class FakeOpenAIHub:
         self.status_models: int = 200
         self.models: list[dict] = [{"id": "gpt-4o-mini", "name": "GPT-4o mini"}]
         self.status_chat: int = 200
-        self.chat_text: str = '{"found": true, "answer": "پاسخ از مدل پشتیبان", "sections": []}'
+        self.chat_text: str = "پاسخ از مدل پشتیبان"
         self.prompt_tokens: int = 500
         self.completion_tokens: int = 100
 
@@ -326,7 +331,7 @@ async def test_6_ask_in_group_sends_rich_with_doc_buttons_and_tracks_cost(h, mon
     hub = FakeAnthropicHub()
     _, m = await _connect_claude(h, monkeypatch, hub)
     sid = await _seed_doc_section(h)
-    hub.response_text = json.dumps({"found": True, "answer": "با pip نصب کنید.", "sections": [sid]})
+    hub.response_text = f"با pip نصب کنید.\nSOURCES: {sid}"
     hub.usage_in = 10000
     hub.usage_out = 2000
 
@@ -358,7 +363,7 @@ async def test_7_ask_reply_form_and_admins_only_setting(h, monkeypatch):
     hub = FakeAnthropicHub()
     _, m = await _connect_claude(h, monkeypatch, hub)
     sid = await _seed_doc_section(h)
-    hub.response_text = json.dumps({"found": True, "answer": "جواب ریپلای", "sections": [sid]})
+    hub.response_text = f"جواب ریپلای\nSOURCES: {sid}"
     await h.ctx.settings.set("ai_main", m["id"])
     await h.ctx.settings.set("ai_on", True)
     await groups(h.ctx).set(GROUP, ai_on=True, ai_reply_ask="admins")
@@ -386,7 +391,7 @@ async def test_8_rich_refused_falls_back_to_plain_with_url_buttons(h, monkeypatc
     hub = FakeAnthropicHub()
     _, m = await _connect_claude(h, monkeypatch, hub)
     sid = await _seed_doc_section(h)
-    hub.response_text = json.dumps({"found": True, "answer": "پاسخ ساده", "sections": [sid]})
+    hub.response_text = f"پاسخ ساده\nSOURCES: {sid}"
     await h.ctx.settings.set("ai_main", m["id"])
     await h.ctx.settings.set("ai_on", True)
     await groups(h.ctx).set(GROUP, ai_on=True)
@@ -407,19 +412,19 @@ async def test_9_not_found_invalid_json_and_refusal(h, monkeypatch):
     await h.ctx.settings.set("ai_on", True)
     await groups(h.ctx).set(GROUP, ai_on=True)
 
-    # found: false -> not found + support button
-    hub.response_text = '{"found": false, "answer": "", "sections": []}'
+    # NOT_FOUND -> not found + support button carrying the question (start=aiq<id>)
+    hub.response_text = "NOT_FOUND"
     await say(h, ADMIN, "/ask هوا چطوره؟")
     rc = _rich_str(calls(h, "SendRichMessage")[-1])
     assert "در داکیومنت پیدا نکردم" in rc
-    assert "t.me/testbot?start=support" in rc
+    assert "t.me/testbot?start=aiq" in rc
 
-    # invalid JSON -> whole text used, no doc buttons
+    # plain prose without SOURCES -> whole text used, no doc buttons
     hub.response_text = "این یک پاسخ متنی بدون جی‌سون است"
     await say(h, ADMIN, "/ask توضیح بده")
     rc2 = _rich_str(calls(h, "SendRichMessage")[-1])
     assert "این یک پاسخ متنی بدون جی‌سون است" in rc2
-    assert "start=support" not in rc2
+    assert "start=aiq" not in rc2
 
     # Claude refusal -> not found
     hub.stop_reason = "refusal"
@@ -475,7 +480,7 @@ async def test_11_budget_cap_and_80_percent_warning(h, monkeypatch):
     # 85% of $0.01 = $0.0085 -> 85,000 input tokens at $0.10/1M = $0.0085
     hub.usage_in = 85000
     hub.usage_out = 0
-    hub.response_text = '{"found": true, "answer": "بله", "sections": []}'
+    hub.response_text = "بله"
     await say(h, ADMIN, "/ask اول")
     warns = [d for d in calls(h, "SendMessage") if d.get("chat_id") == OWNER and "۸۰٪" in d.get("text", "")]
     assert len(warns) == 1
@@ -496,7 +501,7 @@ async def test_12_member_cooldown_and_daily_limit_admin_exempt(h, monkeypatch):
     await setup_group(h)
     hub = FakeAnthropicHub()
     _, m = await _connect_claude(h, monkeypatch, hub)
-    hub.response_text = '{"found": true, "answer": "باشه", "sections": []}'
+    hub.response_text = "باشه"
     await h.ctx.settings.set("ai_main", m["id"])
     await h.ctx.settings.set("ai_on", True)
     await groups(h.ctx).set(GROUP, ai_on=True, ai_cooldown=60, ai_user_daily=1)
@@ -525,7 +530,7 @@ async def test_13_mention_reply_triggers_and_quick_replies_still_work(h, monkeyp
     await setup_group(h)
     hub = FakeAnthropicHub()
     _, m = await _connect_claude(h, monkeypatch, hub)
-    hub.response_text = '{"found": true, "answer": "جواب اول", "sections": []}'
+    hub.response_text = "جواب اول"
     await h.ctx.settings.set("ai_main", m["id"])
     await h.ctx.settings.set("ai_on", True)
     await groups(h.ctx).set(GROUP, ai_on=True, ai_mention=True, ai_reply=True, ai_cooldown=0)
@@ -656,10 +661,10 @@ async def test_5_1_claude_gw_url_normalization_and_bearer_autodetect(h, monkeypa
     await h.ctx.settings.set("ai_on", True)
     await setup_group(h)
     await groups(h.ctx).set(GROUP, ai_on=True)
-    hub.inits.clear()
+    hub.requests.clear()
     await say(h, ADMIN, "/ask سلام")
-    assert hub.inits[-1].get("auth_token") == "gw-token-abcdef1234"
-    assert "api_key" not in hub.inits[-1]
+    assert hub.requests[-1]["_client"].get("auth_token") == "gw-token-abcdef1234"
+    assert "api_key" not in hub.requests[-1]["_client"]
 
 
 async def test_5_1_gateway_rejects_output_config_retries_and_remembers(h, monkeypatch):
@@ -824,7 +829,7 @@ async def test_cleanup_ai_test_peek_and_owner_notices(h, monkeypatch):
     hub = FakeAnthropicHub()
     _, m = await _connect_claude(h, monkeypatch, hub)
     await h.ctx.settings.set("ai_main", m["id"])
-    hub.response_text = '{"found": true, "answer": "جواب آزمایشی", "sections": []}'
+    hub.response_text = "جواب آزمایشی"
 
     # Run 🧪 test from admin panel
     await h.press("adm:ai:t", uid=OWNER)
@@ -873,7 +878,7 @@ async def test_reset_docs_and_ai_settings_to_defaults(h, monkeypatch):
     assert "حذف تنظیمات و ایندکس داکیومنت" in h.screen()[0]
     await h.press("adm:ai:kb:delok", uid=OWNER)
     assert await h.ctx.ai_db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0) == 0
-    assert h.ctx.settings.get("ai_docs") == {"repo": "", "branch": "", "path": "docs", "url": "", "site": "", "include_code": True}
+    assert h.ctx.settings.get("ai_docs") == docs.DEFAULT_CFG
     assert h.ctx.settings.get("ai_docs_state")["sections"] == 0
 
     # Reset all AI settings to defaults (connections preserved)
@@ -1042,9 +1047,13 @@ async def test_natural_prose_sources_and_one_hop_read_file(h, monkeypatch):
     await say(h, ADMIN, "/ask قیمت طلا چنده؟")
     rc2 = _rich_str(calls(h, "SendRichMessage")[-1])
     assert "در داکیومنت پیدا نکردم" in rc2
-    assert "start=support" in rc2
+    assert "start=aiq" in rc2
 
-    # 3. Single-hop READ_FILE: first call requests app/ports.py, second call answers with port 8443
+    # 3. Text protocol (a provider without tool calling): READ_FILE, then the answer with port 8443
+    conn = await h.ctx.db.fetchone("SELECT id, opts FROM ai_conns WHERE id=?", (m["conn_id"],))
+    opts = json.loads(conn["opts"] or "{}")
+    opts["tools"] = False
+    await h.ctx.db.execute("UPDATE ai_conns SET opts=? WHERE id=?", (json.dumps(opts), conn["id"]))
     responses = iter(["READ_FILE: app/ports.py:1-20", "پورت پیش‌فرض پروژه 8443 است."])
     orig_factory = hub.factory
 
@@ -1063,7 +1072,8 @@ async def test_natural_prose_sources_and_one_hop_read_file(h, monkeypatch):
     hub.requests.clear()
     await say(h, ADMIN, "/ask پورت پیش‌فرض پروژه چنده؟")
     assert len(hub.requests) == 2
-    assert "DEFAULT_PORT = 8443" in hub.requests[1]["messages"][0]["content"]
+    assert "tools" not in hub.requests[0]
+    assert "DEFAULT_PORT = 8443" in json.dumps(hub.requests[1]["messages"], ensure_ascii=False)
     assert "8443" in _rich_str(calls(h, "SendRichMessage")[-1])
 
 
@@ -1117,7 +1127,11 @@ def test_tool_requests_parsing_and_prose_cleanup():
     from mcmanagerbot.ai.answer import extract_tool_requests, parse_answer
 
     reqs = extract_tool_requests("SEARCH: force_join channel\nREAD_FILE: `app/a.py:10-40`\nREAD_FILE: app/b.py")
-    assert reqs == [("search", "force_join channel"), ("read", "app/a.py", 10, 40), ("read", "app/b.py", 1, 150)]
+    assert [(r.name, r.args) for r in reqs] == [
+        ("search", {"query": "force_join channel"}),
+        ("read_file", {"path": "app/a.py", "start_line": 10, "end_line": 40}),
+        ("read_file", {"path": "app/b.py", "start_line": 1, "end_line": 150}),
+    ]
     # a long final answer that merely mentions SEARCH is an answer, not a tool request
     assert extract_tool_requests("جواب کامل " * 60 + "\nSEARCH: x") == []
     # reasoning blocks, bold SOURCES and stray NOT_FOUND markers are cleaned
@@ -1141,12 +1155,12 @@ def test_openai_reasoning_output_is_stripped_and_budgeted(monkeypatch):
     hub.chat_text = "<think>long reasoning...</think>پاسخ نهایی"
     monkeypatch.setattr(providers, "TRANSPORT", hub.transport)
     row = {"id": 0, "provider": "openai", "base_url": "", "opts": "{}"}
-    rep = asyncio.run(providers.complete(row, "o4-mini", "sys", "", "q", api_key="k"))
+    rep = asyncio.run(providers.chat(row, "o4-mini", "sys", "", [{"role": "user", "text": "q"}], api_key="k"))
     assert rep.text == "پاسخ نهایی"
     body = hub.calls[-1][3]
     assert "max_tokens" not in body and body["max_completion_tokens"] >= 4096
     row["provider"] = "deepseek"
-    asyncio.run(providers.complete(row, "deepseek-reasoner", "sys", "", "q", api_key="k"))
+    asyncio.run(providers.chat(row, "deepseek-reasoner", "sys", "", [{"role": "user", "text": "q"}], api_key="k"))
     assert hub.calls[-1][3]["max_tokens"] >= 4096
 
 
@@ -1171,7 +1185,7 @@ async def test_search_round_then_answer_with_doc_only_buttons(h, monkeypatch):
     await h.ctx.settings.set("ai_on", True)
     await groups(h.ctx).set(GROUP, ai_on=True)
 
-    responses = iter(["SEARCH: force_join check_member",
+    responses = iter([[{"tool": "search", "input": {"query": "force_join check_member"}}],
                       f"باید کانال را در پنل تنظیم کنید.\nSOURCES: {code_id}, {doc_id}, 999999"])
     orig_factory = hub.factory
 
@@ -1190,8 +1204,9 @@ async def test_search_round_then_answer_with_doc_only_buttons(h, monkeypatch):
     hub.requests.clear()
     await say(h, ADMIN, "/ask این قابلیت چیه؟")
     assert len(hub.requests) == 2
-    second = hub.requests[1]["messages"][0]["content"]
-    assert "<search_results" in second and "def check_member" in second
+    assert hub.requests[0]["tools"][0]["name"] == "search"              # native tool calling
+    second = json.dumps(hub.requests[1]["messages"], ensure_ascii=False)
+    assert "tool_result" in second and "def check_member" in second
     assert "output_config" not in hub.requests[0]          # no "low effort" hint by default
     rc = _rich_str(calls(h, "SendRichMessage")[-1])
     assert "باید کانال را در پنل تنظیم کنید" in rc
