@@ -869,7 +869,7 @@ async def test_reset_docs_and_ai_settings_to_defaults(h, monkeypatch):
     assert "حذف تنظیمات و ایندکس داکیومنت" in h.screen()[0]
     await h.press("adm:ai:kb:delok", uid=OWNER)
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0) == 0
-    assert h.ctx.settings.get("ai_docs") == {"repo": "", "branch": "", "path": "docs", "url": ""}
+    assert h.ctx.settings.get("ai_docs") == {"repo": "", "branch": "", "path": "docs", "url": "", "site": ""}
     assert h.ctx.settings.get("ai_docs_state")["sections"] == 0
 
     # Reset all AI settings to defaults (connections preserved)
@@ -892,3 +892,73 @@ async def test_reset_docs_and_ai_settings_to_defaults(h, monkeypatch):
     assert h.ctx.settings.get("ai_month_usd") == 10.0
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0) == 0
     assert await h.ctx.db.scalar("SELECT 1 FROM ai_conns WHERE id=?", (c["id"],)) == 1, "connections must be kept"
+
+
+async def test_site_docs_sitemap_html_and_ssrf_guard(h, monkeypatch):
+    # SSRF / non-HTTPS URLs rejected
+    assert docs.normalize_site_url("http://docs.example.com") is None
+    assert docs.normalize_site_url("https://localhost/docs") is None
+    assert docs.normalize_site_url("https://127.0.0.1/docs") is None
+    assert docs.normalize_site_url("https://192.168.1.1/docs") is None
+
+    sitemap = """<?xml version="1.0" encoding="UTF-8"?>
+    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url><loc>https://docs.example.com/guide/start</loc></url>
+      <url><loc>https://docs.example.com/guide/faq</loc></url>
+      <url><loc>https://docs.example.com/blog/ignored</loc></url>
+    </urlset>"""
+    page_start = """<html><head><title>شروع</title></head><body>
+      <nav>منوی تکراری</nav><script>var x=1;</script>
+      <main><h1 id="install">نصب ربات</h1><p>با دستور زیر نصب کنید.</p>
+      <h2>تنظیمات اولیه</h2><p>فایل env را بسازید.</p></main>
+    </body></html>"""
+    page_faq = """<html><body><article><h1>سوالات متداول</h1><p>پاسخ اول اینجاست.</p></article></body></html>"""
+
+    pages = {
+        "https://docs.example.com/guide/sitemap.xml": docs.WebResponse(200, "application/xml", sitemap),
+        "https://docs.example.com/guide/start": docs.WebResponse(200, "text/html", page_start),
+        "https://docs.example.com/guide/faq": docs.WebResponse(200, "text/html", page_faq),
+    }
+
+    async def fake_web(url: str, timeout: float = 20.0):
+        return pages.get(url, docs.WebResponse(404, "text/plain", ""))
+
+    monkeypatch.setattr(docs, "WEB_TRANSPORT", fake_web)
+
+    # Set website via admin panel
+    await h.press("adm:ai:kb:site", uid=OWNER)
+    await h.say("https://docs.example.com/guide/", uid=OWNER)
+    cfg = h.ctx.settings.get("ai_docs")
+    assert cfg["site"] == "https://docs.example.com/guide"
+    assert cfg["repo"] == ""
+
+    st = await docs.sync_docs(h.ctx, force=True)
+    assert st["files"] == 2
+    assert st["sections"] == 3
+    rows = await h.ctx.db.fetchall("SELECT path, anchor, title, body, url FROM ai_sections ORDER BY path, id")
+    assert all("blog/ignored" not in r["path"] for r in rows)
+    assert all("منوی تکراری" not in r["body"] and "var x=1" not in r["body"] for r in rows)
+    urls = {r["url"] for r in rows}
+    assert "https://docs.example.com/guide/start#install" in urls
+    assert "https://docs.example.com/guide/start#تنظیمات-اولیه" in urls
+
+
+async def test_site_docs_bfs_fallback_without_sitemap(h, monkeypatch):
+    p1 = """<html><body><main><h1>راهنما</h1><p>خوش آمدید.</p><a href="/docs/config">کانفیگ</a><a href="https://other.com/x">خارجی</a></main></body></html>"""
+    p2 = """<html><body><main><h1>کانفیگ</h1><p>متن کانفیگ اینجاست.</p></main></body></html>"""
+    pages = {
+        "https://help.example.com/docs": docs.WebResponse(200, "text/html", p1),
+        "https://help.example.com/docs/config": docs.WebResponse(200, "text/html", p2),
+    }
+
+    async def fake_web(url: str, timeout: float = 20.0):
+        return pages.get(url, docs.WebResponse(404, "text/plain", ""))
+
+    monkeypatch.setattr(docs, "WEB_TRANSPORT", fake_web)
+    await h.ctx.settings.set("ai_docs", {"repo": "", "branch": "", "path": "docs", "url": "", "site": "https://help.example.com/docs"})
+
+    st = await docs.sync_docs(h.ctx, force=True)
+    assert st["files"] == 2
+    assert st["sections"] == 2
+    rows = await h.ctx.db.fetchall("SELECT title, url FROM ai_sections")
+    assert any(r["title"] == "کانفیگ" and r["url"].startswith("https://help.example.com/docs/config") for r in rows)

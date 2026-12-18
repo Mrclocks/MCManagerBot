@@ -1,13 +1,20 @@
 """GitHub Markdown documentation indexing and section retrieval."""
 from __future__ import annotations
 
+import asyncio
 import base64
+import hashlib
+import ipaddress
 import logging
 import re
 import time
+import xml.etree.ElementTree as ET
+from collections import deque
+from dataclasses import dataclass
+from html.parser import HTMLParser
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any
-from urllib.parse import quote, urlparse
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from urllib.parse import quote, urljoin, urlparse, urlunparse
 
 from ..core.textnorm import norm
 from ..github.api import GitHubError
@@ -18,17 +25,74 @@ if TYPE_CHECKING:
 log = logging.getLogger("mcmanagerbot.ai.docs")
 
 MAX_FILES = 300
+MAX_WEB_PAGES = 100
 MAX_BYTES = 2 * 1024 * 1024          # 2 MB total
 WHOLE_DOCS_TOKENS = 60000
 TOP_SECTIONS = 8
 MAX_SECTION_TOKENS = 1500
-SYNC_INTERVAL = 600                  # 10 minutes
+SYNC_INTERVAL = 600                  # 10 minutes (GitHub)
+SITE_SYNC_INTERVAL = 6 * 3600        # 6 hours (website crawl)
+WEB_TIMEOUT = 20.0
+WEB_USER_AGENT = "MCManagerBot-DocsIndexer/1.0"
 
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*#*\s*$")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 _SLUG_STRIP_RE = re.compile(r"[^\w\s\u0600-\u06FF\u200c-]", re.UNICODE)
+_SKIP_EXTS = (
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp",
+    ".pdf", ".zip", ".tar", ".gz", ".rar", ".7z", ".exe", ".dmg", ".apk",
+    ".mp3", ".mp4", ".wav", ".webm", ".avi", ".mov",
+    ".css", ".js", ".mjs", ".map", ".woff", ".woff2", ".ttf", ".eot", ".json", ".xml",
+)
 
 _LAST_SCHED_RUN: dict[int, float] = {}
+
+
+@dataclass
+class WebResponse:
+    status: int
+    content_type: str = "text/html"
+    text: str = ""
+    final_url: str = ""
+
+
+async def aiohttp_web_fetch(url: str, timeout: float = WEB_TIMEOUT) -> WebResponse:
+    import aiohttp
+    try:
+        headers = {"User-Agent": WEB_USER_AGENT, "Accept": "text/html,application/xhtml+xml,text/markdown,text/plain,application/xml;q=0.9,*/*;q=0.5"}
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout), trust_env=True) as session:
+            async with session.get(url, headers=headers, allow_redirects=True) as resp:
+                ct = (resp.headers.get("content-type") or "").lower()
+                raw = await resp.content.read(1024 * 1024)
+                return WebResponse(resp.status, ct, raw.decode("utf-8", errors="replace"), str(resp.url))
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+        return WebResponse(0, "", "", url)
+
+
+# Replaceable by tests (never touch the network in tests)
+WEB_TRANSPORT: Callable[[str, float], Awaitable[WebResponse]] = aiohttp_web_fetch
+
+
+def normalize_site_url(raw: str) -> str | None:
+    """Validate and normalize a public HTTPS docs website URL (blocks localhost/private IPs)."""
+    s = (raw or "").strip()
+    if not s:
+        return None
+    p = urlparse(s)
+    if p.scheme != "https" or not p.hostname:
+        return None
+    host = p.hostname.lower()
+    if host in ("localhost", "127.0.0.1", "::1") or host.endswith((".local", ".internal", ".localhost")):
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+        if not ip.is_global:
+            return None
+    except ValueError:
+        if "." not in host:
+            return None
+    path = p.path or "/"
+    return urlunparse((p.scheme, p.netloc.lower(), path.rstrip("/") or "/", "", "", ""))
 
 
 def est_tokens(text: str) -> int:
@@ -188,7 +252,7 @@ async def clear_docs(ctx: AppContext) -> None:
     await ctx.db.execute("DELETE FROM ai_sections")
     if await ensure_fts(ctx.db):
         await ctx.db.execute("DELETE FROM ai_sections_fts")
-    await ctx.settings.set("ai_docs", {"repo": "", "branch": "", "path": "docs", "url": ""})
+    await ctx.settings.set("ai_docs", {"repo": "", "branch": "", "path": "docs", "url": "", "site": ""})
     await ctx.settings.set("ai_docs_state", {"sha": "", "checked": 0, "error": "", "files": 0, "sections": 0, "tokens": 0})
 
 
@@ -199,12 +263,366 @@ def _match_prefix(path: str, prefix: str) -> bool:
     return path == p or path.startswith(p + "/")
 
 
+# ---- Website docs indexing (HTML / Markdown / sitemap / BFS) ---------------------------------------------------------
+_SKIP_TAGS = {"script", "style", "noscript", "svg", "template", "iframe"}
+_CHROME_TAGS = {"nav", "header", "footer", "aside"}
+_HEADING_TAGS = {"h1", "h2", "h3", "h4"}
+_BLOCK_TAGS = {"p", "div", "li", "tr", "br", "pre", "blockquote", "section", "article", "dt", "dd"}
+
+
+class _HtmlDocParser(HTMLParser):
+    """Extract clean text sections (grouped by h1..h4) and same-site links from an HTML page."""
+
+    def __init__(self, base_url: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.base_url = base_url
+        self.links: list[str] = []
+        self.page_title: str = ""
+        self._in_title = False
+        self._skip_depth = 0
+        self._chrome_depth = 0
+        self._main_depth = 0
+        self._has_main = False
+        self._cur_heading_tag: str | None = None
+        self._cur_heading_id: str = ""
+        self._cur_heading_parts: list[str] = []
+        # Separate buffers for <main>/<article> vs whole body (prefer main if non-empty)
+        self._all_events: list[tuple[str, str, str]] = []
+        self._main_events: list[tuple[str, str, str]] = []
+
+    def _emit(self, kind: str, text: str, hid: str = "") -> None:
+        self._all_events.append((kind, text, hid))
+        if self._main_depth > 0:
+            self._main_events.append((kind, text, hid))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        a = dict(attrs)
+        if t == "a" and a.get("href"):
+            href = a["href"].strip()
+            if href and not href.startswith(("#", "mailto:", "javascript:", "tel:")):
+                self.links.append(urljoin(self.base_url, href))
+        if t in _SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t == "title":
+            self._in_title = True
+            return
+        if t in ("main", "article"):
+            self._main_depth += 1
+            self._has_main = True
+        if t in _CHROME_TAGS:
+            self._chrome_depth += 1
+            return
+        if self._chrome_depth > 0:
+            return
+        if t in _HEADING_TAGS:
+            self._cur_heading_tag = t
+            self._cur_heading_id = (a.get("id") or "").strip()
+            self._cur_heading_parts = []
+        elif t in _BLOCK_TAGS:
+            self._emit("nl", "\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in _SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t == "title":
+            self._in_title = False
+            return
+        if t in ("main", "article") and self._main_depth > 0:
+            self._main_depth -= 1
+        if t in _CHROME_TAGS and self._chrome_depth > 0:
+            self._chrome_depth -= 1
+            return
+        if self._chrome_depth > 0:
+            return
+        if self._cur_heading_tag == t:
+            heading = re.sub(r"\s+", " ", "".join(self._cur_heading_parts)).strip()
+            if heading:
+                self._emit("h", heading, self._cur_heading_id)
+            self._cur_heading_tag = None
+            self._cur_heading_id = ""
+            self._cur_heading_parts = []
+        elif t in _BLOCK_TAGS:
+            self._emit("nl", "\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0:
+            return
+        if self._in_title:
+            self.page_title += data
+            return
+        if self._chrome_depth > 0:
+            return
+        if self._cur_heading_tag is not None:
+            self._cur_heading_parts.append(data)
+        else:
+            self._emit("t", data)
+
+
+def split_html(page_url: str, html_text: str) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """Parse an HTML page into ((anchor, title, body) sections, discovered_links)."""
+    parser = _HtmlDocParser(page_url)
+    parser.feed(html_text or "")
+    parser.close()
+
+    events = parser._main_events if (parser._has_main and any(k in ("t", "h") and v.strip() for k, v, _ in parser._main_events)) else parser._all_events
+    default_title = re.sub(r"\s+", " ", parser.page_title).strip() or PurePosixPath(urlparse(page_url).path).stem or page_url
+
+    raw_sections: list[tuple[str, str, list[str]]] = []
+    cur_title = default_title
+    cur_anchor = ""
+    cur_parts: list[str] = []
+    slug_counts: dict[str, int] = {}
+
+    def _flush() -> None:
+        text = re.sub(r"[ \t]+", " ", "".join(cur_parts))
+        text = re.sub(r"\n{3,}", "\n\n", text).strip()
+        if text:
+            raw_sections.append((cur_anchor, cur_title, [text]))
+
+    for kind, val, hid in events:
+        if kind == "h":
+            _flush()
+            base_slug = hid or slugify(val)
+            if base_slug:
+                cnt = slug_counts.get(base_slug, 0)
+                slug_counts[base_slug] = cnt + 1
+                anchor = base_slug if cnt == 0 else f"{base_slug}-{cnt}"
+            else:
+                anchor = ""
+            cur_title = val
+            cur_anchor = anchor
+            cur_parts = [val, "\n"]
+        elif kind == "nl":
+            cur_parts.append("\n")
+        else:
+            cur_parts.append(val)
+    _flush()
+
+    out: list[tuple[str, str, str]] = []
+    for anchor, title, parts in raw_sections:
+        out.extend(_chunk_body(title, anchor, parts[0]))
+    return out, parser.links
+
+
+def _clean_page_url(url: str) -> str:
+    p = urlparse(url)
+    path = p.path or "/"
+    if path != "/" and path.endswith("/"):
+        path = path.rstrip("/")
+    return urlunparse((p.scheme.lower(), p.netloc.lower(), path, "", "", ""))
+
+
+def _url_in_scope(url: str, base_netloc: str, base_prefix: str) -> bool:
+    p = urlparse(url)
+    if p.scheme.lower() != "https" or p.netloc.lower() != base_netloc:
+        return False
+    path = p.path or "/"
+    low = path.lower()
+    if any(low.endswith(ext) for ext in _SKIP_EXTS):
+        return False
+    if base_prefix and base_prefix != "/":
+        return path == base_prefix or path.startswith(base_prefix + "/")
+    return True
+
+
+def _parse_sitemap(xml_text: str) -> tuple[list[str], list[str]]:
+    """Return (page_urls, sub_sitemap_urls) from a sitemap XML document."""
+    try:
+        root = ET.fromstring(xml_text.strip())
+    except ET.ParseError:
+        return [], []
+    pages: list[str] = []
+    subs: list[str] = []
+    tag = root.tag.lower()
+    if tag.endswith("sitemapindex"):
+        for el in root.iter():
+            if el.tag.lower().endswith("loc") and el.text:
+                subs.append(el.text.strip())
+    elif tag.endswith("urlset"):
+        for el in root.iter():
+            if el.tag.lower().endswith("loc") and el.text:
+                pages.append(el.text.strip())
+    return pages, subs
+
+
+async def _discover_sitemap_urls(site_url: str, base_netloc: str, base_prefix: str) -> list[str]:
+    origin = f"https://{base_netloc}"
+    candidates = [f"{origin}/sitemap.xml"]
+    if base_prefix and base_prefix != "/":
+        candidates.insert(0, f"{origin}{base_prefix}/sitemap.xml")
+
+    found: list[str] = []
+    seen: set[str] = set()
+    for sm_url in candidates:
+        resp = await WEB_TRANSPORT(sm_url, WEB_TIMEOUT)
+        if not (200 <= resp.status < 300) or not resp.text.strip().startswith("<"):
+            continue
+        pages, subs = _parse_sitemap(resp.text)
+        for sub in subs[:5]:
+            if urlparse(sub).netloc.lower() != base_netloc:
+                continue
+            sresp = await WEB_TRANSPORT(sub, WEB_TIMEOUT)
+            if 200 <= sresp.status < 300 and sresp.text.strip().startswith("<"):
+                sp, _ = _parse_sitemap(sresp.text)
+                pages.extend(sp)
+        for u in pages:
+            cu = _clean_page_url(u)
+            if cu not in seen and _url_in_scope(cu, base_netloc, base_prefix):
+                seen.add(cu)
+                found.append(cu)
+        if found:
+            break
+    return sorted(found)
+
+
+async def _sync_site_docs(ctx: AppContext, site_url: str, *, force: bool = False) -> dict[str, Any]:
+    """Crawl/index a public HTTPS documentation website into `ai_sections`."""
+    state = ctx.settings.get("ai_docs_state") or {"sha": "", "checked": 0, "error": "", "files": 0, "sections": 0, "tokens": 0}
+    now = int(time.time())
+    norm_site = normalize_site_url(site_url)
+    if not norm_site:
+        state["checked"] = now
+        state["error"] = "آدرس سایت معتبر نیست (باید با https:// و دامنه‌ی عمومی باشد)."
+        await ctx.settings.set("ai_docs_state", state)
+        return state
+
+    parsed = urlparse(norm_site)
+    base_netloc = parsed.netloc.lower()
+    base_prefix = parsed.path.rstrip("/") if parsed.path and parsed.path != "/" else "/"
+
+    try:
+        # Direct Markdown/text file URL
+        is_direct_text = parsed.path.lower().endswith((".md", ".mdx", ".txt"))
+        sitemap_urls: list[str] = [] if is_direct_text else await _discover_sitemap_urls(norm_site, base_netloc, base_prefix)
+
+        pages_data: dict[str, tuple[str, list[tuple[str, str, str]]]] = {}   # page_url -> (sha, sections)
+        total_bytes = 0
+        truncated = False
+
+        if sitemap_urls:
+            queue = deque(sitemap_urls)
+            use_bfs_links = False
+        else:
+            queue = deque([_clean_page_url(norm_site)])
+            use_bfs_links = not is_direct_text
+
+        visited: set[str] = set()
+        while queue:
+            u = queue.popleft()
+            if u in visited:
+                continue
+            if len(pages_data) >= MAX_WEB_PAGES:
+                truncated = True
+                break
+            visited.add(u)
+            resp = await WEB_TRANSPORT(u, WEB_TIMEOUT)
+            if not (200 <= resp.status < 300) or not resp.text.strip():
+                continue
+            final_u = _clean_page_url(resp.final_url or u)
+            if not _url_in_scope(final_u, base_netloc, base_prefix):
+                continue
+
+            ct = (resp.content_type or "").lower()
+            if "markdown" in ct or "text/plain" in ct or final_u.lower().endswith((".md", ".mdx", ".txt")):
+                secs = split_markdown(urlparse(final_u).path or final_u, resp.text)
+                links: list[str] = []
+            elif "html" in ct or not ct:
+                secs, links = split_html(final_u, resp.text)
+            else:
+                continue
+
+            page_bytes = sum(len(b.encode("utf-8")) for _, _, b in secs)
+            if total_bytes + page_bytes > MAX_BYTES and pages_data:
+                truncated = True
+                break
+            if secs:
+                bsha = hashlib.sha256(resp.text.encode("utf-8", errors="ignore")).hexdigest()[:16]
+                pages_data[final_u] = (bsha, secs)
+                total_bytes += page_bytes
+
+            if use_bfs_links:
+                for lk in links:
+                    clk = _clean_page_url(lk)
+                    if clk not in visited and _url_in_scope(clk, base_netloc, base_prefix):
+                        queue.append(clk)
+
+        if not pages_data:
+            state["checked"] = now
+            state["error"] = "⚠️ محتوای قابل ایندکس در این آدرس پیدا نشد (یا سایت به درخواست پاسخ نداد)."
+            await ctx.settings.set("ai_docs_state", state)
+            return state
+
+        existing_rows = await ctx.db.fetchall("SELECT DISTINCT path, blob_sha FROM ai_sections")
+        existing = {r["path"]: r["blob_sha"] for r in existing_rows}
+
+        stmts: list[tuple[str, tuple[Any, ...]]] = []
+        for old_p in existing:
+            if old_p not in pages_data:
+                stmts.append(("DELETE FROM ai_sections WHERE path=?", (old_p,)))
+
+        for page_u in sorted(pages_data):
+            bsha, secs = pages_data[page_u]
+            if not force and existing.get(page_u) == bsha:
+                continue
+            stmts.append(("DELETE FROM ai_sections WHERE path=?", (page_u,)))
+            for anchor, title, body in secs:
+                sec_u = f"{page_u}#{anchor}" if anchor else page_u
+                stmts.append((
+                    "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
+                    (page_u, bsha, anchor, title, body, sec_u, est_tokens(body)),
+                ))
+
+        if stmts:
+            await ctx.db.batch(stmts)
+        if stmts or force:
+            await _rebuild_fts(ctx.db)
+
+        files_cnt = await ctx.db.scalar("SELECT COUNT(DISTINCT path) FROM ai_sections", (), 0)
+        sec_cnt = await ctx.db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0)
+        tok_cnt = await ctx.db.scalar("SELECT COALESCE(SUM(tokens), 0) FROM ai_sections", (), 0)
+        digest = hashlib.sha256(
+            ",".join(f"{u}:{pages_data[u][0]}" for u in sorted(pages_data)).encode()
+        ).hexdigest()[:12]
+
+        warn = ""
+        if truncated:
+            warn = f"⚠️ بخشی از صفحات سایت به‌دلیل محدودیت (حداکثر {MAX_WEB_PAGES} صفحه / ۲ مگابایت) ایندکس نشد."
+
+        new_state = {
+            "sha": f"site:{digest}",
+            "checked": now,
+            "error": warn,
+            "files": int(files_cnt or 0),
+            "sections": int(sec_cnt or 0),
+            "tokens": int(tok_cnt or 0),
+        }
+        await ctx.settings.set("ai_docs_state", new_state)
+        return new_state
+    except Exception as e:
+        log.exception("ai_docs site sync failed")
+        state["checked"] = now
+        state["error"] = f"خطا در خواندن سایت داکیومنت: {type(e).__name__}"
+        await ctx.settings.set("ai_docs_state", state)
+        return state
+
+
 async def sync_docs(ctx: AppContext, *, force: bool = False) -> dict[str, Any]:
-    """Fetch changed Markdown files from GitHub and update `ai_sections` + `ai_docs_state`."""
+    """Fetch changed docs from GitHub repo OR a public docs website and update `ai_sections` + `ai_docs_state`."""
     cfg = ctx.settings.get("ai_docs") or {}
     state = ctx.settings.get("ai_docs_state") or {"sha": "", "checked": 0, "error": "", "files": 0, "sections": 0, "tokens": 0}
     repo = (cfg.get("repo") or "").strip()
+    site = (cfg.get("site") or "").strip()
     if not repo:
+        if site:
+            return await _sync_site_docs(ctx, site, force=force)
         return state
     branch = (cfg.get("branch") or "").strip()
     docs_path = (cfg.get("path") or "").strip().strip("/")
@@ -341,14 +759,17 @@ async def sync_docs(ctx: AppContext, *, force: bool = False) -> dict[str, Any]:
 
 
 async def scheduler_step(bot, ctx: AppContext, now: int) -> None:
-    """Called by scheduler every tick; runs at most once every 10 minutes when AI is on and a repo is set."""
+    """Called by scheduler every tick; runs every 10m for GitHub repos or every 6h for websites."""
     if not ctx.settings.get("ai_on"):
         return
     cfg = ctx.settings.get("ai_docs") or {}
-    if not (cfg.get("repo") or "").strip():
+    repo = (cfg.get("repo") or "").strip()
+    site = (cfg.get("site") or "").strip()
+    if not repo and not site:
         return
+    interval = SYNC_INTERVAL if repo else SITE_SYNC_INTERVAL
     key = id(ctx)
-    if now - _LAST_SCHED_RUN.get(key, 0) < SYNC_INTERVAL:
+    if now - _LAST_SCHED_RUN.get(key, 0) < interval:
         return
     _LAST_SCHED_RUN[key] = now
     await sync_docs(ctx)

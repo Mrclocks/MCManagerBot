@@ -105,6 +105,8 @@ async def home_screen(event, ctx: AppContext, role: str | None) -> None:
     dcfg = ctx.settings.get("ai_docs") or {}
     dstate = ctx.settings.get("ai_docs_state") or {}
     repo = (dcfg.get("repo") or "").strip()
+    site = (dcfg.get("site") or "").strip()
+    source_lbl = repo or site
 
     lines = [
         f"🧠 <b>هوش مصنوعی</b> — {'🟢 روشن' if on else '⚪️ خاموش'}",
@@ -112,9 +114,9 @@ async def home_screen(event, ctx: AppContext, role: str | None) -> None:
         f"امروز: <b>{t['questions']}</b> سؤال · ${t['cost_usd']:.2f} از سقف ${day_cap:g} · "
         f"این ماه: ${m['cost_usd']:.2f} از ${mon_cap:g}",
     ]
-    if repo:
+    if source_lbl:
         chk = f" · به‌روزرسانی: {ago(dstate['checked'])} پیش" if dstate.get("checked") else ""
-        doc_line = f"📚 داکیومنت: <code>{esc(repo)}</code> · {dstate.get('sections', 0)} بخش{chk}"
+        doc_line = f"📚 داکیومنت: <code>{esc(source_lbl)}</code> · {dstate.get('sections', 0)} بخش{chk}"
         if dstate.get("error"):
             doc_line += f"\n⚠️ {esc(dstate['error'])}"
         lines.append(doc_line)
@@ -136,7 +138,7 @@ async def home_screen(event, ctx: AppContext, role: str | None) -> None:
         warns.append("مدل اصلی انتخاب نشده (🔁 تعویض مدل).")
     if main_id and bak_id and main_id == bak_id:
         warns.append("مدل اصلی و پشتیبان یکی هستند.")
-    if not repo or not dstate.get("sections"):
+    if not source_lbl or not dstate.get("sections"):
         warns.append("داکیومنت هنوز ایندکس نشده (📚 داکیومنت).")
     if warns:
         lines.append("")
@@ -657,21 +659,39 @@ async def in_ai_add_model(msg: Message, ctx: AppContext, d: dict, state: FSMCont
 async def docs_screen(event, ctx: AppContext) -> None:
     cfg = ctx.settings.get("ai_docs") or {}
     st = ctx.settings.get("ai_docs_state") or {}
-    repo = cfg.get("repo") or "—"
+    repo = (cfg.get("repo") or "").strip()
+    site = (cfg.get("site") or "").strip()
     branch = cfg.get("branch") or "پیش‌فرض ریپو"
     path = cfg.get("path") or "(کل ریپو)"
     url_tpl = cfg.get("url") or "لینک مستقیم گیت‌هاب"
-    lines = [
-        "📚 <b>داکیومنت پروژه (از گیت‌هاب)</b>",
+    unit = "صفحه" if (site and not repo) else "فایل"
+
+    lines = ["📚 <b>داکیومنت پروژه</b>", ""]
+    if site and not repo:
+        lines += [
+            "🌐 منبع: <b>سایت راهنما (بدون ریپو)</b>",
+            f"🔗 آدرس سایت: <code>{esc(site)}</code>",
+        ]
+    elif repo:
+        lines += [
+            "📦 منبع: <b>ریپوی گیت‌هاب</b>",
+            f"📦 ریپو: <code>{esc(repo)}</code>",
+            f"🌿 برنچ: <code>{esc(branch)}</code>",
+            f"📁 پوشه: <code>{esc(path)}</code>",
+            f"🔗 الگوی آدرس سایت: <code>{esc(url_tpl)}</code>",
+        ]
+    else:
+        lines += [
+            "منبع هنوز تنظیم نشده؛ یکی از دو روش زیر را انتخاب کنید:",
+            "• <b>📦 ریپو (گیت‌هاب)</b>: خواندن فایل‌های Markdown از ریپوی عمومی یا خصوصی.",
+            "• <b>🌐 سایت راهنما</b>: خواندن مستقیم صفحات یک سایت داکیومنت (بدون نیاز به ریپو).",
+        ]
+
+    lines += [
         "",
-        f"📦 ریپو: <code>{esc(repo)}</code>",
-        f"🌿 برنچ: <code>{esc(branch)}</code>",
-        f"📁 پوشه: <code>{esc(path)}</code>",
-        f"🔗 آدرس سایت: <code>{esc(url_tpl)}</code>",
-        "",
-        f"📊 وضعیت: <b>{st.get('files', 0)}</b> فایل · <b>{st.get('sections', 0)}</b> بخش · ~<b>{st.get('tokens', 0):,}</b> توکن",
+        f"📊 وضعیت: <b>{st.get('files', 0)}</b> {unit} · <b>{st.get('sections', 0)}</b> بخش · ~<b>{st.get('tokens', 0):,}</b> توکن",
     ]
-    if st.get("sha"):
+    if st.get("sha") and not str(st["sha"]).startswith("site:"):
         lines.append(f"🔖 کامیت: <code>{esc(st['sha'][:8])}</code>")
     if st.get("checked"):
         lines.append(f"🕒 آخرین بررسی: {ago(st['checked'])} پیش")
@@ -679,11 +699,13 @@ async def docs_screen(event, ctx: AppContext) -> None:
         lines.append(f"\n⚠️ {esc(st['error'])}")
 
     rows = [
-        [ab("📦 ریپو", "adm:ai:kb:repo"), ab("🌿 برنچ", "adm:ai:kb:br")],
-        [ab("📁 پوشه", "adm:ai:kb:path"), ab("🔗 آدرس سایت", "adm:ai:kb:url")],
-        [ab("🔄 به‌روزرسانی الان", "adm:ai:kb:sync"), ab("🗑 حذف داکیومنت", "adm:ai:kb:del")],
-        [ab("🔙 بازگشت", "adm:ai")],
+        [ab("📦 ریپو (گیت‌هاب)", "adm:ai:kb:repo"), ab("🌐 سایت راهنما", "adm:ai:kb:site")],
     ]
+    if repo or not site:
+        rows.append([ab("🌿 برنچ", "adm:ai:kb:br"), ab("📁 پوشه", "adm:ai:kb:path")])
+        rows.append([ab("🔗 الگوی آدرس سایت", "adm:ai:kb:url")])
+    rows.append([ab("🔄 به‌روزرسانی الان", "adm:ai:kb:sync"), ab("🗑 حذف داکیومنت", "adm:ai:kb:del")])
+    rows.append([ab("🔙 بازگشت", "adm:ai")])
     await show(event, "\n".join(lines), kb(*rows))
 
 
@@ -698,7 +720,7 @@ async def cb_docs_delete(cb: CallbackQuery, ctx: AppContext) -> None:
         return await show(
             cb,
             "🗑 <b>حذف تنظیمات و ایندکس داکیومنت</b>\n\n"
-            "ریپو، برنچ، پوشه، الگوی آدرس سایت و همه‌ی بخش‌های ایندکس‌شده پاک می‌شوند و به پیش‌فرض برمی‌گردند. ادامه؟",
+            "ریپو، سایت راهنما، برنچ، پوشه، الگوی آدرس سایت و همه‌ی بخش‌های ایندکس‌شده پاک می‌شوند و به پیش‌فرض برمی‌گردند. ادامه؟",
             kb([ab("✅ بله، حذف شود", "adm:ai:kb:delok"), ab("↩️ نه", "adm:ai:kb")]),
         )
     await docs.clear_docs(ctx)
@@ -724,6 +746,7 @@ async def cb_docs_pick_repo(cb: CallbackQuery, ctx: AppContext) -> None:
         return await cb.answer("ریپو پیدا نشد.", show_alert=True)
     cfg = ctx.settings.get("ai_docs") or {}
     cfg["repo"] = r["full_name"]
+    cfg["site"] = ""
     await history.set_bot(ctx, "ai_docs", cfg)
     st = ctx.settings.get("ai_docs_state") or {}
     st["sha"] = ""
@@ -745,6 +768,7 @@ async def in_kb_repo(msg: Message, ctx: AppContext, d: dict, state: FSMContext) 
         return await docs_screen(msg, ctx)
     cfg = ctx.settings.get("ai_docs") or {}
     cfg["repo"] = repo
+    cfg["site"] = ""
     await history.set_bot(ctx, "ai_docs", cfg)
     st = ctx.settings.get("ai_docs_state") or {}
     st["sha"] = ""
@@ -753,20 +777,49 @@ async def in_kb_repo(msg: Message, ctx: AppContext, d: dict, state: FSMContext) 
     await docs_screen(msg, ctx)
 
 
-@router.callback_query(F.data.regexp(r"^adm:ai:kb:(br|path|url|sync)$"))
+@on_input("ai_kb_site")
+async def in_kb_site(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    raw = (msg.text or "").strip()
+    if raw == "-":
+        cfg = ctx.settings.get("ai_docs") or {}
+        cfg["site"] = ""
+        await history.set_bot(ctx, "ai_docs", cfg)
+        return await docs_screen(msg, ctx)
+    site_url = docs.normalize_site_url(raw)
+    if not site_url:
+        await flash(msg, "⚠️ آدرس معتبر نیست؛ باید با <code>https://</code> و دامنه‌ی عمومی باشد (مثلاً <code>https://docs.example.com</code>).")
+        return await docs_screen(msg, ctx)
+    cfg = ctx.settings.get("ai_docs") or {}
+    cfg["site"] = site_url
+    cfg["repo"] = ""
+    await history.set_bot(ctx, "ai_docs", cfg)
+    st = ctx.settings.get("ai_docs_state") or {}
+    st["sha"] = ""
+    await ctx.settings.set("ai_docs_state", st)
+    await ctx.audit(msg.from_user.id, "ai_docs", f"site={site_url}")
+    await docs_screen(msg, ctx)
+
+
+@router.callback_query(F.data.regexp(r"^adm:ai:kb:(site|br|path|url|sync)$"))
 async def cb_docs_field(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     act = cb.data.split(":")[3]
     if act == "sync":
         cfg = ctx.settings.get("ai_docs") or {}
-        if not (cfg.get("repo") or "").strip():
-            return await cb.answer("⚠️ ابتدا ریپو را تنظیم کنید.", show_alert=True)
+        repo = (cfg.get("repo") or "").strip()
+        site = (cfg.get("site") or "").strip()
+        if not repo and not site:
+            return await cb.answer("⚠️ ابتدا ریپو یا سایت راهنما را تنظیم کنید.", show_alert=True)
         st = await docs.sync_docs(ctx, force=True)
+        unit = "صفحه" if (site and not repo) else "فایل"
         if st.get("error"):
             await cb.answer(f"⚠️ {st['error']}"[:190], show_alert=True)
         else:
-            await cb.answer(f"✅ {st.get('files', 0)} فایل · {st.get('sections', 0)} بخش ایندکس شد.", show_alert=True)
+            await cb.answer(f"✅ {st.get('files', 0)} {unit} · {st.get('sections', 0)} بخش ایندکس شد.", show_alert=True)
         return await docs_screen(cb, ctx)
     prompts = {
+        "site": ("ai_kb_site", "🌐 آدرس سایت راهنما را بفرستید، مثلاً <code>https://docs.example.com</code> یا "
+                               "<code>https://example.com/docs</code>\n"
+                               "<i>ربات صفحات سایت را از sitemap.xml یا لینک‌های داخلی همان مسیر می‌خواند و بخش‌بندی می‌کند.</i>"),
         "br": ("ai_kb_branch", "🌿 نام برنچ را بفرستید (یا <code>-</code> برای برنچ پیش‌فرض ریپو):"),
         "path": ("ai_kb_path", "📁 مسیر پوشه‌ی داکیومنت را بفرستید، مثلاً <code>docs</code> (یا <code>-</code> برای کل ریپو):"),
         "url": ("ai_kb_url", "🔗 الگوی آدرس سایت داکیومنت را بفرستید، مثلاً <code>https://docs.example.com/{path}#{anchor}</code>\n"

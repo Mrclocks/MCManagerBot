@@ -47,7 +47,7 @@ DEFAULTS: dict[str, Any] = {
     "ai_rules": "",             # owner/admin free-text rules ("" = built-in default text)
     "ai_day_usd": 1.0,          # daily cap, USD (0 = no AI at all)
     "ai_month_usd": 10.0,
-    "ai_docs": {"repo": "", "branch": "", "path": "docs", "url": ""},
+    "ai_docs": {"repo": "", "branch": "", "path": "docs", "url": "", "site": ""},
     "ai_docs_state": {"sha": "", "checked": 0, "error": "", "files": 0, "sections": 0, "tokens": 0},
     "ai_warned": {"day": 0, "level": 0},
     "ai_unpriced_daily": 200,   # questions/day (all groups) for models without a known price
