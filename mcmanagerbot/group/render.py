@@ -220,6 +220,7 @@ class Content:
     ctype: str | None = None        # photo / video / animation / document / audio / voice / video_note / sticker
     file_id: str | None = None
     popup_prefix: str = "gq:p:0"    # callback of popup buttons (+ ":index")
+    blocks: list | None = None      # rich: ready-made body blocks (headings, lists, code…) instead of paragraphs of html
 
 
 def rich_message(c: Content) -> InputRichMessage:
@@ -236,7 +237,7 @@ def rich_message(c: Content) -> InputRichMessage:
         blocks.append(InputRichBlockVideo(video=InputMediaVideo(media=c.file_id)))
     elif c.ctype == "animation":
         blocks.append(InputRichBlockAnimation(animation=InputMediaAnimation(media=c.file_id)))
-    blocks += paragraphs(c.html)
+    blocks += c.blocks if c.blocks else paragraphs(c.html)
     blocks += rich_buttons(c.buttons, c.popup_prefix, c.align)
     if c.footer.strip():
         blocks.append(InputRichBlockFooter(text=to_rich(c.footer.strip())))

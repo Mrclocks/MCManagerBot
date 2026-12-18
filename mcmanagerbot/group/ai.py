@@ -2,6 +2,7 @@
 (optional), screenshots; /teach (an admin corrects an answer) and 👍/👎 reactions as feedback."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import logging
@@ -16,9 +17,9 @@ from aiogram.types import Message, MessageReactionUpdated
 from ..ai import budget, docs
 from ..ai.answer import AnswerResult, answer, set_log_message
 from ..context import AppContext
-from ..core.htmlutil import esc
 from ..services.cleaner import Recent
 from .common import PREFIX, groups, notice, sender_is_admin
+from . import ai_format
 from .render import Btn, Content, deliver
 
 log = logging.getLogger("mcmanagerbot.group.ai")
@@ -75,28 +76,9 @@ async def bot_username(bot: Bot) -> str:
 
 
 # ---- rendering -----------------------------------------------------------------------------------------------------
-_CODE_BLOCK_RE = re.compile(r"```[^\n`]*\n?(.*?)```", re.S)
-_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
-_BOLD_RE = re.compile(r"\*\*(.+?)\*\*|__(.+?)__", re.S)
-_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", re.M)
-_BULLET_RE = re.compile(r"^(\s*)[*-]\s+", re.M)
-
-
 def md_to_html(text: str) -> str:
-    """The model's light Markdown as Telegram HTML: code blocks, `code`, **bold**, headings and bullets."""
-    blocks: list[str] = []
-
-    def _stash(html_piece: str) -> str:
-        blocks.append(html_piece)
-        return f"\x00{len(blocks) - 1}\x00"
-
-    s = _CODE_BLOCK_RE.sub(lambda m: _stash(f"<pre>{esc(m.group(1).rstrip())}</pre>"), text or "")
-    s = _INLINE_CODE_RE.sub(lambda m: _stash(f"<code>{esc(m.group(1))}</code>"), s)
-    s = esc(s)
-    s = _HEADING_RE.sub(lambda m: f"<b>{m.group(1)}</b>", s)
-    s = _BOLD_RE.sub(lambda m: f"<b>{m.group(1) or m.group(2)}</b>", s)
-    s = _BULLET_RE.sub(lambda m: f"{m.group(1)}• ", s)
-    return re.sub("\x00(\\d+)\x00", lambda m: blocks[int(m.group(1))], s)
+    """The model's light Markdown as Telegram HTML (simple messages); rich messages use ai_format.to_blocks."""
+    return ai_format.to_html(text)
 
 
 async def _support_button(ctx: AppContext, uname: str, user_id: int, chat_id: int, question: str) -> Btn | None:
@@ -130,7 +112,8 @@ async def build_answer_content(ctx: AppContext, uname: str, res: AnswerResult, *
         buttons.append(Btn(text=f"📖 {title}", kind="url", value=r["url"], join=(len(buttons) % 2 == 1)))
         if len(buttons) >= 4:
             break
-    return Content(html=md_to_html(res.text), rich=True, buttons=buttons, footer=FOOTER_TEXT)
+    return Content(html=md_to_html(res.text), blocks=ai_format.to_blocks(res.text), rich=True, buttons=buttons,
+                   footer=FOOTER_TEXT)
 
 
 # ---- answer bookkeeping --------------------------------------------------------------------------------------------
@@ -210,11 +193,28 @@ async def _serve(
         if cd > 0:
             _COOLDOWNS[(msg.chat.id, uid)] = time.monotonic()
 
-    kw = {"message_thread_id": thread_id} if thread_id else {}
+    typing = asyncio.create_task(_keep_typing(msg.bot, msg.chat.id, thread_id))
     try:
-        await msg.bot.send_chat_action(msg.chat.id, "typing", **kw)
-    except TelegramAPIError:
-        pass
+        await _answer_and_send(msg, ctx, question=question, context=context, reply_to=reply_to, thread_id=thread_id,
+                               prev_turns=prev_turns, image_msgs=image_msgs, uid=uid, conf=conf)
+    finally:
+        typing.cancel()
+
+
+async def _keep_typing(bot: Bot, chat_id: int, thread_id: int | None) -> None:
+    """"typing…" for as long as the answer takes (Telegram shows one action for ~5 seconds)."""
+    kw = {"message_thread_id": thread_id} if thread_id else {}
+    for _ in range(30):
+        try:
+            await bot.send_chat_action(chat_id, "typing", **kw)
+        except TelegramAPIError:
+            return
+        await asyncio.sleep(4.5)
+
+
+async def _answer_and_send(msg: Message, ctx: AppContext, *, question: str, context: str, reply_to: int,
+                           thread_id: int | None, prev_turns: list[tuple[str, str]] | None,
+                           image_msgs: tuple[Message | None, ...], uid: int, conf: dict) -> None:
     images = await _images_of(msg.bot, *image_msgs) if image_msgs and conf.get("ai_vision", True) else []
     progress: list[int] = []
 
@@ -226,14 +226,14 @@ async def _serve(
 
     res = await answer(msg.bot, ctx, chat_id=msg.chat.id, user_id=uid, question=question, context=context,
                        images=images, on_progress=on_progress)
-    if progress:
+    uname = await bot_username(msg.bot)
+    content = await build_answer_content(ctx, uname, res, user_id=uid, chat_id=msg.chat.id, question=question)
+    sent = await deliver(msg.bot, ctx, msg.chat.id, content, reply_to=reply_to, thread_id=thread_id)
+    if progress:                              # removed after the answer is up, so the chat never looks empty
         try:
             await msg.bot.delete_message(msg.chat.id, progress[0])
         except TelegramAPIError:
             pass
-    uname = await bot_username(msg.bot)
-    content = await build_answer_content(ctx, uname, res, user_id=uid, chat_id=msg.chat.id, question=question)
-    sent = await deliver(msg.bot, ctx, msg.chat.id, content, reply_to=reply_to, thread_id=thread_id)
     if sent is not None:
         await _record_answer(ctx, msg.chat.id, sent.message_id, uid)
         await set_log_message(ctx, res.log_id, sent.message_id)

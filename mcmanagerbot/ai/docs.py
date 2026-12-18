@@ -1258,12 +1258,18 @@ async def search_sections(ctx: AppContext, query: str, *, source: str = "", excl
     exclude = exclude or set()
     words = _expand_query(query)
     pool = (max_sections + len(exclude)) * 4
-    kw_rows = await _keyword_rank(ctx, words, source, pool) if words else []
+    async def _kw() -> list[dict[str, Any]]:
+        return await _keyword_rank(ctx, words, source, pool) if words else []
+
+    async def _sem() -> list[tuple[int, float]]:
+        from . import vectors
+        return await vectors.search(ctx, query, source, pool) if semantic else []
+
+    kw_rows, sem_hits = await asyncio.gather(_kw(), _sem())       # the query embedding is a network call
     by_id: dict[int, dict[str, Any]] = {r["id"]: r for r in kw_rows}
     score: dict[int, float] = {r["id"]: 1.0 / (60 + i) for i, r in enumerate(kw_rows)}
-    if semantic:
-        from . import vectors
-        for i, (sid, _) in enumerate(await vectors.search(ctx, query, source, pool)):
+    if sem_hits:
+        for i, (sid, _) in enumerate(sem_hits):
             score[sid] = score.get(sid, 0.0) + 1.0 / (60 + i)
         missing = [sid for sid in score if sid not in by_id]
         if missing:
