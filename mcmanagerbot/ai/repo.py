@@ -33,9 +33,10 @@ SKIP_DIRS = {
 }
 SKIP_FILES = {
     "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock",
-    "cargo.lock", "composer.lock", "gemfile.lock",
+    "cargo.lock", "composer.lock", "gemfile.lock", "bun.lock", "bun.lockb", "uv.lock",
 }
-MAX_SINGLE_FILE_BYTES = 512 * 1024       # skip huge generated/data blobs (>512 KB)
+MAX_SINGLE_FILE_BYTES = 128 * 1024       # skip huge generated/data/translation blobs (>128 KB)
+MAX_AVG_LINE_CHARS = 400                 # skip minified / single-line data bundles
 MAX_REPO_MAP_CHARS = 12000               # ~3-4K tokens max for the cached repo map
 MAX_CODE_CHUNK_LINES = 80
 MAX_SLICE_LINES = 120
@@ -200,6 +201,8 @@ def scan_local_files(cfg: Any, *, docs_path: str = "", include_code: bool = True
                 if b"\x00" in raw[:2048]:          # skip binary files
                     continue
                 text = raw.decode("utf-8", errors="replace")
+                if len(text) > 4096 and (len(text) / (text.count("\n") + 1)) > MAX_AVG_LINE_CHARS:
+                    continue
             except OSError:
                 continue
             sha = hashlib.sha1(raw).hexdigest()[:16]

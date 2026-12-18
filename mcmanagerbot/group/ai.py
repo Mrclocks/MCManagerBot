@@ -77,7 +77,7 @@ async def build_answer_content(ctx: AppContext, uname: str, res: AnswerResult) -
     buttons: list[Btn] = []
     if res.section_ids:
         placeholders = ",".join("?" for _ in res.section_ids)
-        rows = await ctx.db.fetchall(
+        rows = await ctx.ai_db.fetchall(
             f"SELECT id, title, url FROM ai_sections WHERE id IN ({placeholders})",
             tuple(res.section_ids),
         )

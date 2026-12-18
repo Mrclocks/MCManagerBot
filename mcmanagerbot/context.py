@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -14,6 +15,7 @@ from .github import events as _github_events  # noqa: F401  (register the GitHub
 from .core.buttons import Buttons
 from .core.settings import Settings
 from .core.texts import Texts
+from .migrations import AI_INDEX_MIGRATIONS
 from .services.cleaner import Cleaner
 from . import ui
 from .db import Database
@@ -32,6 +34,7 @@ class AppContext:
     # user id -> (monotonic time, username, full name) of the last write of their row (see CoreMiddleware._register)
     user_rows: dict = field(default_factory=dict)
     github: Any = None        # GitHubService (github/poller.py)
+    ai_db: Database = None    # separate rebuildable AI docs/code index cache (ai_index.db)
     started_at: int = field(default_factory=lambda: int(time.time()))
 
     def forget_user(self, user_id: int) -> None:
@@ -62,8 +65,11 @@ class AppContext:
 async def build_context(config: Config) -> AppContext:
     db = Database(config.db_path)
     await db.connect()
+    ai_db_path: str | Path = ":memory:" if str(config.db_path) == ":memory:" else Path(config.db_path).parent / "ai_index.db"
+    ai_db = Database(ai_db_path, migrations=AI_INDEX_MIGRATIONS, incremental_vacuum=True)
+    await ai_db.connect()
     settings = Settings(db)
-    ctx = AppContext(config, db, settings, Texts(db), Buttons(db), Cleaner(db, settings))
+    ctx = AppContext(config, db, settings, Texts(db), Buttons(db), Cleaner(db, settings), ai_db=ai_db)
     ui.configure(ctx.cleaner, ctx.forget_user)
     from .github.poller import GitHubService
     ctx.github = GitHubService(ctx)

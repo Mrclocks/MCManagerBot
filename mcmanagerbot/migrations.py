@@ -558,4 +558,27 @@ MIGRATIONS: list[str] = [
         PRIMARY KEY (chat_id, message_id)
     );
     """,
+    # ---- 20: Move rebuildable AI docs/code index out of the main bot DB into its own cache DB (ai_index.db) --------
+    """
+    DROP TABLE IF EXISTS ai_sections_fts;
+    DROP TABLE IF EXISTS ai_sections;
+    """,
+]
+
+# Schema for the separate rebuildable AI documentation/code search cache (`ai_index.db`), kept outside the main bot DB
+# so backups and everyday bot operations stay tiny and fast even for large repositories.
+AI_INDEX_MIGRATIONS: list[str] = [
+    """
+    CREATE TABLE ai_sections (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        path        TEXT NOT NULL,
+        blob_sha    TEXT NOT NULL,
+        anchor      TEXT NOT NULL DEFAULT '',
+        title       TEXT NOT NULL,
+        body        TEXT NOT NULL,
+        url         TEXT NOT NULL,
+        tokens      INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX idx_ai_sections_path ON ai_sections(path);
+    """,
 ]

@@ -347,7 +347,7 @@ async def answer(
             placeholders = ",".join("?" for _ in raw_ids)
             existing = {
                 r["id"]
-                for r in await ctx.db.fetchall(f"SELECT id FROM ai_sections WHERE id IN ({placeholders})", tuple(raw_ids))
+                for r in await ctx.ai_db.fetchall(f"SELECT id FROM ai_sections WHERE id IN ({placeholders})", tuple(raw_ids))
             }
             seen: set[int] = set()
             for sid in raw_ids:

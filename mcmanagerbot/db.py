@@ -12,8 +12,16 @@ from .migrations import MIGRATIONS
 
 
 class Database:
-    def __init__(self, path: str | Path):
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        migrations: Sequence[str] | None = None,
+        incremental_vacuum: bool = False,
+    ):
         self.path = str(path)
+        self._migrations: Sequence[str] = MIGRATIONS if migrations is None else migrations
+        self._incremental_vacuum = incremental_vacuum
         self._conn: aiosqlite.Connection | None = None
         self._lock = asyncio.Lock()
         self._section = asyncio.Lock()
@@ -23,6 +31,9 @@ class Database:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = await aiosqlite.connect(self.path)
         self._conn.row_factory = sqlite3.Row
+        if self._incremental_vacuum and self.path != ":memory:":
+            await self._conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
+            await self._conn.execute("PRAGMA synchronous=NORMAL")
         await self._conn.execute("PRAGMA journal_mode=WAL")
         await self._conn.execute("PRAGMA foreign_keys=ON")
         await self._conn.execute("PRAGMA busy_timeout=5000")
@@ -39,20 +50,23 @@ class Database:
         return self._conn
 
     async def migrate(self) -> None:
+        reclaim = False
         async with self._lock:
             cur = await self.conn.execute("PRAGMA user_version")
             current = (await cur.fetchone())[0]
-            if current >= len(MIGRATIONS):
+            if current >= len(self._migrations):
                 return
             # table rebuilds (DROP + RENAME) must not fire ON DELETE CASCADE: the documented SQLite
             # procedure is to switch foreign keys off (outside a transaction) and verify afterwards
             await self.conn.commit()
             await self.conn.execute("PRAGMA foreign_keys=OFF")
             try:
-                for version, script in enumerate(MIGRATIONS, start=1):
+                for version, script in enumerate(self._migrations, start=1):
                     if version <= current:
                         continue
                     await self.conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version={version};\nCOMMIT;")
+                    if "DROP TABLE" in script.upper():
+                        reclaim = True
                 cur = await self.conn.execute("PRAGMA foreign_key_check")
                 bad = await cur.fetchall()
                 if bad:
@@ -61,6 +75,19 @@ class Database:
                 if self.conn.in_transaction:
                     await self.conn.rollback()
                 await self.conn.execute("PRAGMA foreign_keys=ON")
+        if reclaim:
+            await self.vacuum(full=True)
+
+    async def vacuum(self, *, full: bool = False) -> None:
+        """Reclaim freed pages back to the OS (full VACUUM or incremental free-page trim)."""
+        async with self._lock:
+            await self.conn.commit()
+            if full:
+                await self.conn.execute("VACUUM")
+            elif self._incremental_vacuum:
+                await self.conn.execute("PRAGMA incremental_vacuum(4000)")
+            if self.path != ":memory:":
+                await self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def write_lock(self) -> asyncio.Lock:
         """A critical section for read-then-write sequences that must not interleave (the per-statement

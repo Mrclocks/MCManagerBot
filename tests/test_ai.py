@@ -189,7 +189,7 @@ async def _connect_claude(h, monkeypatch, hub: FakeAnthropicHub, key: str = "sk-
 
 async def _seed_doc_section(h, title: str = "نصب ربات", body: str = "برای نصب از pip استفاده کنید.",
                             url: str = "https://github.com/acme/repo/blob/main/docs/install.md#نصب-ربات"):
-    sid = await h.ctx.db.execute(
+    sid = await h.ctx.ai_db.execute(
         "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
         ("docs/install.md", "b1", "نصب-ربات", title, body, url, 20),
     )
@@ -292,7 +292,7 @@ async def test_5_docs_indexing_incremental_and_urls(h):
     assert st["sections"] == 4   # intro + نصب ربات + نصب ربات (dup) + سوالات متداول
     assert len(gh.content_requests) == 2
 
-    rows = await h.ctx.db.fetchall("SELECT path, anchor, title, url FROM ai_sections ORDER BY path, id")
+    rows = await h.ctx.ai_db.fetchall("SELECT path, anchor, title, url FROM ai_sections ORDER BY path, id")
     anchors = [r["anchor"] for r in rows if r["path"] == "docs/install.md"]
     assert "نصب-ربات" in anchors
     assert "نصب-ربات-1" in anchors
@@ -315,7 +315,7 @@ async def test_5_docs_indexing_incremental_and_urls(h):
     st2 = await docs.sync_docs(h.ctx)
     assert gh.content_requests == ["docs/install.md"]
     assert st2["files"] == 1
-    rows2 = await h.ctx.db.fetchall("SELECT path, url FROM ai_sections")
+    rows2 = await h.ctx.ai_db.fetchall("SELECT path, url FROM ai_sections")
     assert all(r["path"] == "docs/install.md" for r in rows2)
     assert rows2[0]["url"] == "https://docs.example.com/install#نصب-جدید"
 
@@ -869,7 +869,7 @@ async def test_reset_docs_and_ai_settings_to_defaults(h, monkeypatch):
     await h.press("adm:ai:kb:del", uid=OWNER)
     assert "حذف تنظیمات و ایندکس داکیومنت" in h.screen()[0]
     await h.press("adm:ai:kb:delok", uid=OWNER)
-    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0) == 0
+    assert await h.ctx.ai_db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0) == 0
     assert h.ctx.settings.get("ai_docs") == {"repo": "", "branch": "", "path": "docs", "url": "", "site": "", "include_code": True}
     assert h.ctx.settings.get("ai_docs_state")["sections"] == 0
 
@@ -891,7 +891,7 @@ async def test_reset_docs_and_ai_settings_to_defaults(h, monkeypatch):
     assert h.ctx.settings.get("ai_rules") == ""
     assert h.ctx.settings.get("ai_day_usd") == 1.0
     assert h.ctx.settings.get("ai_month_usd") == 10.0
-    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0) == 0
+    assert await h.ctx.ai_db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0) == 0
     assert await h.ctx.db.scalar("SELECT 1 FROM ai_conns WHERE id=?", (c["id"],)) == 1, "connections must be kept"
 
 
@@ -936,7 +936,7 @@ async def test_site_docs_sitemap_html_and_ssrf_guard(h, monkeypatch):
     st = await docs.sync_docs(h.ctx, force=True)
     assert st["files"] == 2
     assert st["sections"] == 3
-    rows = await h.ctx.db.fetchall("SELECT path, anchor, title, body, url FROM ai_sections ORDER BY path, id")
+    rows = await h.ctx.ai_db.fetchall("SELECT path, anchor, title, body, url FROM ai_sections ORDER BY path, id")
     assert all("blog/ignored" not in r["path"] for r in rows)
     assert all("منوی تکراری" not in r["body"] and "var x=1" not in r["body"] for r in rows)
     urls = {r["url"] for r in rows}
@@ -961,7 +961,7 @@ async def test_site_docs_bfs_fallback_without_sitemap(h, monkeypatch):
     st = await docs.sync_docs(h.ctx, force=True)
     assert st["files"] == 2
     assert st["sections"] == 2
-    rows = await h.ctx.db.fetchall("SELECT title, url FROM ai_sections")
+    rows = await h.ctx.ai_db.fetchall("SELECT title, url FROM ai_sections")
     assert any(r["title"] == "کانفیگ" and r["url"].startswith("https://help.example.com/docs/config") for r in rows)
 
 
@@ -1062,3 +1062,48 @@ async def test_natural_prose_sources_and_one_hop_read_file(h, monkeypatch):
     assert len(hub.requests) == 2
     assert "DEFAULT_PORT = 8443" in hub.requests[1]["messages"][0]["content"]
     assert "8443" in _rich_str(calls(h, "SendRichMessage")[-1])
+
+
+async def test_ai_index_db_isolated_contentless_fts_and_filters(h):
+    from pathlib import Path
+    from mcmanagerbot.ai import repo as local_repo
+
+    # 1. Main DB has no ai_sections table (dropped in migration 20); index lives in separate ai_index.db
+    main_tbl = await h.ctx.db.scalar(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='ai_sections'", (), None
+    )
+    assert main_tbl is None
+    idx_path = Path(h.ctx.config.db_path).parent / "ai_index.db"
+    assert idx_path.is_file()
+
+    # 2. Contentless FTS5 works for bm25 retrieval without storing duplicate body text
+    big_filler = "توضیحات عمومی پروژه و راهنمای بخش‌های مختلف. " * 200
+    for i in range(6):
+        await h.ctx.ai_db.execute(
+            "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
+            (f"docs/p{i}.md", f"s{i}", f"a{i}", f"بخش {i}", big_filler, f"https://example.com/{i}", 1000),
+        )
+    target_id = await h.ctx.ai_db.execute(
+        "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
+        ("docs/backup.md", "sb", "bk", "تنظیم بکاپ خودکار", "بکاپ روزانه با cron انجام می‌شود.", "https://example.com/bk", 500),
+    )
+    await docs._rebuild_fts(h.ctx.ai_db)
+    secs, is_whole = await docs.retrieve_sections(h.ctx, "بکاپ خودکار")
+    assert is_whole is False
+    assert secs and secs[0]["id"] == target_id
+
+    # 3. scan_local_files skips >128KB data blobs and minified single-line files
+    root = local_repo.repo_dir(h.ctx.config)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "normal.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    (root / "huge.json").write_text("{\n" + '"k": "v",\n' * 15000 + "}\n", encoding="utf-8")
+    (root / "bundle.js").write_text("var a=1;" * 1000, encoding="utf-8")
+    scanned = {p for p, _, _ in local_repo.scan_local_files(h.ctx.config, include_code=True)}
+    assert "normal.py" in scanned
+    assert "huge.json" not in scanned
+    assert "bundle.js" not in scanned
+
+    # 4. clear_docs empties and vacuums ai_index.db without touching main DB
+    await docs.clear_docs(h.ctx)
+    assert await h.ctx.ai_db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0) == 0
+

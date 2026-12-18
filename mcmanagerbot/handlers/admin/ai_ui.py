@@ -1119,7 +1119,7 @@ async def in_ai_test(msg: Message, ctx: AppContext, d: dict, state: FSMContext) 
     sec_titles: list[str] = []
     if res.section_ids:
         placeholders = ",".join("?" for _ in res.section_ids)
-        rows = await ctx.db.fetchall(f"SELECT id, title FROM ai_sections WHERE id IN ({placeholders})", tuple(res.section_ids))
+        rows = await ctx.ai_db.fetchall(f"SELECT id, title FROM ai_sections WHERE id IN ({placeholders})", tuple(res.section_ids))
         by_id = {r["id"]: r["title"] for r in rows}
         sec_titles = [by_id[sid] for sid in res.section_ids if sid in by_id]
 

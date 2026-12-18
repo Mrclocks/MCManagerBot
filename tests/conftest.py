@@ -141,6 +141,8 @@ async def h(tmp_path: Path):
         task.cancel()
     force_join.forget()
     greet._recent.clear()
+    if ctx.ai_db is not None:
+        await ctx.ai_db.close()
     await ctx.db.close()
 
     def detach(r):  # module-level routers are singletons; free them for the next test

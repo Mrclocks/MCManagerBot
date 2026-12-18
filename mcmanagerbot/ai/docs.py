@@ -238,12 +238,12 @@ def section_url(repo: str, branch: str, path: str, anchor: str, docs_path: str, 
 
 
 async def ensure_fts(db) -> bool:
-    """Create the FTS5 virtual table if SQLite was compiled with FTS5. Safe to call repeatedly."""
+    """Create the contentless FTS5 virtual table if SQLite was compiled with FTS5. Safe to call repeatedly."""
     try:
         has = await db.scalar("SELECT sqlite_compileoption_used('ENABLE_FTS5')", (), 0)
         if not has:
             return False
-        await db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS ai_sections_fts USING fts5(title, body)")
+        await db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS ai_sections_fts USING fts5(title, body, content='')")
         return True
     except Exception:
         return False
@@ -253,18 +253,22 @@ async def _rebuild_fts(db) -> None:
     if not await ensure_fts(db):
         return
     rows = await db.fetchall("SELECT id, title, body FROM ai_sections")
-    stmts: list[tuple[str, tuple[Any, ...]]] = [("DELETE FROM ai_sections_fts", ())]
+    stmts: list[tuple[str, tuple[Any, ...]]] = [
+        ("DROP TABLE IF EXISTS ai_sections_fts", ()),
+        ("CREATE VIRTUAL TABLE ai_sections_fts USING fts5(title, body, content='')", ()),
+    ]
     for r in rows:
         stmts.append(("INSERT INTO ai_sections_fts(rowid, title, body) VALUES(?,?,?)",
                       (r["id"], norm(r["title"]), norm(r["body"]))))
     await db.batch(stmts)
+    await db.vacuum(full=False)
 
 
 async def clear_docs(ctx: AppContext) -> None:
     """Reset docs config/state to defaults and delete all indexed sections, FTS rows, and local clone."""
-    await ctx.db.execute("DELETE FROM ai_sections")
-    if await ensure_fts(ctx.db):
-        await ctx.db.execute("DELETE FROM ai_sections_fts")
+    await ctx.ai_db.execute("DELETE FROM ai_sections")
+    await ctx.ai_db.execute("DROP TABLE IF EXISTS ai_sections_fts")
+    await ctx.ai_db.vacuum(full=True)
     local_repo.clear_local_clone(ctx.config)
     await ctx.settings.set("ai_docs", {"repo": "", "branch": "", "path": "docs", "url": "", "site": "", "include_code": True})
     await ctx.settings.set("ai_docs_state", {"sha": "", "checked": 0, "error": "", "files": 0, "sections": 0, "tokens": 0})
@@ -574,7 +578,7 @@ async def _sync_site_docs(ctx: AppContext, site_url: str, *, force: bool = False
             await ctx.settings.set("ai_docs_state", state)
             return state
 
-        existing_rows = await ctx.db.fetchall("SELECT DISTINCT path, blob_sha FROM ai_sections")
+        existing_rows = await ctx.ai_db.fetchall("SELECT DISTINCT path, blob_sha FROM ai_sections")
         existing = {r["path"]: r["blob_sha"] for r in existing_rows}
 
         stmts: list[tuple[str, tuple[Any, ...]]] = []
@@ -595,13 +599,13 @@ async def _sync_site_docs(ctx: AppContext, site_url: str, *, force: bool = False
                 ))
 
         if stmts:
-            await ctx.db.batch(stmts)
+            await ctx.ai_db.batch(stmts)
         if stmts or force:
-            await _rebuild_fts(ctx.db)
+            await _rebuild_fts(ctx.ai_db)
 
-        files_cnt = await ctx.db.scalar("SELECT COUNT(DISTINCT path) FROM ai_sections", (), 0)
-        sec_cnt = await ctx.db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0)
-        tok_cnt = await ctx.db.scalar("SELECT COALESCE(SUM(tokens), 0) FROM ai_sections", (), 0)
+        files_cnt = await ctx.ai_db.scalar("SELECT COUNT(DISTINCT path) FROM ai_sections", (), 0)
+        sec_cnt = await ctx.ai_db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0)
+        tok_cnt = await ctx.ai_db.scalar("SELECT COALESCE(SUM(tokens), 0) FROM ai_sections", (), 0)
         digest = hashlib.sha256(
             ",".join(f"{u}:{pages_data[u][0]}" for u in sorted(pages_data)).encode()
         ).hexdigest()[:12]
@@ -647,7 +651,8 @@ async def _sync_local_repo_docs(
         return None
     head_sha, resolved_branch = res
 
-    if not force and head_sha == state.get("sha") and local_repo.load_repo_map(ctx.config):
+    has_sections = bool(await ctx.ai_db.scalar("SELECT 1 FROM ai_sections LIMIT 1", (), 0))
+    if not force and has_sections and head_sha == state.get("sha") and local_repo.load_repo_map(ctx.config):
         state["checked"] = now
         await ctx.settings.set("ai_docs_state", state)
         return state
@@ -656,7 +661,7 @@ async def _sync_local_repo_docs(
     rmap = await asyncio.to_thread(local_repo.build_repo_map, files)
     local_repo.save_repo_map(ctx.config, rmap)
 
-    existing_rows = await ctx.db.fetchall("SELECT DISTINCT path, blob_sha FROM ai_sections")
+    existing_rows = await ctx.ai_db.fetchall("SELECT DISTINCT path, blob_sha FROM ai_sections")
     existing = {r["path"]: r["blob_sha"] for r in existing_rows}
     wanted = {p: sha for p, sha, _ in files}
 
@@ -668,7 +673,7 @@ async def _sync_local_repo_docs(
     unchanged_paths = [p for p, bsha, _ in files if not force and existing.get(p) == bsha]
     if unchanged_paths:
         placeholders = ",".join("?" for _ in unchanged_paths)
-        urows = await ctx.db.fetchall(
+        urows = await ctx.ai_db.fetchall(
             f"SELECT id, path, anchor, url FROM ai_sections WHERE path IN ({placeholders})",
             tuple(unchanged_paths),
         )
@@ -700,13 +705,13 @@ async def _sync_local_repo_docs(
                 ))
 
     if stmts:
-        await ctx.db.batch(stmts)
+        await ctx.ai_db.batch(stmts)
     if stmts or force:
-        await _rebuild_fts(ctx.db)
+        await _rebuild_fts(ctx.ai_db)
 
-    files_cnt = await ctx.db.scalar("SELECT COUNT(DISTINCT path) FROM ai_sections", (), 0)
-    sec_cnt = await ctx.db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0)
-    tok_cnt = await ctx.db.scalar("SELECT COALESCE(SUM(tokens), 0) FROM ai_sections", (), 0)
+    files_cnt = await ctx.ai_db.scalar("SELECT COUNT(DISTINCT path) FROM ai_sections", (), 0)
+    sec_cnt = await ctx.ai_db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0)
+    tok_cnt = await ctx.ai_db.scalar("SELECT COALESCE(SUM(tokens), 0) FROM ai_sections", (), 0)
 
     warn = ""
     if sec_cnt == 0:
@@ -769,7 +774,8 @@ async def _sync_docs_unlocked(ctx: AppContext, *, force: bool = False) -> dict[s
         if not head_sha:
             raise GitHubError("bad", "missing branch commit sha")
 
-        if not force and head_sha == state.get("sha"):
+        has_sections = bool(await ctx.ai_db.scalar("SELECT 1 FROM ai_sections LIMIT 1", (), 0))
+        if not force and has_sections and head_sha == state.get("sha"):
             state["checked"] = now
             await ctx.settings.set("ai_docs_state", state)
             return state
@@ -788,7 +794,7 @@ async def _sync_docs_unlocked(ctx: AppContext, *, force: bool = False) -> dict[s
 
         selected = md_files
 
-        existing_rows = await ctx.db.fetchall("SELECT DISTINCT path, blob_sha FROM ai_sections")
+        existing_rows = await ctx.ai_db.fetchall("SELECT DISTINCT path, blob_sha FROM ai_sections")
         existing = {r["path"]: r["blob_sha"] for r in existing_rows}
         wanted = {item["path"]: item.get("sha", "") for item in selected}
 
@@ -803,7 +809,7 @@ async def _sync_docs_unlocked(ctx: AppContext, *, force: bool = False) -> dict[s
         # If repo/branch/path/url template changed while blob_sha stayed identical, refresh URLs without re-fetching
         if unchanged_paths:
             placeholders = ",".join("?" for _ in unchanged_paths)
-            urows = await ctx.db.fetchall(
+            urows = await ctx.ai_db.fetchall(
                 f"SELECT id, path, anchor, url FROM ai_sections WHERE path IN ({placeholders})",
                 tuple(unchanged_paths),
             )
@@ -834,13 +840,13 @@ async def _sync_docs_unlocked(ctx: AppContext, *, force: bool = False) -> dict[s
                 ))
 
         if stmts:
-            await ctx.db.batch(stmts)
+            await ctx.ai_db.batch(stmts)
         if stmts or force:
-            await _rebuild_fts(ctx.db)
+            await _rebuild_fts(ctx.ai_db)
 
-        files_cnt = await ctx.db.scalar("SELECT COUNT(DISTINCT path) FROM ai_sections", (), 0)
-        sec_cnt = await ctx.db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0)
-        tok_cnt = await ctx.db.scalar("SELECT COALESCE(SUM(tokens), 0) FROM ai_sections", (), 0)
+        files_cnt = await ctx.ai_db.scalar("SELECT COUNT(DISTINCT path) FROM ai_sections", (), 0)
+        sec_cnt = await ctx.ai_db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0)
+        tok_cnt = await ctx.ai_db.scalar("SELECT COALESCE(SUM(tokens), 0) FROM ai_sections", (), 0)
 
         warn = ""
         if sec_cnt == 0:
@@ -975,16 +981,16 @@ def _cap_sections(rows: list[dict[str, Any]], max_sections: int = TOP_SECTIONS,
 
 async def retrieve_sections(ctx: AppContext, query: str) -> tuple[list[dict[str, Any]], bool]:
     """Return (sections, is_whole_docs) to include in the prompt (token-budgeted for speed & low cost)."""
-    total = int(await ctx.db.scalar("SELECT COALESCE(SUM(tokens), 0) FROM ai_sections", (), 0) or 0)
+    total = int(await ctx.ai_db.scalar("SELECT COALESCE(SUM(tokens), 0) FROM ai_sections", (), 0) or 0)
     if total <= SMALL_DOCS_TOKENS:
-        rows = await ctx.db.fetchall("SELECT id, path, anchor, title, body, url, tokens FROM ai_sections ORDER BY path, id")
+        rows = await ctx.ai_db.fetchall("SELECT id, path, anchor, title, body, url, tokens FROM ai_sections ORDER BY path, id")
         return [dict(r) for r in rows], True
 
     words = _expand_query(query)
-    if words and await ensure_fts(ctx.db):
+    if words and await ensure_fts(ctx.ai_db):
         try:
             fts_q = " OR ".join(f'"{w}"' for w in words)
-            rows = await ctx.db.fetchall(
+            rows = await ctx.ai_db.fetchall(
                 "SELECT s.id, s.path, s.anchor, s.title, s.body, s.url, s.tokens "
                 "FROM ai_sections_fts f JOIN ai_sections s ON s.id = f.rowid "
                 "WHERE ai_sections_fts MATCH ? ORDER BY bm25(ai_sections_fts) LIMIT ?",
@@ -996,7 +1002,7 @@ async def retrieve_sections(ctx: AppContext, query: str) -> tuple[list[dict[str,
             pass
 
     # Fallback: normalized bilingual keyword scoring across path, title, and body
-    all_rows = await ctx.db.fetchall("SELECT id, path, anchor, title, body, url, tokens FROM ai_sections ORDER BY path, id")
+    all_rows = await ctx.ai_db.fetchall("SELECT id, path, anchor, title, body, url, tokens FROM ai_sections ORDER BY path, id")
     scored: list[tuple[int, int, int, dict[str, Any]]] = []
     for idx, r in enumerate(all_rows):
         np = norm(r["path"])
@@ -1015,7 +1021,7 @@ async def read_file_slice(ctx: AppContext, rel_path: str, start_line: int = 1, e
     if snippet:
         return snippet
     clean = (rel_path or "").strip().lstrip("/")
-    rows = await ctx.db.fetchall(
+    rows = await ctx.ai_db.fetchall(
         "SELECT title, body FROM ai_sections WHERE path=? ORDER BY id LIMIT 4",
         (clean,),
     )

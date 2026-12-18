@@ -50,6 +50,8 @@ async def main() -> None:
         if ctx.github is not None:
             await ctx.github.close()
         await bot.session.close()
+        if ctx.ai_db is not None:
+            await ctx.ai_db.close()
         await ctx.db.close()
 
 
