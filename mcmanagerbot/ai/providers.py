@@ -446,6 +446,13 @@ async def check(conn_row, *, api_key: str = "", db=None) -> tuple[int, list[Mode
 
 
 _OUTPUT_CONFIG_HINTS = ("output_config", "effort", "json_schema", "structured")
+_THINK_RE = re.compile(r"<think(?:ing)?>.*?(?:</think(?:ing)?>|$)", re.S | re.I)
+EFFORT_LEVELS = ("low", "medium", "high")
+
+
+def strip_reasoning(text: str) -> str:
+    """Remove <think>...</think> reasoning that open models (DeepSeek-R1, Qwen, ...) put before the answer."""
+    return _THINK_RE.sub("", text or "").strip()
 
 
 async def complete(
@@ -456,7 +463,7 @@ async def complete(
     user: str,
     *,
     api_key: str = "",
-    max_tokens: int = 2048,
+    max_tokens: int = 3000,
     timeout: float | None = None,
     output_schema: dict | None = None,
     db=None,
@@ -484,7 +491,7 @@ async def complete(
             }
             oc: dict[str, Any] = {}
             if use_effort:
-                oc["effort"] = "low"
+                oc["effort"] = effort_level
             if use_structured and output_schema is not None:
                 oc["format"] = {"type": "json_schema", "schema": output_schema}
             if oc:
@@ -492,7 +499,9 @@ async def complete(
             return await client.messages.create(**kw)
 
         use_cache = bool(opts.get("cache", True))
-        use_effort = bool(opts.get("effort", True))
+        # No effort hint by default: "low" made answers shallow. An explicit opts["effort_level"] still applies.
+        effort_level = str(opts.get("effort_level") or "")
+        use_effort = bool(opts.get("effort", True)) and effort_level in EFFORT_LEVELS
         use_structured = bool(opts.get("structured", True))
 
         resp = None
@@ -543,7 +552,7 @@ async def complete(
         for block in getattr(resp, "content", None) or []:
             if getattr(block, "type", None) == "text":
                 parts.append(getattr(block, "text", "") or "")
-        return Reply(text="".join(parts), usage=usage, refused=False, model=resp_model)
+        return Reply(text=strip_reasoning("".join(parts)), usage=usage, refused=False, model=resp_model)
 
     # OpenAI-compatible HTTP
     url = _effective_url(conn_row)
@@ -552,14 +561,19 @@ async def complete(
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
         "messages": [
             {"role": "system", "content": full_system},
             {"role": "user", "content": user},
         ],
-        "max_tokens": max_tokens,
     }
+    # Reasoning models spend part of the budget thinking before they write: give them room or the answer is empty.
+    out_budget = max(max_tokens, 4096)
+    if provider == "openai":
+        payload["max_completion_tokens"] = out_budget     # OpenAI's reasoning models reject max_tokens
+    else:
+        payload["max_tokens"] = out_budget
     resp = await TRANSPORT("POST", f"{url}/chat/completions", headers, payload, timeout or 40.0)
     if not (200 <= resp.status < 300):
         raise _map_http_status(resp.status, resp.body, resp.text)
@@ -586,4 +600,4 @@ async def complete(
         tok_in=int(u.get("prompt_tokens") or 0),
         tok_out=int(u.get("completion_tokens") or 0),
     )
-    return Reply(text=str(content), usage=usage, refused=False, model=str(resp.body.get("model") or ""))
+    return Reply(text=strip_reasoning(str(content)), usage=usage, refused=False, model=str(resp.body.get("model") or ""))

@@ -667,6 +667,9 @@ async def test_5_1_gateway_rejects_output_config_retries_and_remembers(h, monkey
     hub = FakeAnthropicHub()
     hub.reject_output_config = True
     c, m = await _connect_claude(h, monkeypatch, hub)
+    opts = json.loads(c["opts"] or "{}")
+    opts["effort_level"] = "medium"            # effort is opt-in now (no "low" by default)
+    await h.ctx.db.execute("UPDATE ai_conns SET opts=? WHERE id=?", (json.dumps(opts), c["id"]))
     await h.ctx.settings.set("ai_main", m["id"])
     await h.ctx.settings.set("ai_on", True)
     await groups(h.ctx).set(GROUP, ai_on=True)
@@ -1081,7 +1084,7 @@ async def test_ai_index_db_isolated_contentless_fts_and_filters(h):
     for i in range(6):
         await h.ctx.ai_db.execute(
             "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
-            (f"docs/p{i}.md", f"s{i}", f"a{i}", f"بخش {i}", big_filler, f"https://example.com/{i}", 1000),
+            (f"docs/p{i}.md", f"s{i}", f"a{i}", f"بخش {i}", big_filler, f"https://example.com/{i}", 2000),
         )
     target_id = await h.ctx.ai_db.execute(
         "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
@@ -1107,3 +1110,90 @@ async def test_ai_index_db_isolated_contentless_fts_and_filters(h):
     await docs.clear_docs(h.ctx)
     assert await h.ctx.ai_db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0) == 0
 
+
+
+# ---- Smarter answers: SEARCH / multi READ_FILE rounds, doc-only buttons, reasoning stripping, Markdown --------------
+def test_tool_requests_parsing_and_prose_cleanup():
+    from mcmanagerbot.ai.answer import extract_tool_requests, parse_answer
+
+    reqs = extract_tool_requests("SEARCH: force_join channel\nREAD_FILE: `app/a.py:10-40`\nREAD_FILE: app/b.py")
+    assert reqs == [("search", "force_join channel"), ("read", "app/a.py", 10, 40), ("read", "app/b.py", 1, 150)]
+    # a long final answer that merely mentions SEARCH is an answer, not a tool request
+    assert extract_tool_requests("جواب کامل " * 60 + "\nSEARCH: x") == []
+    # reasoning blocks, bold SOURCES and stray NOT_FOUND markers are cleaned
+    found, text, ids = parse_answer("<think>let me see</think>دستور `/ask` را بزنید.\n\n**SOURCES:** 7, 9")
+    assert found and text == "دستور `/ask` را بزنید." and ids == [7, 9]
+    assert parse_answer("**NOT_FOUND**") == (False, "", [])
+
+
+def test_markdown_answer_rendering():
+    from mcmanagerbot.group.ai import md_to_html
+
+    html = md_to_html("## نصب\n- با **pip** و `x<y`\n```\na && b\n```")
+    assert "<b>نصب</b>" in html and "• با <b>pip</b>" in html
+    assert "<code>x&lt;y</code>" in html and "<pre>a &amp;&amp; b</pre>" in html
+
+
+def test_openai_reasoning_output_is_stripped_and_budgeted(monkeypatch):
+    import asyncio
+
+    hub = FakeOpenAIHub()
+    hub.chat_text = "<think>long reasoning...</think>پاسخ نهایی"
+    monkeypatch.setattr(providers, "TRANSPORT", hub.transport)
+    row = {"id": 0, "provider": "openai", "base_url": "", "opts": "{}"}
+    rep = asyncio.run(providers.complete(row, "o4-mini", "sys", "", "q", api_key="k"))
+    assert rep.text == "پاسخ نهایی"
+    body = hub.calls[-1][3]
+    assert "max_tokens" not in body and body["max_completion_tokens"] >= 4096
+    row["provider"] = "deepseek"
+    asyncio.run(providers.complete(row, "deepseek-reasoner", "sys", "", "q", api_key="k"))
+    assert hub.calls[-1][3]["max_tokens"] >= 4096
+
+
+async def test_search_round_then_answer_with_doc_only_buttons(h, monkeypatch):
+    await setup_group(h)
+    hub = FakeAnthropicHub()
+    _, m = await _connect_claude(h, monkeypatch, hub)
+    filler = "متن عمومی درباره‌ی پروژه. " * 300
+    for i in range(6):                                  # big index -> retrieval mode (not whole docs)
+        await h.ctx.ai_db.execute(
+            "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
+            (f"docs/p{i}.md", f"s{i}", f"a{i}", f"بخش {i}", filler, f"https://example.com/p{i}", 2000))
+    doc_id = await h.ctx.ai_db.execute(
+        "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
+        ("docs/join.md", "sj", "join", "عضویت اجباری", "force_join channel must be set in panel", "https://example.com/join", 50))
+    code_id = await h.ctx.ai_db.execute(
+        "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
+        ("app/force_join.py", "sc", "L1-L9", "app/force_join.py · check_member", "def check_member(): force_join",
+         "https://github.com/a/b/blob/main/app/force_join.py#L1-L9", 50))
+    await docs._rebuild_fts(h.ctx.ai_db)
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await groups(h.ctx).set(GROUP, ai_on=True)
+
+    responses = iter(["SEARCH: force_join check_member",
+                      f"باید کانال را در پنل تنظیم کنید.\nSOURCES: {code_id}, {doc_id}, 999999"])
+    orig_factory = hub.factory
+
+    def _factory(**kw):
+        client = orig_factory(**kw)
+        orig_create = client.messages.create
+
+        async def _create(**ckw):
+            hub.response_text = next(responses)
+            return await orig_create(**ckw)
+
+        client.messages.create = _create
+        return client
+
+    monkeypatch.setattr(providers, "ANTHROPIC_CLIENT", _factory)
+    hub.requests.clear()
+    await say(h, ADMIN, "/ask این قابلیت چیه؟")
+    assert len(hub.requests) == 2
+    second = hub.requests[1]["messages"][0]["content"]
+    assert "<search_results" in second and "def check_member" in second
+    assert "output_config" not in hub.requests[0]          # no "low effort" hint by default
+    rc = _rich_str(calls(h, "SendRichMessage")[-1])
+    assert "باید کانال را در پنل تنظیم کنید" in rc
+    assert "example.com/join" in rc                        # the doc section the model cited
+    assert "github.com/a/b/blob" not in rc                 # source-code links are not shown to group members

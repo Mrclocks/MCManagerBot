@@ -54,6 +54,30 @@ async def bot_username(bot: Bot) -> str:
     return uname
 
 
+_CODE_BLOCK_RE = re.compile(r"```[^\n`]*\n?(.*?)```", re.S)
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_BOLD_RE = re.compile(r"\*\*(.+?)\*\*|__(.+?)__", re.S)
+_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", re.M)
+_BULLET_RE = re.compile(r"^(\s*)[*-]\s+", re.M)
+
+
+def md_to_html(text: str) -> str:
+    """The model's light Markdown as Telegram HTML: code blocks, `code`, **bold**, headings and bullets."""
+    blocks: list[str] = []
+
+    def _stash(html_piece: str) -> str:
+        blocks.append(html_piece)
+        return f"\x00{len(blocks) - 1}\x00"
+
+    s = _CODE_BLOCK_RE.sub(lambda m: _stash(f"<pre>{esc(m.group(1).rstrip())}</pre>"), text or "")
+    s = _INLINE_CODE_RE.sub(lambda m: _stash(f"<code>{esc(m.group(1))}</code>"), s)
+    s = esc(s)
+    s = _HEADING_RE.sub(lambda m: f"<b>{m.group(1)}</b>", s)
+    s = _BOLD_RE.sub(lambda m: f"<b>{m.group(1) or m.group(2)}</b>", s)
+    s = _BULLET_RE.sub(lambda m: f"{m.group(1)}• ", s)
+    return re.sub("\x00(\\d+)\x00", lambda m: blocks[int(m.group(1))], s)
+
+
 async def build_answer_content(ctx: AppContext, uname: str, res: AnswerResult) -> Content:
     """Build the rich Content (with doc URL buttons or support button) for an AnswerResult."""
     support_btn = Btn("✉️ پشتیبانی", kind="url", value=f"https://t.me/{uname}?start=support") if uname else None
@@ -96,7 +120,7 @@ async def build_answer_content(ctx: AppContext, uname: str, res: AnswerResult) -
                 break
 
     return Content(
-        html=esc(res.text),
+        html=md_to_html(res.text),
         rich=True,
         buttons=buttons,
         footer=FOOTER_TEXT,

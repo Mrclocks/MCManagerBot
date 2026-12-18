@@ -11,7 +11,7 @@ from mcmanagerbot.core.texts import TEXT_DEFS
 
 # buttons with outside effects are covered by their own tests
 SKIP = re.compile(r":delok|cxok|:ban|^bc:go$|^adm:bk:now$|^adm:fj:onoff$|^tka:[cxo]:|^tk:close(ok)?:|^prq:ok:|:toggle$"
-                  r"|^adm:st:t:|^adm:noop$")
+                  r"|^adm:st:t:|^adm:noop$|^adm:ai:rstok$")
 NO_RESTYLE = re.compile(SKIP.pattern + r"|:style$|:reset$")      # keep the default colours for the colour check
 BACK = ("🔙", "↩️", "✖️")
 RED = ("🔙", "↩️", "✖️", "❌", "🗑", "⛔️")

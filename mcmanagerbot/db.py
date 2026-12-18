@@ -20,7 +20,7 @@ class Database:
         incremental_vacuum: bool = False,
     ):
         self.path = str(path)
-        self._migrations: Sequence[str] = MIGRATIONS if migrations is None else migrations
+        self._custom_migrations: Sequence[str] | None = migrations
         self._incremental_vacuum = incremental_vacuum
         self._conn: aiosqlite.Connection | None = None
         self._lock = asyncio.Lock()
@@ -43,6 +43,11 @@ class Database:
         if self._conn:
             await self._conn.close()
             self._conn = None
+
+    @property
+    def _migrations(self) -> Sequence[str]:
+        # read the module-level list lazily so the main DB always migrates to the current schema
+        return MIGRATIONS if self._custom_migrations is None else self._custom_migrations
 
     @property
     def conn(self) -> aiosqlite.Connection:

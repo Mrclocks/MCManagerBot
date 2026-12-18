@@ -29,9 +29,11 @@ MAX_FILES = 300
 MAX_WEB_PAGES = 100
 MAX_BYTES = 2 * 1024 * 1024          # 2 MB total
 WHOLE_DOCS_TOKENS = 60000
-SMALL_DOCS_TOKENS = 4000             # only send everything when the whole index is tiny (<=4K tokens)
-TOP_SECTIONS = 6
-MAX_CONTEXT_TOKENS = 4500            # cap retrieved snippets to keep prompts fast & cheap
+SMALL_DOCS_TOKENS = 10000            # send everything when the whole index is small (<=10K tokens)
+TOP_SECTIONS = 12
+MAX_CONTEXT_TOKENS = 12000           # retrieved snippets per prompt: enough real code/docs for grounded answers
+SEARCH_SECTIONS = 6                  # extra sections per model-requested SEARCH
+SEARCH_TOKENS = 6000
 MAX_SECTION_TOKENS = 1500
 SYNC_INTERVAL = 600                  # 10 minutes (GitHub)
 SITE_SYNC_INTERVAL = 6 * 3600        # 6 hours (website crawl)
@@ -948,14 +950,85 @@ _FA_TO_EN: dict[str, tuple[str, ...]] = {
     "توکن": ("token", "key", "auth"),
     "داکیومنت": ("docs", "doc", "readme"),
     "راهنما": ("help", "docs", "readme"),
+    "فعال": ("enable", "toggle", "on"),
+    "غیرفعال": ("disable", "toggle", "off"),
+    "روشن": ("enable", "toggle", "on"),
+    "خاموش": ("disable", "toggle", "off"),
+    "ربات": ("bot", "telegram"),
+    "پیام": ("message", "msg", "send"),
+    "ارسال": ("send", "broadcast"),
+    "همگانی": ("broadcast",),
+    "کاربر": ("user", "member"),
+    "کاربران": ("users", "member"),
+    "عضو": ("member", "join"),
+    "دکمه": ("button", "keyboard", "markup"),
+    "منو": ("menu", "keyboard"),
+    "زبان": ("lang", "language", "i18n"),
+    "آمار": ("stats", "statistics"),
+    "امار": ("stats", "statistics"),
+    "گزارش": ("report", "log", "stats"),
+    "لاگ": ("log", "logging"),
+    "زمانبندی": ("schedule", "scheduler", "cron"),
+    "یادآوری": ("remind", "reminder", "snooze"),
+    "اشتراک": ("subscription", "subscribe"),
+    "قیمت": ("price", "pricing", "cost"),
+    "اجرا": ("run", "start", "main"),
+    "راه": ("start", "setup"),
+    "پورت": ("port",),
+    "پروکسی": ("proxy",),
+    "وبهوک": ("webhook",),
+    "هوش": ("ai", "model"),
+    "مصنوعی": ("ai",),
+    "ایندکس": ("index", "sync"),
+    "همگام": ("sync",),
+    "سینک": ("sync",),
+    "اتصال": ("connection", "conn", "connect"),
+    "ورود": ("login", "auth"),
+    "رمز": ("password", "secret", "key"),
+    "متغیر": ("env", "variable", "config"),
+    "محیطی": ("env", "environment"),
+    "لینک": ("link", "url"),
+    "ویرایش": ("edit", "update"),
+    "اضافه": ("add", "create"),
+    "ساخت": ("create", "build", "new"),
+    "جدید": ("new", "create"),
+    "لیست": ("list",),
+    "فهرست": ("list", "index"),
+    "جستجو": ("search", "find"),
+    "اخراج": ("kick", "ban"),
+    "هشدار": ("warn", "warning"),
+    "تایید": ("confirm", "approve", "verify"),
+    "پروفایل": ("profile",),
+    "تاپیک": ("topic", "thread", "forum"),
 }
 
 
+# Question words / fillers that match almost everything and drown the real keywords in the ranking
+_STOPWORDS = frozenset("""
+از به با در که را رو این اون آن ان یه یک هست است هستش میشه می شه شد بشه چطور چطوری چجوری چگونه چیه چی چیست چه
+کجا کجاست کجای چرا آیا ایا لطفا لطفاً سلام ممنون مرسی من تو ما شما او برای باید کنم کنیم کنه کند کرد کن کرده کردم بود
+دارم داره دارد داریم نه بله هم یا اگر اگه ولی اما تا ها های هایی ای رو بر بی تو توی داخل مثلا یعنی خب خوب الان کی چند
+the a an is are was be how what where why when which who do does did to of in on for with i my me you it this that
+can could should would will please hi hello there and or not
+""".split())
+
+
+def _split_ident(word: str) -> list[str]:
+    """Split code identifiers (snake_case / camelCase) into their parts as extra search terms."""
+    parts = [p for p in re.split(r"_+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", word)) if p]
+    return [p.lower() for p in parts] if len(parts) > 1 else []
+
+
 def _expand_query(query: str) -> list[str]:
-    base = [w for w in norm(query).split() if len(w) >= 2]
+    raw_words = re.findall(r"[A-Za-z_][A-Za-z0-9_]{1,}", query or "")
+    base = [w for w in norm(query).split() if len(w) >= 2 and w not in _STOPWORDS]
+    for rw in raw_words:
+        base.extend(p for p in _split_ident(rw) if len(p) >= 3)
     out: list[str] = []
     seen: set[str] = set()
     for w in base:
+        if w in _STOPWORDS:
+            continue
         if w not in seen:
             seen.add(w)
             out.append(w)
@@ -963,7 +1036,7 @@ def _expand_query(query: str) -> list[str]:
             if en not in seen:
                 seen.add(en)
                 out.append(en)
-    return out[:18]
+    return out[:24]
 
 
 def _cap_sections(rows: list[dict[str, Any]], max_sections: int = TOP_SECTIONS,
@@ -972,11 +1045,53 @@ def _cap_sections(rows: list[dict[str, Any]], max_sections: int = TOP_SECTIONS,
     used = 0
     for r in rows:
         t = int(r.get("tokens") or est_tokens(r.get("body", "")))
-        if picked and (len(picked) >= max_sections or used + t > max_tokens):
+        if len(picked) >= max_sections:
             break
+        if picked and used + t > max_tokens:
+            continue                     # skip a too-big section but keep filling with smaller relevant ones
         picked.append(r)
         used += t
     return picked
+
+
+async def search_sections(ctx: AppContext, query: str, *, exclude: set[int] | None = None,
+                          max_sections: int = TOP_SECTIONS, max_tokens: int = MAX_CONTEXT_TOKENS) -> list[dict[str, Any]]:
+    """Rank indexed sections for `query` (FTS5 bm25 with keyword fallback), skipping ids in `exclude`."""
+    exclude = exclude or set()
+    words = _expand_query(query)
+    if not words:
+        return []
+    if await ensure_fts(ctx.ai_db):
+        try:
+            fts_q = " OR ".join(f'"{w}"' for w in words)
+            rows = await ctx.ai_db.fetchall(
+                "SELECT s.id, s.path, s.anchor, s.title, s.body, s.url, s.tokens "
+                "FROM ai_sections_fts f JOIN ai_sections s ON s.id = f.rowid "
+                "WHERE ai_sections_fts MATCH ? ORDER BY bm25(ai_sections_fts, 4.0, 1.0) LIMIT ?",
+                (fts_q, (max_sections + len(exclude)) * 3),
+            )
+            picked = [dict(r) for r in rows if r["id"] not in exclude]
+            if picked:
+                return _cap_sections(picked, max_sections, max_tokens)
+        except Exception:
+            log.debug("FTS search failed; using keyword scoring", exc_info=True)
+
+    # Fallback: normalized bilingual keyword scoring across path, title, and body
+    all_rows = await ctx.ai_db.fetchall("SELECT id, path, anchor, title, body, url, tokens FROM ai_sections ORDER BY path, id")
+    scored: list[tuple[int, int, int, dict[str, Any]]] = []
+    for idx, r in enumerate(all_rows):
+        if r["id"] in exclude:
+            continue
+        np = norm(r["path"])
+        nt = norm(r["title"])
+        nb = norm(r["body"])
+        score = sum(np.count(w) * 4 + nt.count(w) * 3 + min(nb.count(w), 5) for w in words)
+        if score <= 0:
+            continue
+        doc_bonus = 1 if local_repo.is_doc_file(r["path"]) else 0
+        scored.append((score, doc_bonus, -idx, dict(r)))
+    scored.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+    return _cap_sections([item[3] for item in scored], max_sections, max_tokens)
 
 
 async def retrieve_sections(ctx: AppContext, query: str) -> tuple[list[dict[str, Any]], bool]:
@@ -985,34 +1100,14 @@ async def retrieve_sections(ctx: AppContext, query: str) -> tuple[list[dict[str,
     if total <= SMALL_DOCS_TOKENS:
         rows = await ctx.ai_db.fetchall("SELECT id, path, anchor, title, body, url, tokens FROM ai_sections ORDER BY path, id")
         return [dict(r) for r in rows], True
-
-    words = _expand_query(query)
-    if words and await ensure_fts(ctx.ai_db):
-        try:
-            fts_q = " OR ".join(f'"{w}"' for w in words)
-            rows = await ctx.ai_db.fetchall(
-                "SELECT s.id, s.path, s.anchor, s.title, s.body, s.url, s.tokens "
-                "FROM ai_sections_fts f JOIN ai_sections s ON s.id = f.rowid "
-                "WHERE ai_sections_fts MATCH ? ORDER BY bm25(ai_sections_fts) LIMIT ?",
-                (fts_q, TOP_SECTIONS * 2),
-            )
-            if rows:
-                return _cap_sections([dict(r) for r in rows]), False
-        except Exception:
-            pass
-
-    # Fallback: normalized bilingual keyword scoring across path, title, and body
-    all_rows = await ctx.ai_db.fetchall("SELECT id, path, anchor, title, body, url, tokens FROM ai_sections ORDER BY path, id")
-    scored: list[tuple[int, int, int, dict[str, Any]]] = []
-    for idx, r in enumerate(all_rows):
-        np = norm(r["path"])
-        nt = norm(r["title"])
-        nb = norm(r["body"])
-        score = sum(np.count(w) * 4 + nt.count(w) * 3 + min(nb.count(w), 5) for w in words) if words else 0
-        doc_bonus = 1 if local_repo.is_doc_file(r["path"]) else 0
-        scored.append((score, doc_bonus, -idx, dict(r)))
-    scored.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
-    return _cap_sections([item[3] for item in scored]), False
+    secs = await search_sections(ctx, query)
+    if not secs:
+        # nothing matched: give the model the project overview (README / docs intro) instead of nothing
+        rows = await ctx.ai_db.fetchall(
+            "SELECT id, path, anchor, title, body, url, tokens FROM ai_sections "
+            "WHERE lower(path) LIKE '%readme%' ORDER BY length(path), id LIMIT ?", (TOP_SECTIONS,))
+        secs = _cap_sections([dict(r) for r in rows], 4, MAX_CONTEXT_TOKENS // 2)
+    return secs, False
 
 
 async def read_file_slice(ctx: AppContext, rel_path: str, start_line: int = 1, end_line: int = 100) -> str | None:
