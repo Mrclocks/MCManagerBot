@@ -328,3 +328,83 @@ async def test_switch_screen_roles_and_reset_clears_them(h, monkeypatch):
     assert not any(f"adm:ai:pk:e:{strong['id']}" in str(d) for n, d in h.session.calls[-1:])
     await h.press("adm:ai:rstok", uid=OWNER)
     assert h.ctx.settings.get("ai_strong") is None and h.ctx.settings.get("ai_embed") is None
+
+
+# ---- answer layout -----------------------------------------------------------------------------------------------
+STRUCTURED = """عضویت اجباری را از پنل روشن می‌کنید.
+
+### ⚙️ تنظیم کانال
+1. ربات را در کانال **ادمین** کنید.
+2. به `تنظیمات ← عضویت اجباری` بروید.
+
+### 📌 نکته‌ها
+- چند کانال پشتیبانی می‌شود
+- کانال خصوصی هم می‌شود
+
+> 💡 بعد از تغییر، یک بار تست کنید.
+
+```bash
+pip install -r requirements.txt
+```
+SOURCES: 1"""
+
+
+def test_answer_layout_html_and_rich_blocks():
+    from mcmanagerbot.group import ai_format
+
+    html = ai_format.to_html(STRUCTURED.rsplit("\nSOURCES", 1)[0])
+    assert "<b>⚙️ تنظیم کانال</b>\n1️⃣ ربات را در کانال <b>ادمین</b> کنید.\n2️⃣ به <code>" in html
+    assert "\n\n<b>📌 نکته‌ها</b>\n• چند کانال" in html
+    assert "<blockquote>💡 بعد از تغییر، یک بار تست کنید.</blockquote>" in html
+    assert "<pre>pip install -r requirements.txt</pre>" in html
+    kinds = [type(b).__name__ for b in ai_format.to_blocks(STRUCTURED)]
+    assert kinds[:4] == ["InputRichBlockParagraph", "InputRichBlockSectionHeading", "InputRichBlockParagraph",
+                         "InputRichBlockParagraph"]
+    assert {"InputRichBlockList", "InputRichBlockBlockQuotation", "InputRichBlockPreformatted"} <= set(kinds)
+    # a bold-only line is a heading too; "1)" steps and indented continuations
+    blocks = ai_format.parse("**مراحل**\n1) اول\n   ادامه‌ی اول\n2) دوم")
+    assert [b.kind for b in blocks] == ["h", "step", "step"] and blocks[1].text == "اول\nادامه‌ی اول"
+
+
+async def test_group_answer_is_sent_as_structured_rich_message(h, monkeypatch):
+    hub, _ = await _ready(h, monkeypatch)
+    hub.response_text = STRUCTURED
+    await say(h, MEMBER, "/ask چطور عضویت اجباری را روشن کنم؟")
+    rich = calls(h, "SendRichMessage")
+    assert len(rich) == 1
+    blob = str(rich[0])
+    assert "InputRichBlockSectionHeading" in blob or "'heading'" in blob
+    assert "1️⃣" in blob and "SOURCES" not in blob
+
+
+async def test_tool_calls_of_a_round_run_together_without_duplicates(h, monkeypatch):
+    hub, _ = await _ready(h, monkeypatch)
+    for i in range(30):                                   # big enough that retrieval does not send everything
+        await h.ctx.ai_db.execute(
+            "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
+            (f"docs/p{i}.md", "b", "", f"page {i}", f"filler text {i} " * 40, "", 600))
+    sid = await h.ctx.ai_db.execute(
+        "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
+        ("docs/backup.md", "b", "", "Backup", "run_backup zips the database", "", 20))
+    await docs._rebuild_fts(h.ctx.ai_db)
+    hub.response_text = [{"tool": "search", "input": {"query": "run_backup"}},
+                         {"tool": "search", "input": {"query": "run_backup database"}}]
+    orig = hub.factory
+
+    def factory(**kw):
+        client = orig(**kw)
+        create = client.messages.create
+
+        async def _create(**ckw):
+            if len(hub.requests) >= 1:
+                hub.response_text = "با `/backup`.\nSOURCES: 1"
+            return await create(**ckw)
+        client.messages.create = _create
+        return client
+    monkeypatch.setattr(providers, "ANTHROPIC_CLIENT", factory)
+    providers._ANTHROPIC_CLIENTS.clear()
+    res = await ai_answer.answer(h.bot, h.ctx, chat_id=GROUP, user_id=MEMBER, question="سؤال بی‌ربط درباره‌ی چیزی")
+    assert res.found and res.trace == ["🔎 run_backup", "🔎 run_backup database"]
+    tool_msg = hub.requests[1]["messages"][-1]["content"]
+    texts = [b["content"] for b in tool_msg if b.get("type") == "tool_result"]
+    assert sum(f'id="{sid}"' in t for t in texts) == 1             # the second search does not repeat it
