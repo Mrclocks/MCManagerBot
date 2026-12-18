@@ -76,6 +76,10 @@ SPEC: dict[str, tuple] = {
     "ai_user_daily": ("num", "🔢 سؤال روزانه‌ی هر نفر", (1, 500), "حداکثر سؤال هر عضو در روز (مدیران نامحدودند)."),
     "ai_cooldown": ("dur", "⏳ فاصله‌ی دو سؤال", (0, 10, 30, 60, 300, 900),
                     "حداقل فاصله بین دو سؤال یک عضو (مدیران معاف‌اند)."),
+    "ai_vision": ("toggle", "🖼 بررسی اسکرین‌شات", None,
+                  "اگر سؤال همراه تصویر (مثلاً اسکرین‌شات خطا) باشد، تصویر هم به مدل داده شود (مدل باید بینایی داشته باشد)."),
+    "ai_auto": ("dur", "🙋 جواب به سؤال‌های بی‌پاسخ", (0, 120, 300, 600, 1800, 3600),
+                "اگر کسی به سؤال یک عضو جواب نداد، ربات بعد از این مدت خودش جواب می‌دهد (فقط اگر جواب را پیدا کند)."),
 }
 
 # section -> (title, keys, description)
@@ -88,7 +92,8 @@ SECTIONS: dict[str, tuple[str, tuple[str, ...], str]] = {
     "r": ("📜 قوانین", ("rules_rich",), ""),
     "d": ("🎨 نمایش پیام‌ها", ("help_rich", "private_notices", "clean_commands"),
           "متن پیام‌ها (اخطار، بن، کپچا و …) و دکمه‌هایشان در فهرست گروه‌ها ← «✍️ متن‌ها و دکمه‌های گروه» ویرایش می‌شوند."),
-    "ai": ("🧠 هوش مصنوعی", ("ai_on", "ai_mention", "ai_reply", "ai_reply_ask", "ai_user_daily", "ai_cooldown"),
+    "ai": ("🧠 هوش مصنوعی", ("ai_on", "ai_mention", "ai_reply", "ai_reply_ask", "ai_user_daily", "ai_cooldown",
+                            "ai_vision", "ai_auto"),
            "تنظیمات کلی، مدل‌ها و داکیومنت در «⚙️ تنظیمات ← 🧠 هوش مصنوعی» هستند."),
 }
 # where each key lives (for "back" after typing a value); "locks" = the locks screen
@@ -101,8 +106,9 @@ SHOWN_IF = {
     "bl_time": lambda c: c["blocklist_mode"] in ("ban", "mute"),
     "captcha_time": lambda c: c["captcha_on"],
 }
-ZERO = {"warn_expire": "هرگز", "newbie_time": "خاموش", "clean_commands": "خاموش", "ai_cooldown": "بدون فاصله"}     # a 0 duration means...
-MAX_DUR = {"captcha_time": 86400, "clean_commands": 86400, "ai_cooldown": 3600}
+ZERO = {"warn_expire": "هرگز", "newbie_time": "خاموش", "clean_commands": "خاموش", "ai_cooldown": "بدون فاصله",
+        "ai_auto": "خاموش"}     # a 0 duration means...
+MAX_DUR = {"captcha_time": 86400, "clean_commands": 86400, "ai_cooldown": 3600, "ai_auto": 3600}
 
 
 def visible(keys, conf: dict) -> list[str]:

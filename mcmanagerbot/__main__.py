@@ -49,6 +49,9 @@ async def main() -> None:
         await asyncio.gather(sched, gh, return_exceptions=True)
         if ctx.github is not None:
             await ctx.github.close()
+        from .ai import docs as ai_docs, providers as ai_providers
+        await ai_docs.stop_syncs()
+        await ai_providers.close_clients()
         await bot.session.close()
         if ctx.ai_db is not None:
             await ctx.ai_db.close()

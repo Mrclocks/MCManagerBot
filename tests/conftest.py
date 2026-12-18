@@ -14,11 +14,14 @@ from aiogram.methods import (EditMessageText, GetMyDescription, GetMyName, GetMy
 from aiogram.types import (BotDescription, BotName, BotShortDescription, CallbackQuery, Chat, Message,
                            Update, User)
 
+from mcmanagerbot.ai import docs as ai_docs
 from mcmanagerbot.config import Config
 from mcmanagerbot.context import build_context
 from mcmanagerbot.group import greet
 from mcmanagerbot.handlers import build_dispatcher
 from mcmanagerbot.services import force_join
+
+ai_docs.LOCAL_CLONE = False          # tests index through the fake GitHub API transport, never a real git clone
 
 OWNER = 1001
 USER = 2002

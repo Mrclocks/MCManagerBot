@@ -75,6 +75,7 @@ def build_group_router() -> Router:
     root.edited_message.filter(in_group)
     root.callback_query.filter(in_group)
     root.chat_member.filter(lambda e: e.chat.type in GROUP_TYPES)
+    root.message_reaction.filter(lambda e: e.chat.type in GROUP_TYPES)      # 👍/👎 on AI answers
     gate = GroupGate()
     for observer in (root.message, root.edited_message, root.callback_query, root.chat_member):
         observer.middleware(gate)

@@ -1,6 +1,10 @@
-"""🧠 AI admin panel: provider connections, model selection (main/backup), docs, rules, groups, budget, and 🧪 test."""
+"""🧠 AI admin panel: provider connections, model roles (main/backup/strong/embedding), per-source docs, rules, groups,
+budget, 🧪 test, 🗂 question log, 📝 notes and 🎯 evaluations."""
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
 import re
 import time
 
@@ -20,13 +24,15 @@ from ...group.common import groups
 from ...group.render import deliver
 from ...services import history
 from ...services.tickets import ago
-from ...ui import ab, flash, kb, show
+from ...ui import ab, flash, kb, send, show
 from .github_ui import parse_repo
 from .guards import guard
 from .inputs import Input, ask, on_input
 
 router = guard(Router(name="admin-ai"), "settings")
 keys_router = guard(Router(name="admin-ai-keys"), "ai_keys")
+
+log = logging.getLogger("mcmanagerbot.admin.ai")
 
 PER_PAGE = 8
 STATUS_DOT = {"ok": "🟢", "error": "🔴", "rekey": "🟡", "": "⚪️"}
@@ -111,6 +117,15 @@ async def home_screen(event, ctx: AppContext, role: str | None) -> None:
     lines = [
         f"🧠 <b>هوش مصنوعی</b> — {'🟢 روشن' if on else '⚪️ خاموش'}",
         f"مدل اصلی: <b>{esc(main_lbl)}</b> · پشتیبان: <b>{esc(bak_lbl)}</b>",
+    ]
+    extra = []
+    if ctx.settings.get("ai_strong"):
+        extra.append(f"🚀 قوی: <b>{esc(await _model_display(ctx, ctx.settings.get('ai_strong')))}</b>")
+    if ctx.settings.get("ai_embed"):
+        extra.append(f"🧬 معنایی: <b>{esc(await _model_display(ctx, ctx.settings.get('ai_embed')))}</b>")
+    if extra:
+        lines.append(" · ".join(extra))
+    lines += [
         f"امروز: <b>{t['questions']}</b> سؤال · ${t['cost_usd']:.2f} از سقف ${day_cap:g} · "
         f"این ماه: ${m['cost_usd']:.2f} از ${mon_cap:g}",
     ]
@@ -150,6 +165,8 @@ async def home_screen(event, ctx: AppContext, role: str | None) -> None:
         [ab("🧪 یه سؤال بپرس", "adm:ai:t")],
         [ab("📚 داکیومنت", "adm:ai:kb"), ab("📜 قوانین", "adm:ai:rl")],
         [ab("👥 گروه‌ها", "adm:ai:gr"), ab("💰 سقف هزینه", "adm:ai:$")],
+        [ab("🗂 سؤال‌ها و جواب‌ها", "adm:ai:lg"), ab("📝 یادداشت‌ها", "adm:ai:nt")],
+        [ab("🎯 ارزیابی مدل‌ها", "adm:ai:ev")],
     ]
     if can(role, "ai_keys"):
         rows.append([ab("🔌 اتصال‌ها", "adm:ai:cn"), ab("♻️ بازنشانی تنظیمات", "adm:ai:rst")])
@@ -181,14 +198,17 @@ async def cb_reset_all(cb: CallbackQuery, ctx: AppContext, role: str | None) -> 
         return await show(
             cb,
             f"♻️ <b>بازنشانی تنظیمات هوش مصنوعی</b>\n\n"
-            f"همه‌ی تنظیمات هوش مصنوعی (روشن/خاموش، مدل اصلی و پشتیبان، قوانین، تنظیمات و ایندکس داکیومنت{cap_note}) "
+            f"همه‌ی تنظیمات هوش مصنوعی (روشن/خاموش، مدل‌های اصلی، پشتیبان، قوی و معنایی، قوانین، تنظیمات و ایندکس "
+            f"داکیومنت سراسری{cap_note}) "
             f"به حالت پیش‌فرض برمی‌گردد تا از اول تنظیم کنید.\n\n"
-            f"<i>اتصال‌ها و کلیدهای API ثبت‌شده حفظ می‌شوند؛ برای حذف آن‌ها به «🔌 اتصال‌ها» بروید.</i>",
+            f"<i>یادداشت‌های 📝، تاریخچه‌ی سؤال‌ها و اتصال‌ها و کلیدهای API ثبت‌شده حفظ می‌شوند؛ برای حذف آن‌ها به «🔌 اتصال‌ها» بروید.</i>",
             kb([ab("✅ بله، بازنشانی شود", "adm:ai:rstok"), ab("↩️ نه", "adm:ai")]),
         )
     await ctx.settings.set("ai_on", False)
     await ctx.settings.set("ai_main", None)
     await ctx.settings.set("ai_backup", None)
+    await ctx.settings.set("ai_strong", None)
+    await _set_embed(ctx, None, cb.from_user.id)
     await ctx.settings.set("ai_rules", "")
     await docs.clear_docs(ctx)
     if can(role, "ai_keys"):
@@ -202,23 +222,30 @@ async def cb_reset_all(cb: CallbackQuery, ctx: AppContext, role: str | None) -> 
 
 
 # ---- 2. model switch (adm:ai:sw) -------------------------------------------------------------------------------------
+ROLES = {
+    "m": ("ai_main", "🧠 اصلی", "🧠 <b>انتخاب مدل اصلی</b>"),
+    "b": ("ai_backup", "🛟 پشتیبان", "🛟 <b>انتخاب مدل پشتیبان</b>"),
+    "s": ("ai_strong", "🚀 قوی", "🚀 <b>انتخاب مدل قوی</b>\n<i>وقتی مدل اصلی جواب را پیدا نکند، سؤال یک بار دیگر با این مدل "
+                                 "(معمولاً گران‌تر و باهوش‌تر) پرسیده می‌شود.</i>"),
+    "e": ("ai_embed", "🧬 جستجوی معنایی", "🧬 <b>انتخاب مدل embedding</b>\n<i>اختیاری: با یک مدل embedding (اتصال‌های "
+                                         "سازگار با OpenAI) سؤال فارسی، کد و داکیومنت انگلیسی را هم پیدا می‌کند. "
+                                         "بعد از انتخاب، با به‌روزرسانی بعدی داکیومنت بردارها ساخته می‌شوند.</i>"),
+}
+
+
 async def switch_screen(event, ctx: AppContext) -> None:
-    main_lbl = await _model_display(ctx, ctx.settings.get("ai_main"))
-    bak_lbl = await _model_display(ctx, ctx.settings.get("ai_backup"))
+    lbl = {w: await _model_display(ctx, ctx.settings.get(k)) for w, (k, _, _) in ROLES.items()}
     lines = [
         "🔁 <b>تعویض مدل</b>",
-        "مدل اصلی پاسخ سؤال‌ها را می‌دهد؛ اگر خطا داد، ربات خودکار سراغ مدل پشتیبان می‌رود.",
+        "مدل اصلی پاسخ سؤال‌ها را می‌دهد؛ اگر خطا داد، ربات خودکار سراغ مدل پشتیبان می‌رود. "
+        "اگر جواب پیدا نشد، مدل قوی (اختیاری) یک بار دیگر تلاش می‌کند.",
         "",
-        f"🧠 اصلی: <b>{esc(main_lbl)}</b>",
-        f"🛟 پشتیبان: <b>{esc(bak_lbl)}</b>",
     ]
+    lines += [f"{name}: <b>{esc(lbl[w])}</b>" for w, (_, name, _) in ROLES.items()]
     if ctx.settings.get("ai_main") and ctx.settings.get("ai_main") == ctx.settings.get("ai_backup"):
         lines += ["", "⚠️ مدل اصلی و پشتیبان یکی هستند؛ بهتر است یک مدل دیگر برای پشتیبان بگذارید."]
-    rows = [
-        [ab(f"🧠 اصلی: {main_lbl}"[:48], "adm:ai:sw:m")],
-        [ab(f"🛟 پشتیبان: {bak_lbl}"[:48], "adm:ai:sw:b")],
-        [ab("🔙 بازگشت", "adm:ai")],
-    ]
+    rows = [[ab(f"{name}: {lbl[w]}"[:48], f"adm:ai:sw:{w}")] for w, (_, name, _) in ROLES.items()]
+    rows.append([ab("🔙 بازگشت", "adm:ai")])
     await show(event, "\n".join(lines), kb(*rows))
 
 
@@ -228,19 +255,20 @@ async def cb_switch(cb: CallbackQuery, ctx: AppContext) -> None:
 
 
 async def role_models_screen(event, ctx: AppContext, which: str, page: int = 0) -> None:
-    setting_key = "ai_main" if which == "m" else "ai_backup"
+    setting_key, _, title = ROLES[which]
     cur_id = ctx.settings.get(setting_key)
     models = await ctx.db.fetchall(
         "SELECT m.*, c.provider, c.title AS conn_title FROM ai_models m "
         "JOIN ai_conns c ON c.id = m.conn_id WHERE c.status='ok' "
         "ORDER BY m.recommended DESC, c.id ASC, m.label ASC",
     )
+    if which == "e":
+        models = [m for m in models if PROVIDERS.get(m["provider"]) and PROVIDERS[m["provider"]].kind == "openai"]
     total = len(models)
     pages = max(1, (total + PER_PAGE - 1) // PER_PAGE)
     page = max(0, min(pages - 1, page))
     chunk = models[page * PER_PAGE:(page + 1) * PER_PAGE]
 
-    title = "🧠 <b>انتخاب مدل اصلی</b>" if which == "m" else "🛟 <b>انتخاب مدل پشتیبان</b>"
     lines = [title]
     if not models:
         lines += ["", "<i>هیچ اتصال فعالی با مدل آماده وجود ندارد. ابتدا از «🔌 اتصال‌ها» یک سرویس وصل کنید.</i>"]
@@ -264,13 +292,19 @@ async def role_models_screen(event, ctx: AppContext, which: str, page: int = 0) 
         if nav_row:
             rows.append(nav_row)
 
-    if which == "b":
-        rows.append([ab("🚫 بدون پشتیبان", "adm:ai:pk:b:0")])
+    if which == "e":
+        conns = await ctx.db.fetchall("SELECT id, title, provider FROM ai_conns WHERE status='ok' ORDER BY id")
+        for c in conns:
+            pdef = PROVIDERS.get(c["provider"])
+            if pdef and pdef.kind == "openai":
+                rows.append([ab(f"✍️ تایپ نام مدل · {c['title'] or pdef.button}"[:56], f"adm:ai:em:{c['id']}")])
+    if which != "m":
+        rows.append([ab("🚫 هیچ‌کدام", f"adm:ai:pk:{which}:0")])
     rows.append([ab("🔙 بازگشت", "adm:ai:sw")])
     await show(event, "\n".join(lines), kb(*rows))
 
 
-@router.callback_query(F.data.regexp(r"^adm:ai:sw:(m|b)(:p\d+)?$"))
+@router.callback_query(F.data.regexp(r"^adm:ai:sw:(m|b|s|e)(:p\d+)?$"))
 async def cb_role_models(cb: CallbackQuery, ctx: AppContext) -> None:
     parts = cb.data.split(":")
     which = parts[3]
@@ -278,15 +312,46 @@ async def cb_role_models(cb: CallbackQuery, ctx: AppContext) -> None:
     await role_models_screen(cb, ctx, which, page)
 
 
-@router.callback_query(F.data.regexp(r"^adm:ai:pk:(m|b):\d+$"))
+@router.callback_query(F.data.regexp(r"^adm:ai:em:\d+$"))
+async def cb_embed_type(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    await ask(cb, state, "ai_embed_model", "🧬 نام مدل embedding را بفرستید، مثلاً <code>text-embedding-3-small</code>:",
+              "adm:ai:sw:e", conn_id=int(cb.data.split(":")[3]))
+
+
+@on_input("ai_embed_model")
+async def in_embed_model(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    name = (msg.text or "").strip()
+    conn = await ctx.db.fetchone("SELECT id FROM ai_conns WHERE id=?", (int(d["conn_id"]),))
+    if not conn or not MODEL_ID_RE.fullmatch(name):
+        await flash(msg, "⚠️ نام مدل معتبر نیست.")
+        return await role_models_screen(msg, ctx, "e")
+    await ctx.db.execute("INSERT OR IGNORE INTO ai_models(conn_id, model, label) VALUES(?,?,?)", (conn["id"], name, name))
+    row = await ctx.db.fetchone("SELECT id FROM ai_models WHERE conn_id=? AND model=?", (conn["id"], name))
+    await _set_embed(ctx, row["id"], msg.from_user.id)
+    await switch_screen(msg, ctx)
+
+
+async def _set_embed(ctx: AppContext, mid: int | None, uid: int) -> None:
+    if ctx.settings.get("ai_embed") != mid:
+        await history.set_bot(ctx, "ai_embed", mid)
+        await ctx.ai_db.execute("DELETE FROM ai_vectors")      # vectors of another model are not comparable
+        for src in docs.sources(ctx):
+            docs.start_sync(ctx, src)
+    await ctx.audit(uid, "ai_model", f"ai_embed={mid}")
+
+
+@router.callback_query(F.data.regexp(r"^adm:ai:pk:(m|b|s|e):\d+$"))
 async def cb_pick_model(cb: CallbackQuery, ctx: AppContext, role: str | None) -> None:
     _, _, _, which, mid_s = cb.data.split(":")
     mid = int(mid_s)
-    key = "ai_main" if which == "m" else "ai_backup"
-    if mid == 0 and which == "b":
-        await history.set_bot(ctx, key, None)
-        await ctx.audit(cb.from_user.id, "ai_model", f"{key}=None")
-        return await home_screen(cb, ctx, role)
+    key = ROLES[which][0]
+    if mid == 0 and which != "m":
+        if which == "e":
+            await _set_embed(ctx, None, cb.from_user.id)
+        else:
+            await history.set_bot(ctx, key, None)
+            await ctx.audit(cb.from_user.id, "ai_model", f"{key}=None")
+        return await switch_screen(cb, ctx)
 
     row = await ctx.db.fetchone(
         "SELECT m.*, c.provider FROM ai_models m JOIN ai_conns c ON c.id=m.conn_id WHERE m.id=?",
@@ -294,6 +359,10 @@ async def cb_pick_model(cb: CallbackQuery, ctx: AppContext, role: str | None) ->
     )
     if not row:
         return await cb.answer("مدل پیدا نشد.", show_alert=True)
+    if which == "e":
+        await _set_embed(ctx, mid, cb.from_user.id)
+        await cb.answer("✅ بردارها در پس‌زمینه ساخته می‌شوند.", show_alert=True)
+        return await switch_screen(cb, ctx)
     await history.set_bot(ctx, key, mid)
     await ctx.audit(cb.from_user.id, "ai_model", f"{key}={mid} ({row['model']})")
     if which == "m" and row["provider"] == "claude_gw":
@@ -571,8 +640,9 @@ async def cb_conn_action(cb: CallbackQuery, ctx: AppContext, state: FSMContext) 
         used = []
         if ctx.settings.get("ai_main") in mids:
             used.append("مدل اصلی")
-        if ctx.settings.get("ai_backup") in mids:
-            used.append("مدل پشتیبان")
+        for w, (key, name, _) in ROLES.items():
+            if w != "m" and ctx.settings.get(key) in mids:
+                used.append(name)
         warn = f"\n⚠️ این اتصال در <b>{' و '.join(used)}</b> استفاده می‌شود و با حذف، آن نقش خالی می‌شود." if used else ""
         return await show(
             cb,
@@ -585,8 +655,11 @@ async def cb_conn_action(cb: CallbackQuery, ctx: AppContext, state: FSMContext) 
     if ctx.settings.get("ai_main") in mids:
         await ctx.settings.set("ai_main", None)
         await ctx.settings.set("ai_on", False)
-    if ctx.settings.get("ai_backup") in mids:
-        await ctx.settings.set("ai_backup", None)
+    for key in ("ai_backup", "ai_strong"):
+        if ctx.settings.get(key) in mids:
+            await ctx.settings.set(key, None)
+    if ctx.settings.get("ai_embed") in mids:
+        await _set_embed(ctx, None, cb.from_user.id)
     await ctx.db.execute("DELETE FROM ai_conns WHERE id=?", (conn_id,))
     await ctx.audit(cb.from_user.id, "ai_conn_del", f"id={conn_id} {c['provider']}")
     await conns_screen(cb, ctx)
@@ -655,19 +728,51 @@ async def in_ai_add_model(msg: Message, ctx: AppContext, d: dict, state: FSMCont
     await conn_detail_screen(msg, ctx, conn_id)
 
 
-# ---- 4. docs (adm:ai:kb) ---------------------------------------------------------------------------------------------
-async def docs_screen(event, ctx: AppContext) -> None:
-    cfg = ctx.settings.get("ai_docs") or {}
-    st = ctx.settings.get("ai_docs_state") or {}
+# ---- 4. docs (adm:ai:kb — global · adm:ai:kbg:<chat_id> — one group's own docs) ---------------------------------------
+_KB_RE = r"^adm:ai:kb(?:g:(-?\d+))?"
+
+
+def _kb_src(data: str) -> str:
+    m = re.match(_KB_RE, data)
+    return docs.group_source(int(m.group(1))) if m and m.group(1) else ""
+
+
+def _kb_cb(src: str, act: str = "") -> str:
+    base = f"adm:ai:kbg:{src[1:]}" if src else "adm:ai:kb"
+    return f"{base}:{act}" if act else base
+
+
+async def _save_cfg(ctx: AppContext, src: str, cfg: dict, uid: int, what: str) -> None:
+    """Store a source's docs settings (the global ones are recorded so they can be undone) and re-check on next sync."""
+    if src:
+        await docs.set_cfg(ctx, src, cfg)
+    else:
+        await history.set_bot(ctx, "ai_docs", cfg)
+    await docs.mark_stale(ctx, src)
+    await ctx.audit(uid, "ai_docs", f"{src or 'global'} {what}")
+
+
+async def docs_screen(event, ctx: AppContext, src: str = "") -> None:
+    cfg = docs.get_cfg(ctx, src)
+    st = docs.get_state(ctx, src)
     repo = (cfg.get("repo") or "").strip()
     site = (cfg.get("site") or "").strip()
     branch = cfg.get("branch") or "پیش‌فرض ریپو"
     path = cfg.get("path") or "(کل ریپو)"
     url_tpl = cfg.get("url") or "لینک مستقیم گیت‌هاب"
     inc_code = bool(cfg.get("include_code", True))
+    gh_extra = bool(cfg.get("gh_extra", True))
+    excl = [x for x in (cfg.get("exclude") or []) if x]
     unit = "صفحه" if (site and not repo) else "فایل"
 
-    lines = ["📚 <b>داکیومنت و کدهای پروژه</b>", ""]
+    head = "📚 <b>داکیومنت و کدهای پروژه</b>"
+    if src:
+        g = await ctx.db.fetchone("SELECT title FROM groups WHERE chat_id=?", (int(src[1:]),))
+        head = f"📚 <b>داکیومنت اختصاصی گروه</b> «{esc((g and g['title']) or src[1:])}»"
+    lines = [head, ""]
+    if src:
+        lines += ["<i>اگر برای این گروه منبعی تنظیم و ایندکس شود، سؤال‌های همین گروه از آن جواب داده می‌شوند؛ "
+                  "وگرنه از داکیومنت سراسری. یادداشت‌های سراسری 📝 همیشه در دسترس‌اند.</i>", ""]
     if site and not repo:
         lines += [
             "🌐 منبع: <b>سایت راهنما (بدون ریپو)</b>",
@@ -680,6 +785,8 @@ async def docs_screen(event, ctx: AppContext) -> None:
             f"🌿 برنچ: <code>{esc(branch)}</code> · 💻 کدهای پروژه: {'🟢 روشن' if inc_code else '⚪️ خاموش'}",
             f"📁 پوشه‌ی داکیومنت: <code>{esc(path)}</code>",
             f"🔗 الگوی آدرس سایت: <code>{esc(url_tpl)}</code>",
+            f"🏷 نسخه‌ها و issueهای بسته: {'🟢 روشن' if gh_extra else '⚪️ خاموش'}",
+            f"🚷 مسیرهای حذف‌شده: <code>{esc(', '.join(excl)) if excl else '—'}</code>",
         ]
     else:
         lines += [
@@ -692,6 +799,8 @@ async def docs_screen(event, ctx: AppContext) -> None:
         "",
         f"📊 وضعیت: <b>{st.get('files', 0)}</b> {unit} · <b>{st.get('sections', 0)}</b> بخش · ~<b>{st.get('tokens', 0):,}</b> توکن",
     ]
+    if docs.is_running(ctx, src):
+        lines.append("⏳ <b>در حال ایندکس در پس‌زمینه…</b>")
     if st.get("sha") and not str(st["sha"]).startswith("site:"):
         lines.append(f"🔖 کامیت: <code>{esc(st['sha'][:8])}</code>")
     if st.get("checked"):
@@ -700,195 +809,200 @@ async def docs_screen(event, ctx: AppContext) -> None:
         lines.append(f"\n⚠️ {esc(st['error'])}")
 
     rows = [
-        [ab("📦 ریپو (گیت‌هاب)", "adm:ai:kb:repo"), ab("🌐 سایت راهنما", "adm:ai:kb:site")],
+        [ab("📦 ریپو (گیت‌هاب)", _kb_cb(src, "repo")), ab("🌐 سایت راهنما", _kb_cb(src, "site"))],
     ]
     if repo or not site:
-        rows.append([ab("🌿 برنچ", "adm:ai:kb:br"), ab("📁 پوشه", "adm:ai:kb:path")])
-        rows.append([ab(f"💻 کدهای پروژه: {'🟢 روشن' if inc_code else '⚪️ خاموش'}", "adm:ai:kb:code"),
-                     ab("🔗 الگوی لینک سایت", "adm:ai:kb:url")])
-    rows.append([ab("🔄 به‌روزرسانی الان", "adm:ai:kb:sync"), ab("🗑 حذف داکیومنت", "adm:ai:kb:del")])
-    rows.append([ab("🔙 بازگشت", "adm:ai")])
+        rows.append([ab("🌿 برنچ", _kb_cb(src, "br")), ab("📁 پوشه", _kb_cb(src, "path"))])
+        rows.append([ab(f"💻 کدها: {'🟢' if inc_code else '⚪️'}", _kb_cb(src, "code")),
+                     ab(f"🏷 نسخه‌ها/issueها: {'🟢' if gh_extra else '⚪️'}", _kb_cb(src, "ghx"))])
+        rows.append([ab("🚷 مسیرهای حذف‌شده", _kb_cb(src, "exc")), ab("🔗 الگوی لینک سایت", _kb_cb(src, "url"))])
+    rows.append([ab("🔄 به‌روزرسانی الان", _kb_cb(src, "sync")), ab("🗑 حذف داکیومنت", _kb_cb(src, "del"))])
+    rows.append([ab("🔙 بازگشت", "adm:ai:gr" if src else "adm:ai")])
     await show(event, "\n".join(lines), kb(*rows))
 
 
-@router.callback_query(F.data == "adm:ai:kb")
+@router.callback_query(F.data.regexp(_KB_RE + r"$"))
 async def cb_docs(cb: CallbackQuery, ctx: AppContext) -> None:
-    await docs_screen(cb, ctx)
+    await docs_screen(cb, ctx, _kb_src(cb.data))
 
 
-@router.callback_query(F.data == "adm:ai:kb:code")
-async def cb_docs_toggle_code(cb: CallbackQuery, ctx: AppContext) -> None:
-    cfg = ctx.settings.get("ai_docs") or {}
-    cfg["include_code"] = not bool(cfg.get("include_code", True))
-    await history.set_bot(ctx, "ai_docs", cfg)
-    st = ctx.settings.get("ai_docs_state") or {}
-    st["sha"] = ""
-    await ctx.settings.set("ai_docs_state", st)
-    await ctx.audit(cb.from_user.id, "ai_docs", f"include_code={cfg['include_code']}")
-    await docs_screen(cb, ctx)
+@router.callback_query(F.data.regexp(_KB_RE + r":(code|ghx)$"))
+async def cb_docs_toggle(cb: CallbackQuery, ctx: AppContext) -> None:
+    src = _kb_src(cb.data)
+    key = "include_code" if cb.data.endswith(":code") else "gh_extra"
+    cfg = docs.get_cfg(ctx, src)
+    cfg[key] = not bool(cfg.get(key, True))
+    await _save_cfg(ctx, src, cfg, cb.from_user.id, f"{key}={cfg[key]}")
+    await docs_screen(cb, ctx, src)
 
 
-@router.callback_query(F.data.in_({"adm:ai:kb:del", "adm:ai:kb:delok"}))
+@router.callback_query(F.data.regexp(_KB_RE + r":(del|delok)$"))
 async def cb_docs_delete(cb: CallbackQuery, ctx: AppContext) -> None:
-    if cb.data == "adm:ai:kb:del":
+    src = _kb_src(cb.data)
+    if cb.data.endswith(":del"):
         return await show(
             cb,
             "🗑 <b>حذف تنظیمات و ایندکس داکیومنت</b>\n\n"
-            "ریپو، سایت راهنما، برنچ، پوشه، الگوی آدرس سایت و همه‌ی بخش‌های ایندکس‌شده پاک می‌شوند و به پیش‌فرض برمی‌گردند. ادامه؟",
-            kb([ab("✅ بله، حذف شود", "adm:ai:kb:delok"), ab("↩️ نه", "adm:ai:kb")]),
+            "ریپو، سایت راهنما، برنچ، پوشه، الگوی آدرس سایت و همه‌ی بخش‌های ایندکس‌شده پاک می‌شوند و به پیش‌فرض برمی‌گردند "
+            "(یادداشت‌های 📝 حفظ می‌شوند). ادامه؟",
+            kb([ab("✅ بله، حذف شود", _kb_cb(src, "delok")), ab("↩️ نه", _kb_cb(src))]),
         )
-    await docs.clear_docs(ctx)
-    await ctx.audit(cb.from_user.id, "ai_docs", "cleared")
+    if docs.is_running(ctx, src):
+        return await cb.answer("⏳ ایندکس در حال اجراست؛ کمی بعد دوباره امتحان کنید.", show_alert=True)
+    await docs.clear_docs(ctx, src)
+    await ctx.audit(cb.from_user.id, "ai_docs", f"{src or 'global'} cleared")
     await cb.answer("✅ داکیومنت پاک و به پیش‌فرض بازنشانی شد.", show_alert=True)
-    await docs_screen(cb, ctx)
+    await docs_screen(cb, ctx, src)
 
 
-@router.callback_query(F.data == "adm:ai:kb:repo")
+@router.callback_query(F.data.regexp(_KB_RE + r":repo$"))
 async def cb_docs_repo(cb: CallbackQuery, ctx: AppContext) -> None:
+    src = _kb_src(cb.data)
     gh_repos = await ctx.db.fetchall("SELECT id, full_name FROM gh_repos ORDER BY full_name")
-    rows = [[ab(f"📦 {r['full_name']}", f"adm:ai:kb:rp:{r['id']}")] for r in gh_repos]
-    rows.append([ab("✍️ تایپ owner/repo", "adm:ai:kb:rtype")])
-    rows.append([ab("🔙 بازگشت", "adm:ai:kb")])
+    rows = [[ab(f"📦 {r['full_name']}", _kb_cb(src, f"rp:{r['id']}"))] for r in gh_repos]
+    rows.append([ab("✍️ تایپ owner/repo", _kb_cb(src, "rtype"))])
+    rows.append([ab("🔙 بازگشت", _kb_cb(src))])
     await show(cb, "📦 <b>انتخاب ریپوی داکیومنت</b>\nیکی از ریپوهای ثبت‌شده در گیت‌هاب را بزنید یا نامش را تایپ کنید:", kb(*rows))
 
 
-@router.callback_query(F.data.regexp(r"^adm:ai:kb:rp:\d+$"))
+async def _set_repo(ctx: AppContext, src: str, repo: str, uid: int) -> None:
+    cfg = docs.get_cfg(ctx, src)
+    cfg["repo"], cfg["site"] = repo, ""
+    await _save_cfg(ctx, src, cfg, uid, f"repo={repo}")
+
+
+@router.callback_query(F.data.regexp(_KB_RE + r":rp:\d+$"))
 async def cb_docs_pick_repo(cb: CallbackQuery, ctx: AppContext) -> None:
-    rid = int(cb.data.split(":")[4])
+    src = _kb_src(cb.data)
+    rid = int(cb.data.rsplit(":", 1)[1])
     r = await ctx.db.fetchone("SELECT full_name FROM gh_repos WHERE id=?", (rid,))
     if not r:
         return await cb.answer("ریپو پیدا نشد.", show_alert=True)
-    cfg = ctx.settings.get("ai_docs") or {}
-    cfg["repo"] = r["full_name"]
-    cfg["site"] = ""
-    await history.set_bot(ctx, "ai_docs", cfg)
-    st = ctx.settings.get("ai_docs_state") or {}
-    st["sha"] = ""
-    await ctx.settings.set("ai_docs_state", st)
-    await ctx.audit(cb.from_user.id, "ai_docs", f"repo={r['full_name']}")
-    await docs_screen(cb, ctx)
+    await _set_repo(ctx, src, r["full_name"], cb.from_user.id)
+    await docs_screen(cb, ctx, src)
 
 
-@router.callback_query(F.data == "adm:ai:kb:rtype")
-async def cb_docs_repo_type(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
-    await ask(cb, state, "ai_kb_repo", "📦 نام ریپو را بفرستید، مثلاً <code>owner/repo</code>:", "adm:ai:kb")
+_KB_PROMPTS = {
+    "rtype": ("ai_kb_repo", "📦 نام ریپو را بفرستید، مثلاً <code>owner/repo</code>:"),
+    "site": ("ai_kb_site", "🌐 آدرس سایت راهنما را بفرستید، مثلاً <code>https://docs.example.com</code> یا "
+                           "<code>https://example.com/docs</code> (یا <code>-</code> برای حذف)\n"
+                           "<i>ربات صفحات سایت را از sitemap.xml یا لینک‌های داخلی همان مسیر می‌خواند و بخش‌بندی می‌کند.</i>"),
+    "br": ("ai_kb_branch", "🌿 نام برنچ را بفرستید (یا <code>-</code> برای برنچ پیش‌فرض ریپو):"),
+    "path": ("ai_kb_path", "📁 مسیر پوشه‌ی داکیومنت را بفرستید، مثلاً <code>docs</code> (یا <code>-</code> برای کل ریپو):"),
+    "url": ("ai_kb_url", "🔗 الگوی آدرس سایت داکیومنت را بفرستید، مثلاً <code>https://docs.example.com/{path}#{anchor}</code>\n"
+                         "(یا <code>-</code> برای لینک مستقیم گیت‌هاب):"),
+    "exc": ("ai_kb_exclude", "🚷 مسیرهایی که نباید ایندکس شوند را بفرستید، هر کدام در یک خط یا با کاما؛ الگوی "
+                             "<code>*</code> مجاز است، مثلاً <code>examples/*</code> یا <code>*.lock</code> "
+                             "(یا <code>-</code> برای هیچ‌کدام).\n<i>پوشه‌های تست، CHANGELOG، LICENSE و فایل‌های محرمانه "
+                             "(<code>.env</code>، کلیدها) همیشه کنار گذاشته می‌شوند.</i>"),
+}
+
+
+@router.callback_query(F.data.regexp(_KB_RE + r":(rtype|site|br|path|url|exc|sync)$"))
+async def cb_docs_field(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    src = _kb_src(cb.data)
+    act = cb.data.rsplit(":", 1)[1]
+    if act != "sync":
+        action, prompt = _KB_PROMPTS[act]
+        cur = None
+        if act == "exc":
+            cur = esc("\n".join(docs.get_cfg(ctx, src).get("exclude") or [])) or None
+        return await ask(cb, state, action, prompt, _kb_cb(src), current=cur, src=src)
+    if not docs.is_configured(docs.get_cfg(ctx, src)):
+        return await cb.answer("⚠️ ابتدا ریپو یا سایت راهنما را تنظیم کنید.", show_alert=True)
+    bot, chat_id = cb.bot, cb.from_user.id
+
+    async def done(st: dict) -> None:
+        unit = "صفحه" if (docs.get_cfg(ctx, src).get("site") and not docs.get_cfg(ctx, src).get("repo")) else "فایل"
+        text = (f"⚠️ ایندکس داکیومنت: {esc(st['error'])}" if st.get("error") else
+                f"✅ ایندکس داکیومنت تمام شد: {st.get('files', 0)} {unit} · {st.get('sections', 0)} بخش.")
+        await send(bot, chat_id, text, kind="notice", ttl=60)
+
+    if not docs.start_sync(ctx, src, force=True, on_done=done):
+        await cb.answer("⏳ ایندکس از قبل در حال اجراست.", show_alert=True)
+    else:
+        await cb.answer("⏳ ایندکس در پس‌زمینه شروع شد؛ وقتی تمام شود خبر می‌دهم.", show_alert=True)
+    await docs_screen(cb, ctx, src)
 
 
 @on_input("ai_kb_repo")
 async def in_kb_repo(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    src = d.get("src", "")
     repo = parse_repo(msg.text or "")
     if not repo:
         await flash(msg, "⚠️ فرمت ریپو درست نیست (مثلاً <code>owner/repo</code>).")
-        return await docs_screen(msg, ctx)
-    cfg = ctx.settings.get("ai_docs") or {}
-    cfg["repo"] = repo
-    cfg["site"] = ""
-    await history.set_bot(ctx, "ai_docs", cfg)
-    st = ctx.settings.get("ai_docs_state") or {}
-    st["sha"] = ""
-    await ctx.settings.set("ai_docs_state", st)
-    await ctx.audit(msg.from_user.id, "ai_docs", f"repo={repo}")
-    await docs_screen(msg, ctx)
+    else:
+        await _set_repo(ctx, src, repo, msg.from_user.id)
+    await docs_screen(msg, ctx, src)
 
 
 @on_input("ai_kb_site")
 async def in_kb_site(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    src = d.get("src", "")
     raw = (msg.text or "").strip()
+    cfg = docs.get_cfg(ctx, src)
     if raw == "-":
-        cfg = ctx.settings.get("ai_docs") or {}
         cfg["site"] = ""
-        await history.set_bot(ctx, "ai_docs", cfg)
-        return await docs_screen(msg, ctx)
+        await _save_cfg(ctx, src, cfg, msg.from_user.id, "site=")
+        return await docs_screen(msg, ctx, src)
     site_url = docs.normalize_site_url(raw)
     if not site_url:
         await flash(msg, "⚠️ آدرس معتبر نیست؛ باید با <code>https://</code> و دامنه‌ی عمومی باشد (مثلاً <code>https://docs.example.com</code>).")
-        return await docs_screen(msg, ctx)
-    cfg = ctx.settings.get("ai_docs") or {}
-    cfg["site"] = site_url
-    cfg["repo"] = ""
-    await history.set_bot(ctx, "ai_docs", cfg)
-    st = ctx.settings.get("ai_docs_state") or {}
-    st["sha"] = ""
-    await ctx.settings.set("ai_docs_state", st)
-    await ctx.audit(msg.from_user.id, "ai_docs", f"site={site_url}")
-    await docs_screen(msg, ctx)
-
-
-@router.callback_query(F.data.regexp(r"^adm:ai:kb:(site|br|path|url|sync)$"))
-async def cb_docs_field(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
-    act = cb.data.split(":")[3]
-    if act == "sync":
-        cfg = ctx.settings.get("ai_docs") or {}
-        repo = (cfg.get("repo") or "").strip()
-        site = (cfg.get("site") or "").strip()
-        if not repo and not site:
-            return await cb.answer("⚠️ ابتدا ریپو یا سایت راهنما را تنظیم کنید.", show_alert=True)
-        st = await docs.sync_docs(ctx, force=True)
-        unit = "صفحه" if (site and not repo) else "فایل"
-        if st.get("error"):
-            await cb.answer(f"⚠️ {st['error']}"[:190], show_alert=True)
-        else:
-            await cb.answer(f"✅ {st.get('files', 0)} {unit} · {st.get('sections', 0)} بخش ایندکس شد.", show_alert=True)
-        return await docs_screen(cb, ctx)
-    prompts = {
-        "site": ("ai_kb_site", "🌐 آدرس سایت راهنما را بفرستید، مثلاً <code>https://docs.example.com</code> یا "
-                               "<code>https://example.com/docs</code>\n"
-                               "<i>ربات صفحات سایت را از sitemap.xml یا لینک‌های داخلی همان مسیر می‌خواند و بخش‌بندی می‌کند.</i>"),
-        "br": ("ai_kb_branch", "🌿 نام برنچ را بفرستید (یا <code>-</code> برای برنچ پیش‌فرض ریپو):"),
-        "path": ("ai_kb_path", "📁 مسیر پوشه‌ی داکیومنت را بفرستید، مثلاً <code>docs</code> (یا <code>-</code> برای کل ریپو):"),
-        "url": ("ai_kb_url", "🔗 الگوی آدرس سایت داکیومنت را بفرستید، مثلاً <code>https://docs.example.com/{path}#{anchor}</code>\n"
-                             "(یا <code>-</code> برای لینک مستقیم گیت‌هاب):"),
-    }
-    action, prompt = prompts[act]
-    await ask(cb, state, action, prompt, "adm:ai:kb")
+        return await docs_screen(msg, ctx, src)
+    cfg["site"], cfg["repo"] = site_url, ""
+    await _save_cfg(ctx, src, cfg, msg.from_user.id, f"site={site_url}")
+    await docs_screen(msg, ctx, src)
 
 
 @on_input("ai_kb_branch")
 async def in_kb_branch(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    src = d.get("src", "")
     val = (msg.text or "").strip()
     val = "" if val == "-" else val
     if val and not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", val):
         await flash(msg, "⚠️ نام برنچ معتبر نیست.")
-        return await docs_screen(msg, ctx)
-    cfg = ctx.settings.get("ai_docs") or {}
+        return await docs_screen(msg, ctx, src)
+    cfg = docs.get_cfg(ctx, src)
     cfg["branch"] = val
-    await history.set_bot(ctx, "ai_docs", cfg)
-    st = ctx.settings.get("ai_docs_state") or {}
-    st["sha"] = ""
-    await ctx.settings.set("ai_docs_state", st)
-    await ctx.audit(msg.from_user.id, "ai_docs", f"branch={val or 'default'}")
-    await docs_screen(msg, ctx)
+    await _save_cfg(ctx, src, cfg, msg.from_user.id, f"branch={val or 'default'}")
+    await docs_screen(msg, ctx, src)
 
 
 @on_input("ai_kb_path")
 async def in_kb_path(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    src = d.get("src", "")
     val = (msg.text or "").strip().strip("/")
     val = "" if val == "-" else val
-    cfg = ctx.settings.get("ai_docs") or {}
+    cfg = docs.get_cfg(ctx, src)
     cfg["path"] = val
-    await history.set_bot(ctx, "ai_docs", cfg)
-    st = ctx.settings.get("ai_docs_state") or {}
-    st["sha"] = ""
-    await ctx.settings.set("ai_docs_state", st)
-    await ctx.audit(msg.from_user.id, "ai_docs", f"path={val or '/'}")
-    await docs_screen(msg, ctx)
+    await _save_cfg(ctx, src, cfg, msg.from_user.id, f"path={val or '/'}")
+    await docs_screen(msg, ctx, src)
 
 
 @on_input("ai_kb_url")
 async def in_kb_url(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    src = d.get("src", "")
     val = (msg.text or "").strip()
     val = "" if val == "-" else val
     if val and not docs.valid_url_template(val):
         await flash(msg, "⚠️ الگو باید با <code>https://</code> شروع شود.")
-        return await docs_screen(msg, ctx)
-    cfg = ctx.settings.get("ai_docs") or {}
+        return await docs_screen(msg, ctx, src)
+    cfg = docs.get_cfg(ctx, src)
     cfg["url"] = val
-    await history.set_bot(ctx, "ai_docs", cfg)
-    st = ctx.settings.get("ai_docs_state") or {}
-    st["sha"] = ""
-    await ctx.settings.set("ai_docs_state", st)
-    await ctx.audit(msg.from_user.id, "ai_docs", f"url={val or 'github'}")
-    await docs_screen(msg, ctx)
+    await _save_cfg(ctx, src, cfg, msg.from_user.id, f"url={val or 'github'}")
+    await docs_screen(msg, ctx, src)
+
+
+@on_input("ai_kb_exclude")
+async def in_kb_exclude(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    src = d.get("src", "")
+    raw = (msg.text or "").strip()
+    pats = [] if raw == "-" else [p.strip().strip("/") for p in re.split(r"[\n,،]+", raw) if p.strip().strip("/")]
+    pats = [p[:100] for p in pats if re.fullmatch(r"[\w.*?/\[\]-]+", p)][:30]
+    cfg = docs.get_cfg(ctx, src)
+    cfg["exclude"] = pats
+    await _save_cfg(ctx, src, cfg, msg.from_user.id, f"exclude={len(pats)}")
+    await docs_screen(msg, ctx, src)
 
 
 # ---- 5. rules (adm:ai:rl) --------------------------------------------------------------------------------------------
@@ -946,10 +1060,14 @@ async def ai_groups_screen(event, ctx: AppContext) -> None:
     for g in gs:
         ai_on = await groups(ctx).get(g["chat_id"], "ai_on")
         dot = "🟢" if ai_on else "⚪️"
-        rows.append([ab(f"{dot} {g['title'] or g['chat_id']}", f"adm:g:{g['chat_id']}:ai")])
+        own = docs.get_state(ctx, docs.group_source(g["chat_id"])).get("sections")
+        rows.append([ab(f"{dot} {g['title'] or g['chat_id']}"[:40], f"adm:g:{g['chat_id']}:ai"),
+                     ab(f"📚 {'✅' if own else 'داکیومنت'}", f"adm:ai:kbg:{g['chat_id']}")])
     rows.append([ab("🔙 بازگشت", "adm:ai")])
     lines = ["👥 <b>هوش مصنوعی در گروه‌ها</b>", ""]
-    lines.append("برای تنظیم هر گروه رویش بزنید. 🟢 روشن · ⚪️ خاموش" if gs else "<i>هنوز گروهی ثبت نشده.</i>")
+    lines.append("برای تنظیم هر گروه رویش بزنید. 🟢 روشن · ⚪️ خاموش\n"
+                 "📚: داکیومنت اختصاصی همان گروه (مثلاً گروه یک پروژه‌ی دیگر)؛ ✅ یعنی ایندکس شده."
+                 if gs else "<i>هنوز گروهی ثبت نشده.</i>")
     await show(event, "\n".join(lines), kb(*rows))
 
 
@@ -1105,37 +1223,419 @@ async def cb_test(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
     await ask(cb, state, "ai_test", "🧪 سؤال آزمایشی خود را بفرستید تا دقیقاً مثل گروه پاسخ داده شود:", "adm:ai")
 
 
+def _usage_line(res) -> str:
+    u = res.usage
+    cache = f" · کش +{u.cache_write}/⚡{u.cache_read}" if (u.cache_write or u.cache_read) else ""
+    return f"توکن‌ها: ورودی {u.tok_in} · خروجی {u.tok_out}{cache} · هزینه: <b>${res.cost:.6f}</b>"
+
+
 @on_input("ai_test")
 async def in_ai_test(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     q = (msg.text or msg.caption or "").strip()
     if not q:
         await flash(msg, "⚠️ یک سؤال متنی بفرستید.")
         return await home_screen(msg, ctx, await ctx.role_of(msg.from_user.id))
-    res = await answer(msg.bot, ctx, chat_id=msg.chat.id, user_id=msg.from_user.id, question=q)
+    res = await answer(msg.bot, ctx, chat_id=msg.chat.id, user_id=msg.from_user.id, question=q, use_cache=False)
     uname = await bot_username(msg.bot)
-    content = await build_answer_content(ctx, uname, res)
+    content = await build_answer_content(ctx, uname, res, user_id=msg.from_user.id, chat_id=msg.chat.id, question=q)
     sent = await deliver(msg.bot, ctx, msg.chat.id, content)
 
-    sec_titles: list[str] = []
-    if res.section_ids:
-        placeholders = ",".join("?" for _ in res.section_ids)
-        rows = await ctx.ai_db.fetchall(f"SELECT id, title FROM ai_sections WHERE id IN ({placeholders})", tuple(res.section_ids))
-        by_id = {r["id"]: r["title"] for r in rows}
-        sec_titles = [by_id[sid] for sid in res.section_ids if sid in by_id]
-
-    bak = " (🛟 پشتیبان)" if res.used_backup else ""
+    by_id = await docs.section_titles(ctx, res.section_ids)
+    cited = [by_id[sid]["title"] for sid in res.section_ids if sid in by_id]
+    flags = []
+    if res.used_backup:
+        flags.append("🛟 پشتیبان")
+    if res.escalated:
+        flags.append("🚀 مدل قوی")
     lines = [
         "🧪 <b>نتیجه‌ی آزمایش</b>",
-        f"مدل: <b>{esc(res.model_label or '—')}</b>{bak}",
-        f"زمان: <b>{res.ms} ms</b>",
-        f"بخش‌های استفاده‌شده: {esc('، '.join(sec_titles)) if sec_titles else '—'}",
-        f"توکن‌ها: ورودی {res.usage.tok_in} · خروجی {res.usage.tok_out}"
-        + (f" · کش +{res.usage.cache_write}/⚡{res.usage.cache_read}" if (res.usage.cache_write or res.usage.cache_read) else ""),
-        f"هزینه: <b>${res.cost:.6f}</b>",
+        f"مدل: <b>{esc(res.model_label or '—')}</b>{(' (' + '، '.join(flags) + ')') if flags else ''}"
+        f" · زمان: <b>{res.ms} ms</b> · {'✅ جواب داد' if res.found else '❌ پیدا نکرد'}",
+        _usage_line(res),
+        "",
+        f"📥 بخش‌های اولیه: {esc(' · '.join(res.retrieved[:8])) if res.retrieved else '—'}",
+        f"🛠 جستجوهای مدل: {esc(' · '.join(res.trace)) if res.trace else '—'}",
+        f"📖 منابع جواب: {esc(' · '.join(cited)) if cited else '—'}",
     ]
     if res.error:
         lines.append(f"⚠️ خطا: {esc(res.error)}")
-    await show(msg, "\n".join(lines), kb([ab("🧪 سؤال دیگر", "adm:ai:t"), ab("🔙 بازگشت", "adm:ai")]))
+    await show(msg, join_fit(lines, 4000), kb([ab("🧪 سؤال دیگر", "adm:ai:t"), ab("🔙 بازگشت", "adm:ai")]))
     if sent is not None:
         # Track the preview answer as 'peek' so navigating back, asking again, or /start deletes it automatically
         await ctx.cleaner.track(msg.chat.id, sent.message_id, "peek")
+
+
+# ---- 9. question log (adm:ai:lg) -------------------------------------------------------------------------------------
+LOG_FILTERS = {
+    "a": ("همه", "1=1"),
+    "n": ("بی‌جواب", "found=0"),
+    "d": ("👎", "down>0"),
+}
+
+
+async def log_screen(event, ctx: AppContext, flt: str = "a", page: int = 0) -> None:
+    name, where = LOG_FILTERS.get(flt, LOG_FILTERS["a"])
+    total = (await ctx.db.fetchone(f"SELECT COUNT(*) AS n FROM ai_log WHERE {where}"))["n"]
+    pages = max(1, (total + PER_PAGE - 1) // PER_PAGE)
+    page = max(0, min(pages - 1, page))
+    rows_db = await ctx.db.fetchall(
+        f"SELECT id, ts, question, found, error, cached, up, down FROM ai_log WHERE {where} ORDER BY id DESC "
+        "LIMIT ? OFFSET ?", (PER_PAGE, page * PER_PAGE))
+    week = await ctx.db.fetchone(
+        "SELECT COUNT(*) AS q, SUM(found) AS f, SUM(up) AS u, SUM(down) AS dn FROM ai_log WHERE ts>?",
+        (int(time.time()) - 7 * 86400,))
+    q7 = week["q"] or 0
+    lines = [
+        "🗂 <b>سؤال‌ها و جواب‌ها</b>",
+        f"۷ روز اخیر: <b>{q7}</b> سؤال · جواب‌داده: <b>{round(100 * (week['f'] or 0) / q7) if q7 else 0}%</b>"
+        f" · 👍 {week['u'] or 0} · 👎 {week['dn'] or 0}",
+        f"فیلتر: <b>{name}</b> · صفحه {page + 1} از {pages}",
+        "<i>روی هر سؤال بزنید تا جزئیات و جستجوهای مدل را ببینید و اگر لازم بود جواب درست را یادداشت کنید.</i>",
+    ]
+    rows = [[ab(("• " if k == flt else "") + v[0], f"adm:ai:lg:{k}:p0") for k, v in LOG_FILTERS.items()]]
+    for r in rows_db:
+        mark = "⚠️" if r["error"] else ("✅" if r["found"] else "❌")
+        fb = (" 👍" if r["up"] else "") + (" 👎" if r["down"] else "")
+        rows.append([ab(f"{mark}{fb} {preview(r['question'], 40)}"[:60], f"adm:ai:lgi:{r['id']}:{flt}{page}")])
+    nav = []
+    if page > 0:
+        nav.append(ab("◀️ قبلی", f"adm:ai:lg:{flt}:p{page - 1}"))
+    if page + 1 < pages:
+        nav.append(ab("بعدی ▶️", f"adm:ai:lg:{flt}:p{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append([ab("🔙 بازگشت", "adm:ai")])
+    await show(event, "\n".join(lines), kb(*rows))
+
+
+@router.callback_query(F.data.regexp(r"^adm:ai:lg(:[and]:p\d+)?$"))
+async def cb_log(cb: CallbackQuery, ctx: AppContext) -> None:
+    parts = cb.data.split(":")
+    flt, page = (parts[3], int(parts[4][1:])) if len(parts) > 3 else ("a", 0)
+    await log_screen(cb, ctx, flt, page)
+
+
+def _json_list(raw: str) -> list[str]:
+    try:
+        v = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    return [str(x) for x in v] if isinstance(v, list) else []
+
+
+@router.callback_query(F.data.regexp(r"^adm:ai:lgi:\d+:[and]\d+$"))
+async def cb_log_item(cb: CallbackQuery, ctx: AppContext) -> None:
+    _, _, _, lid, back = cb.data.split(":")
+    r = await ctx.db.fetchone("SELECT * FROM ai_log WHERE id=?", (int(lid),))
+    back_cb = f"adm:ai:lg:{back[0]}:p{back[1:]}"
+    if not r:
+        return await cb.answer("پیدا نشد.", show_alert=True)
+    g = await ctx.db.fetchone("SELECT title FROM groups WHERE chat_id=?", (r["chat_id"],))
+    where = esc(g["title"]) if g else ("پنل" if r["chat_id"] > 0 else str(r["chat_id"]))
+    trace, secs = _json_list(r["trace"]), _json_list(r["sections"])
+    lines = [
+        f"🗂 <b>سؤال #{r['id']}</b> · {ago(r['ts'])} پیش · {where}",
+        f"مدل: <b>{esc(r['model'] or '—')}</b> · {r['ms']} ms · ${r['cost_micro'] / 1e6:.5f}"
+        f"{' · ⚡ از کش' if r['cached'] else ''} · 👍 {r['up']} · 👎 {r['down']}",
+        "",
+        f"❓ <b>سؤال:</b>\n{esc(preview(r['question'], 600))}",
+        "",
+        f"💬 <b>جواب:</b> {'' if r['found'] else '(پیدا نکرد)'}\n{esc(preview(r['answer'], 1500))}",
+        "",
+        f"📥 بخش‌های اولیه: {esc(' · '.join(secs[:8])) if secs else '—'}",
+        f"🛠 جستجوهای مدل: {esc(' · '.join(trace)) if trace else '—'}",
+    ]
+    if r["error"]:
+        lines.append(f"⚠️ خطا: {esc(r['error'])}")
+    rows = [
+        [ab("📝 ثبت جواب درست", f"adm:ai:lgn:{r['id']}")],
+        [ab("🔙 بازگشت", back_cb)],
+    ]
+    await show(cb, join_fit(lines, 4000), kb(*rows))
+
+
+@router.callback_query(F.data.regexp(r"^adm:ai:lgn:\d+$"))
+async def cb_log_note(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    lid = int(cb.data.split(":")[3])
+    r = await ctx.db.fetchone("SELECT id, chat_id, question, answer, found FROM ai_log WHERE id=?", (lid,))
+    if not r:
+        return await cb.answer("پیدا نشد.", show_alert=True)
+    await ask(cb, state, "ai_note_answer",
+              f"📝 جواب درست این سؤال را بفرستید؛ از این به بعد سؤال‌های مشابه با کمک آن جواب داده می‌شوند:\n\n"
+              f"❓ {esc(preview(r['question'], 500))}",
+              "adm:ai:nt", current=esc(r["answer"]) if r["found"] else None,
+              question=r["question"][:1500], source=docs.answer_source(ctx, r["chat_id"] if r["chat_id"] < 0 else None),
+              origin=f"log:{lid}")
+
+
+# ---- 10. notes (adm:ai:nt) -------------------------------------------------------------------------------------------
+async def notes_screen(event, ctx: AppContext, page: int = 0) -> None:
+    total = (await ctx.db.fetchone("SELECT COUNT(*) AS n FROM ai_notes"))["n"]
+    pages = max(1, (total + PER_PAGE - 1) // PER_PAGE)
+    page = max(0, min(pages - 1, page))
+    notes = await ctx.db.fetchall("SELECT id, source, question FROM ai_notes ORDER BY id DESC LIMIT ? OFFSET ?",
+                                  (PER_PAGE, page * PER_PAGE))
+    lines = [
+        "📝 <b>یادداشت‌های هوش مصنوعی</b>",
+        "جواب‌های تأییدشده‌ی شما (اصلاحیه، سؤال‌های پرتکرار، جواب تیکت‌ها). هر وقت سؤالی شبیه این‌ها پرسیده شود، "
+        "یادداشت قبل از کد و داکیومنت به مدل داده می‌شود و بر آن‌ها مقدم است.",
+        "<i>در گروه هم با ریپلای روی جواب ربات و نوشتن <code>/teach جواب درست</code> یادداشت اضافه می‌شود.</i>",
+        "",
+        f"{total} یادداشت" + (f" · صفحه {page + 1} از {pages}" if pages > 1 else ""),
+    ]
+    rows = [[ab(f"{'👥 ' if n['source'] else ''}{preview(n['question'], 44)}"[:60], f"adm:ai:nti:{n['id']}")]
+            for n in notes]
+    nav = []
+    if page > 0:
+        nav.append(ab("◀️ قبلی", f"adm:ai:nt:p{page - 1}"))
+    if page + 1 < pages:
+        nav.append(ab("بعدی ▶️", f"adm:ai:nt:p{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append([ab("➕ یادداشت جدید", "adm:ai:nt:add")])
+    rows.append([ab("🔙 بازگشت", "adm:ai")])
+    await show(event, "\n".join(lines), kb(*rows))
+
+
+@router.callback_query(F.data.regexp(r"^adm:ai:nt(:p\d+)?$"))
+async def cb_notes(cb: CallbackQuery, ctx: AppContext) -> None:
+    parts = cb.data.split(":")
+    await notes_screen(cb, ctx, int(parts[3][1:]) if len(parts) > 3 else 0)
+
+
+async def note_screen(event, ctx: AppContext, nid: int) -> None:
+    n = await ctx.db.fetchone("SELECT * FROM ai_notes WHERE id=?", (nid,))
+    if not n:
+        return await notes_screen(event, ctx)
+    where = "همه‌ی گروه‌ها"
+    if n["source"]:
+        g = await ctx.db.fetchone("SELECT title FROM groups WHERE chat_id=?", (int(n["source"][1:]),))
+        where = f"فقط گروه «{esc(g['title'] if g else n['source'][1:])}»"
+    kind_, _, ref = (n["origin"] or "").partition(":")
+    origin = {"teach": "/teach در گروه", "panel": "پنل", "ticket": f"گفتگوی #{ref}",
+              "log": f"سؤال #{ref}"}.get(kind_, n["origin"] or "—")
+    lines = [
+        f"📝 <b>یادداشت #{n['id']}</b> · {ago(n['created_at'])} پیش · {esc(origin)} · {where}",
+        "",
+        f"❓ <b>سؤال:</b>\n{esc(n['question'])}",
+        "",
+        f"✅ <b>جواب:</b>\n{esc(n['answer'])}",
+    ]
+    rows = [
+        [ab("✏️ ویرایش سؤال", f"adm:ai:nte:{nid}:q"), ab("✏️ ویرایش جواب", f"adm:ai:nte:{nid}:a")],
+        [ab("🗑 حذف", f"adm:ai:ntd:{nid}"), ab("🔙 بازگشت", "adm:ai:nt")],
+    ]
+    await show(event, join_fit(lines, 4000), kb(*rows))
+
+
+@router.callback_query(F.data.regexp(r"^adm:ai:nti:\d+$"))
+async def cb_note(cb: CallbackQuery, ctx: AppContext) -> None:
+    await note_screen(cb, ctx, int(cb.data.split(":")[3]))
+
+
+@router.callback_query(F.data.regexp(r"^adm:ai:ntd:\d+(:ok)?$"))
+async def cb_note_delete(cb: CallbackQuery, ctx: AppContext) -> None:
+    nid = int(cb.data.split(":")[3])
+    n = await ctx.db.fetchone("SELECT source FROM ai_notes WHERE id=?", (nid,))
+    if not n:
+        return await notes_screen(cb, ctx)
+    if not cb.data.endswith(":ok"):
+        return await show(cb, "🗑 این یادداشت حذف شود؟",
+                          kb([ab("✅ بله، حذف شود", f"adm:ai:ntd:{nid}:ok"), ab("↩️ نه", f"adm:ai:nti:{nid}")]))
+    await ctx.db.execute("DELETE FROM ai_notes WHERE id=?", (nid,))
+    await docs.sync_notes(ctx, n["source"])
+    await ctx.audit(cb.from_user.id, "ai_note", f"delete #{nid}")
+    await notes_screen(cb, ctx)
+
+
+@router.callback_query(F.data.regexp(r"^adm:ai:nte:\d+:[qa]$"))
+async def cb_note_edit(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    _, _, _, nid, field_ = cb.data.split(":")
+    n = await ctx.db.fetchone("SELECT question, answer FROM ai_notes WHERE id=?", (int(nid),))
+    if not n:
+        return await notes_screen(cb, ctx)
+    cur = n["question"] if field_ == "q" else n["answer"]
+    await ask(cb, state, "ai_note_edit", "✏️ متن جدید را بفرستید:", f"adm:ai:nti:{nid}", current=esc(cur),
+              note_id=int(nid), field=field_)
+
+
+@on_input("ai_note_edit")
+async def in_note_edit(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    nid = int(d["note_id"])
+    val = (msg.text or "").strip()
+    n = await ctx.db.fetchone("SELECT source FROM ai_notes WHERE id=?", (nid,))
+    if not val or not n:
+        await flash(msg, "⚠️ متنی دریافت نشد.")
+        return await note_screen(msg, ctx, nid)
+    col, cap = ("question", 1500) if d.get("field") == "q" else ("answer", 3000)
+    await ctx.db.execute(f"UPDATE ai_notes SET {col}=? WHERE id=?", (val[:cap], nid))
+    await docs.sync_notes(ctx, n["source"])
+    await ctx.audit(msg.from_user.id, "ai_note", f"edit #{nid} {col}")
+    await note_screen(msg, ctx, nid)
+
+
+@router.callback_query(F.data == "adm:ai:nt:add")
+async def cb_note_add(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    await ask(cb, state, "ai_note_question", "❓ سؤال (یا موضوع) یادداشت را بفرستید، مثلاً «چطور زبان ربات را عوض کنم؟»:",
+              "adm:ai:nt")
+
+
+@on_input("ai_note_question")
+async def in_note_question(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    q = (msg.text or "").strip()
+    if not q:
+        await flash(msg, "⚠️ متنی دریافت نشد.")
+        return await notes_screen(msg, ctx)
+    await ask(msg, state, "ai_note_answer", f"✅ حالا جواب درست را بفرستید:\n\n❓ {esc(preview(q, 500))}", "adm:ai:nt",
+              question=q[:1500], source="", origin="panel")
+
+
+@on_input("ai_note_answer")
+async def in_note_answer(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    a = (msg.text or "").strip()
+    if not a or not d.get("question"):
+        await flash(msg, "⚠️ متنی دریافت نشد.")
+        return await notes_screen(msg, ctx)
+    nid = await docs.add_note(ctx, source=d.get("source") or "", question=d["question"], answer=a,
+                              origin=d.get("origin") or "panel", created_by=msg.from_user.id)
+    await ctx.audit(msg.from_user.id, "ai_note", f"add #{nid} {d.get('origin') or 'panel'}")
+    await flash(msg, "✅ یادداشت ثبت شد.", seconds=6)
+    await note_screen(msg, ctx, nid)
+
+
+# ---- 11. evaluations (adm:ai:ev) -------------------------------------------------------------------------------------
+MAX_EVALS = 30
+_EVAL_RUNNING: set[int] = set()
+
+
+def eval_passed(res, keywords: str) -> bool:
+    """An evaluation passes when the model answered and every keyword (comma separated) appears in the answer."""
+    if not res.found or res.error:
+        return False
+    text = res.text.lower()
+    return all(k.strip().lower() in text for k in re.split(r"[,،]", keywords or "") if k.strip())
+
+
+async def run_evals(bot, ctx: AppContext, uid: int) -> dict:
+    """Ask every evaluation question to the main, backup and strong models (no cache, not logged)."""
+    evals = await ctx.db.fetchall("SELECT id, question, keywords FROM ai_evals ORDER BY id")
+    out: dict = {"ts": int(time.time()), "n": len(evals), "models": []}
+    seen: set[int] = set()
+    for key in ("ai_main", "ai_backup", "ai_strong"):
+        mid = ctx.settings.get(key)
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        passed, cost, ms, failed = 0, 0.0, 0, []
+        for e in evals:
+            res = await answer(bot, ctx, chat_id=0, user_id=uid, question=e["question"], model_ids=[mid],
+                               use_cache=False, record=False)
+            if res.error == "budget":
+                out["error"] = "budget"
+                break
+            ok = eval_passed(res, e["keywords"])
+            passed += int(ok)
+            cost += res.cost
+            ms += res.ms
+            if not ok:
+                failed.append(e["id"])
+        out["models"].append({"label": await _model_display(ctx, mid), "passed": passed, "cost": round(cost, 6),
+                              "ms": ms // max(1, len(evals)), "failed": failed[:10]})
+        if out.get("error"):
+            break
+    await ctx.settings.set("ai_eval_last", out)
+    return out
+
+
+async def evals_screen(event, ctx: AppContext) -> None:
+    evals = await ctx.db.fetchall("SELECT id, question, keywords FROM ai_evals ORDER BY id")
+    last = ctx.settings.get("ai_eval_last") or {}
+    lines = [
+        "🎯 <b>ارزیابی مدل‌ها</b>",
+        "چند سؤال نمونه با کلمه‌هایی که باید در جواب درست باشند ثبت کنید؛ با «▶️ اجرا» همه به مدل اصلی، پشتیبان و "
+        "قوی داده می‌شوند تا ببینید کدام مدل برای پروژه‌ی شما بهتر و ارزان‌تر است (هزینه از سقف کم می‌شود).",
+        "",
+        f"{len(evals)} سؤال ثبت شده.",
+    ]
+    if last.get("models"):
+        lines += ["", f"<b>آخرین اجرا</b> ({ago(last['ts'])} پیش، {last.get('n', 0)} سؤال):"]
+        for m in last["models"]:
+            lines.append(f"• {esc(m['label'])}: <b>{m['passed']}/{last.get('n', 0)}</b> · ${m['cost']:.4f} · "
+                         f"~{m['ms']} ms/سؤال")
+        if last.get("error") == "budget":
+            lines.append("⚠️ اجرا به‌خاطر رسیدن به سقف هزینه نیمه‌کاره ماند.")
+    if id(ctx) in _EVAL_RUNNING:
+        lines += ["", "⏳ <b>در حال اجرا…</b>"]
+    rows = [[ab(f"🗑 {preview(e['question'], 46)}"[:60], f"adm:ai:evd:{e['id']}")] for e in evals]
+    rows.append([ab("➕ سؤال جدید", "adm:ai:ev:add"), ab("▶️ اجرا", "adm:ai:ev:run")])
+    rows.append([ab("🔙 بازگشت", "adm:ai")])
+    await show(event, join_fit(lines, 4000), kb(*rows))
+
+
+@router.callback_query(F.data == "adm:ai:ev")
+async def cb_evals(cb: CallbackQuery, ctx: AppContext) -> None:
+    await evals_screen(cb, ctx)
+
+
+@router.callback_query(F.data == "adm:ai:ev:add")
+async def cb_eval_add(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    n = (await ctx.db.fetchone("SELECT COUNT(*) AS n FROM ai_evals"))["n"]
+    if n >= MAX_EVALS:
+        return await cb.answer(f"حداکثر {MAX_EVALS} سؤال.", show_alert=True)
+    await ask(cb, state, "ai_eval_add",
+              "➕ سؤال و کلمه‌های لازم در جواب را با <code>|</code> جدا کنید، مثلاً:\n"
+              "<code>چطور عضویت اجباری را روشن کنم؟ | force_join, /settings</code>", "adm:ai:ev")
+
+
+@on_input("ai_eval_add")
+async def in_eval_add(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    raw = (msg.text or "").strip()
+    q, _, kw = raw.partition("|")
+    if not q.strip():
+        await flash(msg, "⚠️ سؤال خالی است.")
+        return await evals_screen(msg, ctx)
+    await ctx.db.execute("INSERT INTO ai_evals(question, keywords) VALUES(?,?)", (q.strip()[:1000], kw.strip()[:300]))
+    await evals_screen(msg, ctx)
+
+
+@router.callback_query(F.data.regexp(r"^adm:ai:evd:\d+(:ok)?$"))
+async def cb_eval_delete(cb: CallbackQuery, ctx: AppContext) -> None:
+    eid = int(cb.data.split(":")[3])
+    e = await ctx.db.fetchone("SELECT question, keywords FROM ai_evals WHERE id=?", (eid,))
+    if not e:
+        return await evals_screen(cb, ctx)
+    if not cb.data.endswith(":ok"):
+        return await show(cb, f"🗑 این سؤال ارزیابی حذف شود؟\n\n❓ {esc(e['question'])}\n🔑 {esc(e['keywords'] or '—')}",
+                          kb([ab("✅ بله، حذف شود", f"adm:ai:evd:{eid}:ok"), ab("↩️ نه", "adm:ai:ev")]))
+    await ctx.db.execute("DELETE FROM ai_evals WHERE id=?", (eid,))
+    await evals_screen(cb, ctx)
+
+
+@router.callback_query(F.data == "adm:ai:ev:run")
+async def cb_eval_run(cb: CallbackQuery, ctx: AppContext) -> None:
+    if not ctx.settings.get("ai_main"):
+        return await cb.answer("⚠️ ابتدا یک مدل اصلی انتخاب کنید.", show_alert=True)
+    if not (await ctx.db.fetchone("SELECT COUNT(*) AS n FROM ai_evals"))["n"]:
+        return await cb.answer("⚠️ ابتدا چند سؤال ارزیابی اضافه کنید.", show_alert=True)
+    if id(ctx) in _EVAL_RUNNING:
+        return await cb.answer("⏳ ارزیابی در حال اجراست.", show_alert=True)
+    bot, uid = cb.bot, cb.from_user.id
+    _EVAL_RUNNING.add(id(ctx))
+
+    async def _run() -> None:
+        try:
+            out = await run_evals(bot, ctx, uid)
+            summary = " · ".join(f"{m['label']}: {m['passed']}/{out['n']}" for m in out["models"]) or "—"
+            await send(bot, uid, f"🎯 ارزیابی تمام شد: {esc(summary)}", kind="notice", ttl=120)
+        except Exception:
+            log.exception("evaluation run failed")
+        finally:
+            _EVAL_RUNNING.discard(id(ctx))
+
+    _EVAL_TASKS.add(task := asyncio.create_task(_run()))
+    task.add_done_callback(_EVAL_TASKS.discard)
+    await cb.answer("⏳ ارزیابی در پس‌زمینه شروع شد؛ وقتی تمام شود خبر می‌دهم.", show_alert=True)
+    await evals_screen(cb, ctx)
+
+
+_EVAL_TASKS: set[asyncio.Task] = set()

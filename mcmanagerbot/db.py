@@ -20,7 +20,7 @@ class Database:
         incremental_vacuum: bool = False,
     ):
         self.path = str(path)
-        self._migrations: Sequence[str] = MIGRATIONS if migrations is None else migrations
+        self._custom_migrations: Sequence[str] | None = migrations
         self._incremental_vacuum = incremental_vacuum
         self._conn: aiosqlite.Connection | None = None
         self._lock = asyncio.Lock()
@@ -43,6 +43,11 @@ class Database:
         if self._conn:
             await self._conn.close()
             self._conn = None
+
+    @property
+    def _migrations(self) -> Sequence[str]:
+        # read the module-level list lazily so the main DB always migrates to the current schema
+        return MIGRATIONS if self._custom_migrations is None else self._custom_migrations
 
     @property
     def conn(self) -> aiosqlite.Connection:
@@ -85,7 +90,10 @@ class Database:
             if full:
                 await self.conn.execute("VACUUM")
             elif self._incremental_vacuum:
-                await self.conn.execute("PRAGMA incremental_vacuum(4000)")
+                # the pragma frees one page per step: run it to the end, or the open statement locks the tables
+                cur = await self.conn.execute("PRAGMA incremental_vacuum(4000)")
+                await cur.fetchall()
+                await cur.close()
             if self.path != ":memory:":
                 await self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
@@ -123,7 +131,9 @@ class Database:
     async def fetchone(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Row | None:
         async with self._lock:
             cur = await self.conn.execute(sql, params)
-            return await cur.fetchone()
+            row = await cur.fetchone()
+            await cur.close()            # an unfinished statement keeps a read lock (VACUUM / DROP would fail)
+            return row
 
     async def fetchall(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
         async with self._lock:

@@ -563,6 +563,53 @@ MIGRATIONS: list[str] = [
     DROP TABLE IF EXISTS ai_sections_fts;
     DROP TABLE IF EXISTS ai_sections;
     """,
+    # ---- 21: AI knowledge notes (admin corrections / FAQ), question log + feedback, evals, support hand-off -------
+    """
+    CREATE TABLE ai_notes (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        source      TEXT NOT NULL DEFAULT '',       -- '' = every group, 'g<chat_id>' = that group's own docs
+        question    TEXT NOT NULL,
+        answer      TEXT NOT NULL,
+        origin      TEXT NOT NULL DEFAULT '',       -- 'teach' | 'ticket:<id>' | 'log:<id>' | 'panel'
+        created_by  INTEGER,
+        created_at  INTEGER NOT NULL
+    );
+    CREATE TABLE ai_log (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts          INTEGER NOT NULL,
+        chat_id     INTEGER NOT NULL,
+        user_id     INTEGER NOT NULL,
+        message_id  INTEGER,                        -- the bot's answer message (for reactions / /teach)
+        question    TEXT NOT NULL,
+        answer      TEXT NOT NULL DEFAULT '',
+        found       INTEGER NOT NULL DEFAULT 0,
+        model       TEXT NOT NULL DEFAULT '',
+        ms          INTEGER NOT NULL DEFAULT 0,
+        tok_in      INTEGER NOT NULL DEFAULT 0,
+        tok_out     INTEGER NOT NULL DEFAULT 0,
+        cost_micro  INTEGER NOT NULL DEFAULT 0,
+        trace       TEXT NOT NULL DEFAULT '[]',     -- tool steps (SEARCH / READ_FILE) as JSON
+        sections    TEXT NOT NULL DEFAULT '[]',     -- section titles shown to the model
+        error       TEXT NOT NULL DEFAULT '',
+        cached      INTEGER NOT NULL DEFAULT 0,
+        up          INTEGER NOT NULL DEFAULT 0,
+        down        INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX idx_ai_log_msg ON ai_log(chat_id, message_id);
+    CREATE TABLE ai_evals (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        question    TEXT NOT NULL,
+        keywords    TEXT NOT NULL DEFAULT ''        -- comma separated, all must appear in the answer
+    );
+    CREATE TABLE ai_handoff (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id     INTEGER NOT NULL,
+        chat_id     INTEGER NOT NULL,
+        question    TEXT NOT NULL,
+        ts          INTEGER NOT NULL
+    );
+    ALTER TABLE ai_answers ADD COLUMN asker INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 # Schema for the separate rebuildable AI documentation/code search cache (`ai_index.db`), kept outside the main bot DB
@@ -580,5 +627,21 @@ AI_INDEX_MIGRATIONS: list[str] = [
         tokens      INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX idx_ai_sections_path ON ai_sections(path);
+    """,
+    # 2: per-group sources, optional embedding vectors, answer cache
+    """
+    ALTER TABLE ai_sections ADD COLUMN source TEXT NOT NULL DEFAULT '';
+    CREATE INDEX idx_ai_sections_source ON ai_sections(source, path);
+    CREATE TABLE ai_vectors (
+        section_id  INTEGER PRIMARY KEY,
+        model       TEXT NOT NULL,
+        vec         BLOB NOT NULL
+    );
+    CREATE TABLE ai_cache (
+        key         TEXT PRIMARY KEY,
+        source      TEXT NOT NULL DEFAULT '',
+        ts          INTEGER NOT NULL,
+        payload     TEXT NOT NULL
+    );
     """,
 ]

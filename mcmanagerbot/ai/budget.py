@@ -145,16 +145,20 @@ async def record_usage(
     usage: Usage,
     cost_usd: float,
     now: float | None = None,
+    count_question: bool = True,
 ) -> None:
+    """Add tokens/cost to today's row. `count_question=False` for calls that are not a member's question (embeddings,
+    the unanswered part of a failed attempt)."""
     day = utc_day(now)
     cost_micro = int(round(cost_usd * 1_000_000))
+    q = 1 if count_question else 0
     await ctx.db.execute(
         "INSERT INTO ai_usage(day, chat_id, user_id, model_id, questions, tok_in, tok_out, cost_micro) "
-        "VALUES(?,?,?,?,1,?,?,?) "
+        "VALUES(?,?,?,?,?,?,?,?) "
         "ON CONFLICT(day, chat_id, user_id, model_id) DO UPDATE SET "
-        "questions = questions + 1, tok_in = tok_in + excluded.tok_in, "
+        "questions = questions + excluded.questions, tok_in = tok_in + excluded.tok_in, "
         "tok_out = tok_out + excluded.tok_out, cost_micro = cost_micro + excluded.cost_micro",
-        (day, chat_id, user_id, model_id, usage.tok_in, usage.tok_out, cost_micro),
+        (day, chat_id, user_id, model_id, q, usage.tok_in, usage.tok_out, cost_micro),
     )
 
     # Check daily cap warnings (80% and 100%)

@@ -9,21 +9,31 @@ from __future__ import annotations
 import ast
 import asyncio
 import base64
+import fnmatch
 import hashlib
 import logging
 import os
 import re
+import shutil
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Iterable
 
 log = logging.getLogger("mcmanagerbot.ai.repo")
 
-DOC_EXTS = (".md", ".mdx", ".txt", ".rst")
+DOC_EXTS = (".md", ".mdx", ".rst")
 CODE_EXTS = (
     ".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt",
     ".c", ".cpp", ".h", ".hpp", ".cs", ".php", ".rb", ".sh", ".bash",
-    ".yml", ".yaml", ".toml", ".json", ".ini", ".conf", ".sql",
+    ".yml", ".yaml", ".toml", ".json", ".ini", ".conf", ".sql", ".txt",
 )
+# Indexed by default would mislead the model: test fixtures hold fake answers, a changelog mentions every feature
+DEFAULT_EXCLUDES = (
+    "tests/*", "test/*", "*/tests/*", "*/test/*", "test_*.py", "*_test.py", "*_test.go", "*.spec.*", "*.test.*",
+    "CHANGELOG*", "*/CHANGELOG*", "HISTORY*", "LICENSE*", "*/LICENSE*", ".github/*",
+)
+# Never handed to the model by READ_FILE, whatever the repo contains
+DENY_READ = ("*.env", ".env*", "*/.env*", "*secret*", "*credential*", "*.pem", "*.key", "*id_rsa*", "*.p12", "*.pfx",
+             "*passwords*", "*password*.txt", "*.token", "*token*.json", "*token*.txt", "*.sqlite*", "*.db")
 SPECIAL_NAMES = {"dockerfile", "makefile", ".env.example"}
 
 SKIP_DIRS = {
@@ -49,20 +59,59 @@ _JS_GO_SYM_RE = re.compile(
 _MD_HEAD_RE = re.compile(r"^#{1,3}\s+(.+?)\s*#*\s*$", re.M)
 
 
-def repo_dir(cfg: Any) -> Path:
+def _base_dir(cfg: Any) -> Path:
     data_dir = getattr(cfg, "data_dir", None)
-    base = Path(data_dir) if data_dir is not None else Path(cfg.db_path).parent
-    return base / "ai_repo"
+    return Path(data_dir) if data_dir is not None else Path(cfg.db_path).parent
 
 
-def repo_map_path(cfg: Any) -> Path:
-    data_dir = getattr(cfg, "data_dir", None)
-    base = Path(data_dir) if data_dir is not None else Path(cfg.db_path).parent
-    return base / "ai_repo_map.txt"
+def _suffix(source: str) -> str:
+    return f"_{source}" if source else ""
+
+
+def repo_dir(cfg: Any, source: str = "") -> Path:
+    return _base_dir(cfg) / f"ai_repo{_suffix(source)}"
+
+
+def repo_map_path(cfg: Any, source: str = "") -> Path:
+    return _base_dir(cfg) / f"ai_repo_map{_suffix(source)}.txt"
+
+
+def git_available() -> bool:
+    return shutil.which("git") is not None
 
 
 def is_doc_file(rel_path: str) -> bool:
     return rel_path.lower().endswith(DOC_EXTS)
+
+
+def is_code_path(rel_path: str) -> bool:
+    p = (rel_path or "").lower()
+    if p.startswith(("http://", "https://", "note:", "gh:")):
+        return False
+    name = p.rsplit("/", 1)[-1]
+    return name in SPECIAL_NAMES or name.endswith(CODE_EXTS)
+
+
+def matches_any(rel_path: str, patterns: Iterable[str]) -> bool:
+    """fnmatch on the whole path and on the file name (case-insensitive); `dir/*` and a bare `dir` cover the folder."""
+    p = (rel_path or "").lower()
+    name = p.rsplit("/", 1)[-1]
+    for pat in patterns:
+        pat = (pat or "").strip().strip("/").lower()
+        if not pat:
+            continue
+        if fnmatch.fnmatch(p, pat) or fnmatch.fnmatch(name, pat):
+            return True
+        folder = pat[:-2] if pat.endswith("/*") else pat
+        if not any(ch in folder for ch in "*?[") and (p.startswith(folder + "/") or f"/{folder}/" in f"/{p}"):
+            return True
+    return False
+
+
+def excludes_of(cfg_docs: dict) -> tuple[str, ...]:
+    """The built-in exclusions plus the admin's own patterns (`exclude` in the docs settings)."""
+    extra = cfg_docs.get("exclude") or []
+    return DEFAULT_EXCLUDES + tuple(x for x in extra if isinstance(x, str) and x.strip())
 
 
 def is_indexable_file(rel_path: str, *, include_code: bool = True) -> bool:
@@ -107,13 +156,8 @@ async def _run_git(args: list[str], *, cwd: Path | None = None, token: str = "")
     return proc.returncode or 0, out_b.decode("utf-8", errors="replace"), err_b.decode("utf-8", errors="replace")
 
 
-def clear_local_clone(cfg: Any) -> None:
-    """Remove the local shallow clone directory and repo map file from disk."""
-    import shutil
-    target = repo_dir(cfg)
-    if target.exists():
-        shutil.rmtree(target, ignore_errors=True)
-    mp = repo_map_path(cfg)
+def remove_repo_map(cfg: Any, source: str = "") -> None:
+    mp = repo_map_path(cfg, source)
     if mp.exists():
         try:
             mp.unlink()
@@ -121,13 +165,22 @@ def clear_local_clone(cfg: Any) -> None:
             pass
 
 
-async def sync_local_clone(cfg: Any, repo: str, branch: str = "", token: str = "") -> tuple[str, str] | None:
+def clear_local_clone(cfg: Any, source: str = "") -> None:
+    """Remove the local shallow clone directory and repo map file from disk."""
+    target = repo_dir(cfg, source)
+    if target.exists():
+        shutil.rmtree(target, ignore_errors=True)
+    remove_repo_map(cfg, source)
+
+
+async def sync_local_clone(cfg: Any, repo: str, branch: str = "", token: str = "",
+                           source: str = "") -> tuple[str, str] | None:
     """Shallow-clone or fast-update `repo` into `<data_dir>/ai_repo`.
 
     Returns `(head_sha, resolved_branch)` on success, or `None` if git is unavailable or failed.
     Never writes the token to `.git/config` or logs.
     """
-    target = repo_dir(cfg)
+    target = repo_dir(cfg, source)
     url = f"https://github.com/{repo}.git"
     meta_file = target / ".ai_repo_meta"
 
@@ -150,7 +203,6 @@ async def sync_local_clone(cfg: Any, repo: str, branch: str = "", token: str = "
 
     if need_clone:
         if target.exists():
-            import shutil
             shutil.rmtree(target, ignore_errors=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         clone_args = ["clone", "--depth=1", "--single-branch"]
@@ -173,9 +225,14 @@ async def sync_local_clone(cfg: Any, repo: str, branch: str = "", token: str = "
     return sha_out.strip(), resolved_branch
 
 
-def scan_local_files(cfg: Any, *, docs_path: str = "", include_code: bool = True) -> list[tuple[str, str, str]]:
-    """Walk the local repo clone and return sorted `[(rel_path, content_sha, text), ...]`."""
-    root = repo_dir(cfg)
+def scan_local_files(cfg: Any, *, docs_path: str = "", include_code: bool = True, source: str = "",
+                     excludes: Iterable[str] = DEFAULT_EXCLUDES) -> list[tuple[str, str, str]]:
+    """Walk the local repo clone and return sorted `[(rel_path, content_sha, text), ...]`.
+
+    Docs come from `docs_path` (plus Markdown at the repository root, e.g. README); code from everywhere; anything
+    matching `excludes` is skipped."""
+    excludes = tuple(excludes)
+    root = repo_dir(cfg, source)
     if not root.is_dir():
         return []
     prefix = (docs_path or "").strip().strip("/")
@@ -188,10 +245,9 @@ def scan_local_files(cfg: Any, *, docs_path: str = "", include_code: bool = True
                 continue
             full = Path(dirpath) / fname
             rel = full.relative_to(root).as_posix()
-            if not is_indexable_file(rel, include_code=include_code):
+            if not is_indexable_file(rel, include_code=include_code) or matches_any(rel, excludes):
                 continue
-            # When include_code is False, restrict to docs_path prefix; when True, include docs_path + all code files
-            if not include_code and prefix and not (rel == prefix or rel.startswith(prefix + "/")):
+            if is_doc_file(rel) and prefix and "/" in rel and not (rel == prefix or rel.startswith(prefix + "/")):
                 continue
             try:
                 sz = full.stat().st_size
@@ -312,27 +368,37 @@ def build_repo_map(files: list[tuple[str, str, str]]) -> str:
     return "\n".join(lines)
 
 
-def save_repo_map(cfg: Any, text: str) -> None:
-    p = repo_map_path(cfg)
+def save_repo_map(cfg: Any, text: str, source: str = "") -> None:
+    p = repo_map_path(cfg, source)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text or "", encoding="utf-8")
 
 
-def load_repo_map(cfg: Any) -> str:
-    p = repo_map_path(cfg)
+def load_repo_map(cfg: Any, source: str = "") -> str:
+    p = repo_map_path(cfg, source)
     try:
         return p.read_text(encoding="utf-8") if p.is_file() else ""
     except OSError:
         return ""
 
 
-def read_local_slice(cfg: Any, rel_path: str, start_line: int = 1, end_line: int = 100) -> str | None:
-    """Safely read a bounded line range from the local repo clone (blocks path traversal)."""
-    root = repo_dir(cfg).resolve()
+def readable(rel_path: str, excludes: Iterable[str] = DEFAULT_EXCLUDES) -> bool:
+    """May READ_FILE show this path? Only files the index itself would take, never secrets or excluded paths."""
+    clean = (rel_path or "").strip().lstrip("/")
+    if not clean or ".." in PurePosixPath(clean).parts:
+        return False
+    return (is_indexable_file(clean, include_code=True) and not matches_any(clean, excludes)
+            and not matches_any(clean, DENY_READ))
+
+
+def read_local_slice(cfg: Any, rel_path: str, start_line: int = 1, end_line: int = 100, *, source: str = "",
+                     excludes: Iterable[str] = DEFAULT_EXCLUDES) -> str | None:
+    """Safely read a bounded line range from the local repo clone (blocks traversal, secrets and excluded files)."""
+    root = repo_dir(cfg, source).resolve()
     if not root.is_dir():
         return None
     clean = (rel_path or "").strip().lstrip("/")
-    if not clean or ".." in PurePosixPath(clean).parts:
+    if not readable(clean, excludes):
         return None
     target = (root / clean).resolve()
     try:

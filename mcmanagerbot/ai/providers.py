@@ -5,7 +5,8 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass
+import hashlib
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
 
@@ -79,9 +80,6 @@ CLAUDE_KNOWN_MAP = {m: (lbl, pin, pout) for m, lbl, pin, pout in CLAUDE_KNOWN}
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,100}$")
 _DATE_SUFFIX_RE = re.compile(r"-\d{8}$")
 
-# In-memory mismatch counter per connection id
-MISMATCH_COUNTS: dict[int, int] = {}
-
 
 @dataclass
 class Usage:
@@ -92,11 +90,19 @@ class Usage:
 
 
 @dataclass
+class ToolCall:
+    id: str
+    name: str
+    args: dict[str, Any]
+
+
+@dataclass
 class Reply:
     text: str
     usage: Usage
     refused: bool = False
     model: str = ""
+    tool_calls: list[ToolCall] = field(default_factory=list)
 
 
 @dataclass
@@ -109,7 +115,8 @@ class ModelInfo:
 
 
 class ProviderError(Exception):
-    """kind: 'auth' | 'quota' | 'rate' | 'network' | 'server' | 'bad_request'."""
+    """kind: 'auth' | 'quota' | 'rate' | 'network' | 'server' | 'bad_request' | 'tools_unsupported' |
+    'images_unsupported'."""
 
     def __init__(self, kind: str, message: str = "", status: int = 0):
         super().__init__(message or kind)
@@ -124,6 +131,8 @@ class ProviderError(Exception):
             "network": "اتصال به سرور سرویس برقرار نشد",
             "server": "سرور سرویس موقتاً پاسخ نداد",
             "bad_request": "درخواست توسط سرویس پذیرفته نشد",
+            "tools_unsupported": "این مدل ابزار (tool calling) را پشتیبانی نمی‌کند",
+            "images_unsupported": "این مدل تصویر را پشتیبانی نمی‌کند",
         }.get(self.kind, "خطای سرویس هوش مصنوعی")
         return f"{base} ({self.status})" if self.status else base
 
@@ -138,18 +147,50 @@ class HttpResponse:
 Transport = Callable[[str, str, dict[str, str], dict | None, float], Awaitable[HttpResponse]]
 
 
+_SESSION: Any = None                 # one aiohttp session (connection reuse across the rounds of an answer)
+_ANTHROPIC_CLIENTS: dict[tuple, Any] = {}
+MAX_CLIENTS = 16
+
+
+async def _session():
+    import aiohttp
+    global _SESSION
+    loop = asyncio.get_running_loop()
+    if _SESSION is None or _SESSION.closed or getattr(_SESSION, "_loop", loop) is not loop:
+        _SESSION = aiohttp.ClientSession(trust_env=True)
+    return _SESSION
+
+
+async def close_clients() -> None:
+    """Close the shared HTTP session and cached SDK clients (shutdown)."""
+    global _SESSION
+    if _SESSION is not None and not _SESSION.closed:
+        await _SESSION.close()
+    _SESSION = None
+    clients = list(_ANTHROPIC_CLIENTS.values())
+    _ANTHROPIC_CLIENTS.clear()
+    for c in clients:
+        close = getattr(c, "close", None)
+        if close is not None:
+            try:
+                await close()
+            except Exception:
+                pass
+
+
 async def aiohttp_transport(method: str, url: str, headers: dict[str, str],
                             body: dict | None, timeout: float) -> HttpResponse:
     import aiohttp
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout), trust_env=True) as session:
-            async with session.request(method, url, headers=headers, json=body) as resp:
-                raw = await resp.text()
-                try:
-                    parsed = json.loads(raw) if raw else None
-                except ValueError:
-                    parsed = None
-                return HttpResponse(resp.status, parsed, raw[:500])
+        session = await _session()
+        async with session.request(method, url, headers=headers, json=body,
+                                   timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+            raw = await resp.text()
+            try:
+                parsed = json.loads(raw) if raw else None
+            except ValueError:
+                parsed = None
+            return HttpResponse(resp.status, parsed, raw[:500])
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
         raise ProviderError("network", type(e).__name__) from e
 
@@ -223,6 +264,19 @@ def _anthropic_kwargs(conn_row, api_key: str, opts: dict[str, Any], *,
     else:
         kw["api_key"] = api_key
     return kw
+
+
+def _anthropic_client(kw: dict[str, Any]):
+    """A cached SDK client per (factory, endpoint, credentials, timeout): keeps connections warm between rounds."""
+    cred = kw.get("api_key") or kw.get("auth_token") or ""
+    key = (id(ANTHROPIC_CLIENT), kw.get("base_url"), "bearer" if "auth_token" in kw else "key",
+           hashlib.sha256(cred.encode()).hexdigest(), kw.get("timeout"), kw.get("max_retries"))
+    client = _ANTHROPIC_CLIENTS.get(key)
+    if client is None:
+        if len(_ANTHROPIC_CLIENTS) >= MAX_CLIENTS:
+            _ANTHROPIC_CLIENTS.clear()
+        client = _ANTHROPIC_CLIENTS[key] = ANTHROPIC_CLIENT(**kw)
+    return client
 
 
 def _map_anthropic_error(e: Exception) -> ProviderError:
@@ -313,7 +367,7 @@ async def fetch_models(conn_row, *, api_key: str = "", db=None) -> tuple[list[Mo
     if kind == "anthropic":
         is_gw = provider == "claude_gw"
         try:
-            client = ANTHROPIC_CLIENT(**_anthropic_kwargs(conn_row, api_key, opts))
+            client = _anthropic_client(_anthropic_kwargs(conn_row, api_key, opts))
             page = await client.models.list()
             items = list(getattr(page, "data", None) or page or [])
         except Exception as e:
@@ -369,15 +423,9 @@ async def fetch_models(conn_row, *, api_key: str = "", db=None) -> tuple[list[Mo
     return out, False
 
 
-async def list_models(conn_row, *, api_key: str = "", db=None) -> list[tuple[str, str]]:
-    """Return [(model_id, label), ...] for a connection."""
-    models, _ = await fetch_models(conn_row, api_key=api_key, db=db)
-    return [(m.model, m.label) for m in models]
-
-
 async def _probe_anthropic(row_copy: dict, api_key: str, opts: dict[str, Any]) -> None:
     """Verify an Anthropic connection with a 1-token messages.create call when models.list() fell back."""
-    client = ANTHROPIC_CLIENT(**_anthropic_kwargs(row_copy, api_key, opts))
+    client = _anthropic_client(_anthropic_kwargs(row_copy, api_key, opts))
     last_err: ProviderError | None = None
     for mid, _, _, _ in CLAUDE_KNOWN:
         try:
@@ -445,34 +493,136 @@ async def check(conn_row, *, api_key: str = "", db=None) -> tuple[int, list[Mode
     return len(models), models
 
 
-_OUTPUT_CONFIG_HINTS = ("output_config", "effort", "json_schema", "structured")
+# ---- chat: one turn of a conversation, optionally with tools and images ----------------------------------------------
+# Neutral message format used by ai/answer.py (converted here for each API):
+#   {"role": "user", "text": str, "images": [(media_type, base64)]}
+#   {"role": "assistant", "text": str, "tool_calls": [ToolCall]}
+#   {"role": "tool", "results": [(tool_call_id, text)]}
+# Tool spec: {"name": str, "description": str, "parameters": <JSON schema>}
+
+_OUTPUT_CONFIG_HINTS = ("output_config", "effort")
+_TOOL_HINTS = ("tool", "function")
+_IMAGE_HINTS = ("image", "vision", "multimodal")
+_THINK_RE = re.compile(r"<think(?:ing)?>.*?(?:</think(?:ing)?>|$)", re.S | re.I)
+EFFORT_LEVELS = ("low", "medium", "high")
 
 
-async def complete(
+def strip_reasoning(text: str) -> str:
+    """Remove <think>...</think> reasoning that open models (DeepSeek-R1, Qwen, ...) put before the answer."""
+    return _THINK_RE.sub("", text or "").strip()
+
+
+def supports_tools(conn_row) -> bool:
+    """Native tool calling, until the provider once refused it (then the text protocol is used)."""
+    return bool(_conn_opts(conn_row).get("tools", True))
+
+
+async def _remember(db, conn_id: int, opts: dict[str, Any], **changes: Any) -> None:
+    opts.update(changes)
+    await _save_opts(db, conn_id, opts)
+
+
+def _anthropic_messages(messages: list[dict[str, Any]], use_cache: bool) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for i, m in enumerate(messages):
+        role = m["role"]
+        if role == "user":
+            images = m.get("images") or []
+            # a second cache breakpoint on the first user turn (retrieved sections) helps the following tool rounds
+            cache_here = use_cache and i == 0 and len(messages) > 1
+            if not images and not cache_here:
+                out.append({"role": "user", "content": m.get("text", "")})
+                continue
+            blocks: list[dict[str, Any]] = [
+                {"type": "image", "source": {"type": "base64", "media_type": mt, "data": data}} for mt, data in images
+            ]
+            text_block: dict[str, Any] = {"type": "text", "text": m.get("text", "") or "…"}
+            if cache_here:
+                text_block["cache_control"] = {"type": "ephemeral"}
+            blocks.append(text_block)
+            out.append({"role": "user", "content": blocks})
+        elif role == "assistant":
+            blocks = []
+            if m.get("text"):
+                blocks.append({"type": "text", "text": m["text"]})
+            for tc in m.get("tool_calls") or []:
+                blocks.append({"type": "tool_use", "id": tc.id, "name": tc.name, "input": tc.args})
+            out.append({"role": "assistant", "content": blocks or [{"type": "text", "text": "…"}]})
+        elif role == "tool":
+            out.append({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": text} for tid, text in m["results"]
+            ]})
+    return out
+
+
+def _openai_messages(system: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = [{"role": "system", "content": system}]
+    for m in messages:
+        role = m["role"]
+        if role == "user":
+            images = m.get("images") or []
+            if images:
+                content: Any = [{"type": "text", "text": m.get("text", "")}] + [
+                    {"type": "image_url", "image_url": {"url": f"data:{mt};base64,{data}"}} for mt, data in images
+                ]
+            else:
+                content = m.get("text", "")
+            out.append({"role": "user", "content": content})
+        elif role == "assistant":
+            msg: dict[str, Any] = {"role": "assistant", "content": m.get("text") or None}
+            if m.get("tool_calls"):
+                msg["tool_calls"] = [
+                    {"id": tc.id, "type": "function",
+                     "function": {"name": tc.name, "arguments": json.dumps(tc.args, ensure_ascii=False)}}
+                    for tc in m["tool_calls"]
+                ]
+            out.append(msg)
+        elif role == "tool":
+            for tid, text in m["results"]:
+                out.append({"role": "tool", "tool_call_id": tid, "content": text})
+    return out
+
+
+def _classify_400(msg_lower: str, *, tools: bool, images: bool) -> str | None:
+    if tools and any(h in msg_lower for h in _TOOL_HINTS):
+        return "tools_unsupported"
+    if images and any(h in msg_lower for h in _IMAGE_HINTS):
+        return "images_unsupported"
+    return None
+
+
+async def chat(
     conn_row,
     model: str,
     system: str,
     cached_prefix: str,
-    user: str,
+    messages: list[dict[str, Any]],
     *,
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice_none: bool = False,
     api_key: str = "",
-    max_tokens: int = 2048,
+    max_tokens: int = 3000,
     timeout: float | None = None,
-    output_schema: dict | None = None,
     db=None,
 ) -> Reply:
-    """Run a single completion against the connection's provider."""
+    """Run one model turn. Raises ProviderError ('tools_unsupported' / 'images_unsupported' when the provider refuses
+    those, so the caller can fall back)."""
     provider = conn_row["provider"]
     pdef = PROVIDERS.get(provider)
     kind = pdef.kind if pdef else "openai"
     opts = _conn_opts(conn_row)
     conn_id = conn_row["id"] if "id" in conn_row.keys() else 0
     full_system = f"{system}\n\n{cached_prefix}".strip() if cached_prefix else system
+    has_images = any(m.get("images") for m in messages if m["role"] == "user")
 
     if kind == "anthropic":
-        client = ANTHROPIC_CLIENT(**_anthropic_kwargs(conn_row, api_key, opts, timeout=timeout))
+        client = _anthropic_client(_anthropic_kwargs(conn_row, api_key, opts, timeout=timeout))
+        use_cache = bool(opts.get("cache", True))
+        # No effort hint by default: "low" made answers shallow. An explicit opts["effort_level"] still applies.
+        effort_level = str(opts.get("effort_level") or "")
+        use_effort = bool(opts.get("effort", True)) and effort_level in EFFORT_LEVELS
 
-        async def _call_anthropic(use_cache: bool, use_effort: bool, use_structured: bool):
+        async def _call():
             sys_block: dict[str, Any] = {"type": "text", "text": full_system}
             if use_cache:
                 sys_block["cache_control"] = {"type": "ephemeral"}
@@ -480,25 +630,21 @@ async def complete(
                 "model": model,
                 "max_tokens": max_tokens,
                 "system": [sys_block],
-                "messages": [{"role": "user", "content": user}],
+                "messages": _anthropic_messages(messages, use_cache),
             }
-            oc: dict[str, Any] = {}
+            if tools:
+                kw["tools"] = [{"name": t["name"], "description": t["description"], "input_schema": t["parameters"]}
+                               for t in tools]
+                if tool_choice_none:          # last round: the tools stay declared (earlier turns use them) but unused
+                    kw["tool_choice"] = {"type": "none"}
             if use_effort:
-                oc["effort"] = "low"
-            if use_structured and output_schema is not None:
-                oc["format"] = {"type": "json_schema", "schema": output_schema}
-            if oc:
-                kw["output_config"] = oc
+                kw["output_config"] = {"effort": effort_level}
             return await client.messages.create(**kw)
-
-        use_cache = bool(opts.get("cache", True))
-        use_effort = bool(opts.get("effort", True))
-        use_structured = bool(opts.get("structured", True))
 
         resp = None
         for _ in range(3):
             try:
-                resp = await _call_anthropic(use_cache, use_effort, use_structured)
+                resp = await _call()
                 break
             except Exception as e:
                 err = _map_anthropic_error(e)
@@ -506,18 +652,17 @@ async def complete(
                     msg_lower = str(e).lower()
                     if use_cache and "cache_control" in msg_lower:
                         use_cache = False
-                        opts["cache"] = False
-                        await _save_opts(db, conn_id, opts)
+                        await _remember(db, conn_id, opts, cache=False)
                         continue
-                    if (use_effort or (use_structured and output_schema is not None)) and any(
-                        h in msg_lower for h in _OUTPUT_CONFIG_HINTS
-                    ):
+                    if use_effort and any(h in msg_lower for h in _OUTPUT_CONFIG_HINTS):
                         use_effort = False
-                        use_structured = False
-                        opts["effort"] = False
-                        opts["structured"] = False
-                        await _save_opts(db, conn_id, opts)
+                        await _remember(db, conn_id, opts, effort=False)
                         continue
+                    special = _classify_400(msg_lower, tools=bool(tools), images=has_images)
+                    if special == "tools_unsupported":
+                        await _remember(db, conn_id, opts, tools=False)
+                    if special:
+                        raise ProviderError(special, str(e)[:200], 400) from e
                 raise err
 
         assert resp is not None
@@ -530,20 +675,22 @@ async def complete(
         )
         resp_model = str(getattr(resp, "model", "") or "")
         if resp_model and not _norm_model_id(resp_model).startswith(_norm_model_id(model)):
-            MISMATCH_COUNTS[conn_id] = MISMATCH_COUNTS.get(conn_id, 0) + 1
-            warn = f"⚠️ مدل درخواستی {model} بود ولی پاسخ از {resp_model} آمد"
             if db is not None and conn_id:
-                await db.execute("UPDATE ai_conns SET last_error=? WHERE id=?", (warn, conn_id))
-
-        stop_reason = getattr(resp, "stop_reason", None)
-        if stop_reason == "refusal":
+                await db.execute("UPDATE ai_conns SET last_error=? WHERE id=?",
+                                 (f"⚠️ مدل درخواستی {model} بود ولی پاسخ از {resp_model} آمد", conn_id))
+        if getattr(resp, "stop_reason", None) == "refusal":
             return Reply(text="", usage=usage, refused=True, model=resp_model)
-
         parts: list[str] = []
+        calls: list[ToolCall] = []
         for block in getattr(resp, "content", None) or []:
-            if getattr(block, "type", None) == "text":
+            btype = getattr(block, "type", None)
+            if btype == "text":
                 parts.append(getattr(block, "text", "") or "")
-        return Reply(text="".join(parts), usage=usage, refused=False, model=resp_model)
+            elif btype == "tool_use":
+                args = getattr(block, "input", None)
+                calls.append(ToolCall(str(getattr(block, "id", "")), str(getattr(block, "name", "")),
+                                      args if isinstance(args, dict) else {}))
+        return Reply(text=strip_reasoning("".join(parts)), usage=usage, model=resp_model, tool_calls=calls)
 
     # OpenAI-compatible HTTP
     url = _effective_url(conn_row)
@@ -552,17 +699,27 @@ async def complete(
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": full_system},
-            {"role": "user", "content": user},
-        ],
-        "max_tokens": max_tokens,
-    }
-    resp = await TRANSPORT("POST", f"{url}/chat/completions", headers, payload, timeout or 40.0)
+    payload: dict[str, Any] = {"model": model, "messages": _openai_messages(full_system, messages)}
+    # Reasoning models spend part of the budget thinking before they write: give them room or the answer is empty.
+    out_budget = max(max_tokens, 4096)
+    if provider == "openai":
+        payload["max_completion_tokens"] = out_budget     # OpenAI's reasoning models reject max_tokens
+    else:
+        payload["max_tokens"] = out_budget
+    if tools:
+        payload["tools"] = [{"type": "function", "function": t} for t in tools]
+        if tool_choice_none:
+            payload["tool_choice"] = "none"
+    resp = await TRANSPORT("POST", f"{url}/chat/completions", headers, payload, timeout or 60.0)
     if not (200 <= resp.status < 300):
-        raise _map_http_status(resp.status, resp.body, resp.text)
+        err = _map_http_status(resp.status, resp.body, resp.text)
+        if resp.status in (400, 404, 422):
+            special = _classify_400(f"{err} {resp.text}".lower(), tools=bool(tools), images=has_images)
+            if special == "tools_unsupported":
+                await _remember(db, conn_id, opts, tools=False)
+            if special:
+                raise ProviderError(special, str(err)[:200], resp.status)
+        raise err
     if not isinstance(resp.body, dict):
         raise ProviderError("server", "invalid json response", resp.status)
     choices = resp.body.get("choices") or []
@@ -570,20 +727,42 @@ async def complete(
         raise ProviderError("server", "empty choices", resp.status)
     choice = choices[0]
     msg = choice.get("message") or {}
+    u = resp.body.get("usage") or {}
+    usage = Usage(tok_in=int(u.get("prompt_tokens") or 0), tok_out=int(u.get("completion_tokens") or 0))
+    resp_model = str(resp.body.get("model") or "")
     if msg.get("refusal") or choice.get("finish_reason") == "content_filter":
-        u = resp.body.get("usage") or {}
-        return Reply(
-            text="",
-            usage=Usage(tok_in=int(u.get("prompt_tokens") or 0), tok_out=int(u.get("completion_tokens") or 0)),
-            refused=True,
-            model=str(resp.body.get("model") or ""),
-        )
+        return Reply(text="", usage=usage, refused=True, model=resp_model)
     content = msg.get("content") or ""
     if isinstance(content, list):
         content = "".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
-    u = resp.body.get("usage") or {}
-    usage = Usage(
-        tok_in=int(u.get("prompt_tokens") or 0),
-        tok_out=int(u.get("completion_tokens") or 0),
-    )
-    return Reply(text=str(content), usage=usage, refused=False, model=str(resp.body.get("model") or ""))
+    calls = []
+    for tc in msg.get("tool_calls") or []:
+        fn = tc.get("function") or {}
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except ValueError:
+            args = {}
+        calls.append(ToolCall(str(tc.get("id") or ""), str(fn.get("name") or ""), args if isinstance(args, dict) else {}))
+    return Reply(text=strip_reasoning(str(content)), usage=usage, model=resp_model, tool_calls=calls)
+
+
+async def embed(conn_row, model: str, texts: list[str], *, api_key: str = "") -> tuple[list[list[float]], int]:
+    """Embeddings through an OpenAI-compatible `/embeddings` endpoint. Returns (vectors, prompt tokens)."""
+    pdef = PROVIDERS.get(conn_row["provider"])
+    if pdef is None or pdef.kind != "openai":
+        raise ProviderError("bad_request", "embeddings need an OpenAI-compatible connection")
+    url = _effective_url(conn_row)
+    if not url:
+        raise ProviderError("bad_request", "missing base_url")
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    resp = await TRANSPORT("POST", f"{url}/embeddings", headers, {"model": model, "input": texts}, 60.0)
+    if not (200 <= resp.status < 300):
+        raise _map_http_status(resp.status, resp.body, resp.text)
+    data = (resp.body or {}).get("data") if isinstance(resp.body, dict) else None
+    if not isinstance(data, list) or len(data) != len(texts):
+        raise ProviderError("server", "invalid embeddings response", resp.status)
+    vecs = [[float(x) for x in (d.get("embedding") or [])] for d in sorted(data, key=lambda d: d.get("index", 0))]
+    tokens = int(((resp.body.get("usage") or {}).get("prompt_tokens")) or sum(len(t) // 3 for t in texts))
+    return vecs, tokens

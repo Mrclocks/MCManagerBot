@@ -55,6 +55,8 @@ DEFAULT_CONF: dict[str, Any] = {
     "ai_reply_ask": "all",        # who may use /ask as a reply to someone else's message: "all" | "admins"
     "ai_user_daily": 20,          # questions per member per day (admins unlimited)
     "ai_cooldown": 30,            # seconds between two questions of the same member (admins exempt)
+    "ai_vision": True,            # a screenshot with the question is shown to the model (vision models)
+    "ai_auto": 0,                 # answer a question nobody replied to after this many seconds (0 = off)
 }
 STRIKE_WINDOW = 86400             # a strike older than this is forgotten (the count starts again)
 CACHE_TTL = 120                   # seconds the blocklist / quick replies of a group are kept in memory
