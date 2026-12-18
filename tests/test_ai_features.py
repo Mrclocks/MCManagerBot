@@ -353,14 +353,19 @@ def test_answer_layout_html_and_rich_blocks():
     from mcmanagerbot.group import ai_format
 
     html = ai_format.to_html(STRUCTURED.rsplit("\nSOURCES", 1)[0])
-    assert "<b>⚙️ تنظیم کانال</b>\n1️⃣ ربات را در کانال <b>ادمین</b> کنید.\n2️⃣ به <code>" in html
-    assert "\n\n<b>📌 نکته‌ها</b>\n• چند کانال" in html
+    assert "<b>⚙️ تنظیم کانال</b>\n\n1️⃣ ربات را در کانال <b>ادمین</b> کنید.\n2️⃣ به <code>" in html
+    assert "\n\n<b>📌 نکته‌ها</b>\n\n• چند کانال" in html
     assert "<blockquote>💡 بعد از تغییر، یک بار تست کنید.</blockquote>" in html
     assert "<pre>pip install -r requirements.txt</pre>" in html
-    kinds = [type(b).__name__ for b in ai_format.to_blocks(STRUCTURED)]
-    assert kinds[:4] == ["InputRichBlockParagraph", "InputRichBlockSectionHeading", "InputRichBlockParagraph",
-                         "InputRichBlockParagraph"]
-    assert {"InputRichBlockList", "InputRichBlockBlockQuotation", "InputRichBlockPreformatted"} <= set(kinds)
+    blocks = ai_format.to_blocks(STRUCTURED)
+    kinds = [type(b).__name__ for b in blocks]
+    assert kinds == ["InputRichBlockParagraph", "InputRichBlockSectionHeading", "InputRichBlockParagraph",
+                     "InputRichBlockSectionHeading", "InputRichBlockParagraph", "InputRichBlockBlockQuotation",
+                     "InputRichBlockPreformatted", "InputRichBlockParagraph"]
+    # the gaps live inside one paragraph (Telegram draws consecutive rich paragraphs with no space between them)
+    intro_steps = ai_format.to_blocks("مقدمه:\n1. اول\n2. دوم\nپایان.")
+    assert len(intro_steps) == 1
+    assert "مقدمه:\n\n1️⃣ اول\n2️⃣ دوم\n\nپایان." in str(intro_steps[0].text)
     # a bold-only line is a heading too; "1)" steps and indented continuations
     blocks = ai_format.parse("**مراحل**\n1) اول\n   ادامه‌ی اول\n2) دوم")
     assert [b.kind for b in blocks] == ["h", "step", "step"] and blocks[1].text == "اول\nادامه‌ی اول"
