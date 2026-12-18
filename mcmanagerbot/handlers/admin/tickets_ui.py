@@ -266,8 +266,57 @@ async def cb_more(cb: CallbackQuery, ctx: AppContext, role: str | None) -> None:
         rows.append([ab("💳 درخواست پرداخت", origins.fit(f"tka:p:{tid}", origin), "primary")])
     if can(role, "users"):
         rows.append([ab("👤 پروفایل کاربر", origins.fit(f"usr:{row['user_id']}", origins.chain(f"t{tid}", origin)))])
+    if can(role, "settings"):
+        rows.append([ab("📝 افزودن به دانش هوش مصنوعی", origins.fit(f"tka:fq:{tid}", origin))])
     rows.append([ab("🔙 بازگشت", view_cb(tid, origin))])
     await show(cb, "\n".join(lines), kb(*rows))
+
+
+async def faq_of(ctx: AppContext, tid: int) -> tuple[str, str]:
+    """A conversation as a Q/A for the AI: the user's first messages and the admins' answers (text only)."""
+    msgs = await ctx.db.fetchall(
+        "SELECT sender, COALESCE(NULLIF(body, ''), preview) AS t FROM ticket_msgs WHERE ticket_id=? "
+        "AND sender IN ('user', 'admin') ORDER BY id", (tid,))
+    question, answer = [], []
+    for m in msgs:
+        t = (m["t"] or "").strip()
+        if not t:
+            continue
+        if m["sender"] == "user" and not answer:
+            question.append(t)
+        elif m["sender"] == "admin":
+            answer.append(t)
+    return "\n".join(question)[:1500], "\n\n".join(answer)[:3000]
+
+
+@router.callback_query(F.data.regexp(r"^tka:(fq|fqok):" + _ACTION))
+async def cb_faq(cb: CallbackQuery, ctx: AppContext, role: str | None) -> None:
+    """📝 Turn an answered conversation into an AI note (FAQ): similar questions in groups get this answer."""
+    from ...ai import docs
+    if not can(role, "settings"):
+        return await cb.answer("⛔️ دسترسی ندارید.", show_alert=True)
+    tid, origin = _tid(cb.data), origins.of(cb.data)
+    question, answer = await faq_of(ctx, tid)
+    back = origins.fit(f"tka:mo:{tid}", origin)
+    if not question or not answer:
+        return await cb.answer("⚠️ این گفتگو هنوز سؤال متنی و جواب متنی از طرف ادمین ندارد.", show_alert=True)
+    if cb.data.startswith("tka:fq:"):
+        lines = [
+            "📝 <b>افزودن به دانش هوش مصنوعی</b>",
+            "این سؤال و جواب به یادداشت‌های هوش مصنوعی اضافه می‌شود تا سؤال‌های مشابه در گروه‌ها با همین جواب پاسخ "
+            "داده شوند (بعداً از 🧠 ← 📝 یادداشت‌ها قابل ویرایش است). اطلاعات شخصی کاربر را قبلاً حذف کنید.",
+            "",
+            f"❓ <b>سؤال:</b>\n{esc(question[:700])}",
+            "",
+            f"✅ <b>جواب:</b>\n{esc(answer[:1500])}",
+        ]
+        return await show(cb, join_fit(lines, 4000),
+                          kb([ab("✅ ثبت شود", origins.fit(f"tka:fqok:{tid}", origin)), ab("↩️ نه", back)]))
+    nid = await docs.add_note(ctx, source="", question=question, answer=answer, origin=f"ticket:{tid}",
+                              created_by=cb.from_user.id)
+    await ctx.audit(cb.from_user.id, "ai_note", f"add #{nid} ticket:{tid}")
+    await cb.answer("✅ به یادداشت‌های هوش مصنوعی اضافه شد.", show_alert=True)
+    await show(cb, "✅ به یادداشت‌های هوش مصنوعی اضافه شد.", kb([ab("🔙 بازگشت", view_cb(tid, origin))]))
 
 
 # ---- sending ----------------------------------------------------------------------------------------------------

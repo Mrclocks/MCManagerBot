@@ -32,8 +32,8 @@ DEFAULT_EXCLUDES = (
     "CHANGELOG*", "*/CHANGELOG*", "HISTORY*", "LICENSE*", "*/LICENSE*", ".github/*",
 )
 # Never handed to the model by READ_FILE, whatever the repo contains
-DENY_READ = ("*.env", ".env*", "*/.env*", "*secret*", "*credential*", "*.pem", "*.key", "*id_rsa*", "*password*",
-             "*token*")
+DENY_READ = ("*.env", ".env*", "*/.env*", "*secret*", "*credential*", "*.pem", "*.key", "*id_rsa*", "*.p12", "*.pfx",
+             "*passwords*", "*password*.txt", "*.token", "*token*.json", "*token*.txt", "*.sqlite*", "*.db")
 SPECIAL_NAMES = {"dockerfile", "makefile", ".env.example"}
 
 SKIP_DIRS = {
@@ -93,22 +93,25 @@ def is_code_path(rel_path: str) -> bool:
 
 
 def matches_any(rel_path: str, patterns: Iterable[str]) -> bool:
-    """fnmatch on the whole path and on the file name (case-insensitive)."""
+    """fnmatch on the whole path and on the file name (case-insensitive); `dir/*` and a bare `dir` cover the folder."""
     p = (rel_path or "").lower()
     name = p.rsplit("/", 1)[-1]
     for pat in patterns:
-        pat = (pat or "").strip().lower()
-        if pat and (fnmatch.fnmatch(p, pat) or fnmatch.fnmatch(name, pat) or p.startswith(pat.rstrip("*").rstrip("/") + "/")
-                    and pat.endswith("/*")):
+        pat = (pat or "").strip().strip("/").lower()
+        if not pat:
+            continue
+        if fnmatch.fnmatch(p, pat) or fnmatch.fnmatch(name, pat):
+            return True
+        folder = pat[:-2] if pat.endswith("/*") else pat
+        if not any(ch in folder for ch in "*?[") and (p.startswith(folder + "/") or f"/{folder}/" in f"/{p}"):
             return True
     return False
 
 
 def excludes_of(cfg_docs: dict) -> tuple[str, ...]:
-    extra = cfg_docs.get("exclude")
-    if extra is None:
-        return DEFAULT_EXCLUDES
-    return tuple(x for x in extra if isinstance(x, str) and x.strip())
+    """The built-in exclusions plus the admin's own patterns (`exclude` in the docs settings)."""
+    extra = cfg_docs.get("exclude") or []
+    return DEFAULT_EXCLUDES + tuple(x for x in extra if isinstance(x, str) and x.strip())
 
 
 def is_indexable_file(rel_path: str, *, include_code: bool = True) -> bool:

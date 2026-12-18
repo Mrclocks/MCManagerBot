@@ -41,7 +41,7 @@ FOOTER_TEXT = "🤖 پاسخ خودکار از روی داکیومنت"
 NOT_FOUND_TEXT = "🤔 جواب این سؤال را در داکیومنت پیدا نکردم."
 BUDGET_TEXT = "⏸ سقف استفاده‌ی امروز تمام شده؛ لطفاً بعداً بپرسید."
 PROGRESS_TEXT = "🔍 در حال بررسی کد و داکیومنت…"
-UP, DOWN = {"👍", "❤", "❤️", "🔥", "👏", "🙏"}, {"👎", "💩", "🤔"}
+UP, DOWN = {"👍", "❤", "❤️", "🔥", "👏", "🙏"}, {"👎", "💩"}
 
 _QUESTION_RE = re.compile(
     r"[؟?]|^\s*(چطور|چطوری|چجوری|چگونه|چرا|کجا|کی|چی|چه|آیا|ایا|میشه|می‌شه|می شه|چند|کدوم|کدام|how|why|what|where|"
@@ -312,10 +312,7 @@ async def cmd_teach(msg: Message, ctx: AppContext, command: CommandObject) -> No
         return
     source = docs.answer_source(ctx, msg.chat.id)
     who = msg.from_user.id if msg.from_user else None
-    await ctx.db.execute(
-        "INSERT INTO ai_notes(source, question, answer, origin, created_by, created_at) VALUES(?,?,?,?,?,?)",
-        (source, question[:1500], text[:3000], "teach", who, int(time.time())))
-    await docs.sync_notes(ctx, source)
+    await docs.add_note(ctx, source=source, question=question, answer=text, origin="teach", created_by=who)
     await ctx.audit(who, "ai_note", f"teach chat={msg.chat.id}")
     await notice(msg, "✅ یاد گرفتم؛ از این به بعد برای سؤال‌های مشابه از این جواب استفاده می‌کنم.")
 

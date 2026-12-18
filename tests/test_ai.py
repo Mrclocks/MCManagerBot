@@ -603,10 +603,14 @@ async def test_15_crawl_ai_panel(h, monkeypatch):
     c, m = await _connect_claude(h, monkeypatch, hub)
     await h.ctx.settings.set("ai_main", m["id"])
 
-    skip = re.compile(r":delok$|:rstok$|:test$|:redetect$|:sync$|:nokey$")
-    seen = await crawl(h, OWNER, ["adm:ai"], skip, limit=200)
+    await h.ctx.db.execute("INSERT INTO ai_evals(question, keywords) VALUES('q', 'k')")
+    await docs.add_note(h.ctx, source="", question="q", answer="a", origin="panel", created_by=OWNER)
+    skip = re.compile(r":delok$|:rstok$|:test$|:redetect$|:sync$|:nokey$|:ok$|:run$")
+    seen = await crawl(h, OWNER, ["adm:ai"], skip, limit=300)
+    await docs.wait_syncs()
     for expected in ("adm:ai:sw", "adm:ai:cn", "adm:ai:cn:new", f"adm:ai:cn:{c['id']}", "adm:ai:kb",
-                     "adm:ai:rl", "adm:ai:gr", "adm:ai:$", "adm:ai:t"):
+                     "adm:ai:rl", "adm:ai:gr", "adm:ai:$", "adm:ai:t", "adm:ai:sw:s", "adm:ai:sw:e",
+                     "adm:ai:lg", "adm:ai:nt", "adm:ai:ev", f"adm:ai:kbg:{GROUP}"):
         assert expected in seen, expected
 
 

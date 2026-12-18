@@ -898,6 +898,16 @@ async def _index_notes(ctx: AppContext, source: str, *, force: bool = False) -> 
     return await _apply_index(ctx, source, "note:", {p: v[0] for p, v in items.items()}, load, force=force)
 
 
+async def add_note(ctx: AppContext, *, source: str, question: str, answer: str, origin: str,
+                   created_by: int | None) -> int:
+    """Store an admin-approved Q/A (panel, /teach, a ticket reply) and make it searchable right away."""
+    nid = await ctx.db.execute(
+        "INSERT INTO ai_notes(source, question, answer, origin, created_by, created_at) VALUES(?,?,?,?,?,?)",
+        (source, question.strip()[:1500], answer.strip()[:3000], origin, created_by, int(time.time())))
+    await sync_notes(ctx, source)
+    return nid
+
+
 async def sync_notes(ctx: AppContext, source: str = "") -> None:
     """Re-index a source's notes right after one is added, edited or removed."""
     async with _lock(source):
@@ -1276,7 +1286,8 @@ async def retrieve_sections(ctx: AppContext, query: str, source: str = "") -> tu
     flt, args = _source_filter(source)
     total = int(await ctx.ai_db.scalar(f"SELECT COALESCE(SUM(s.tokens), 0) FROM ai_sections s WHERE {flt}", args, 0) or 0)
     if total <= SMALL_DOCS_TOKENS:
-        rows = await ctx.ai_db.fetchall(f"SELECT {_COLS} FROM ai_sections s WHERE {flt} ORDER BY s.path, s.id", args)
+        rows = await ctx.ai_db.fetchall(f"SELECT {_COLS} FROM ai_sections s WHERE {flt} "
+                                        "ORDER BY s.path LIKE 'note:%' DESC, s.path, s.id", args)     # notes first
         return [dict(r) for r in rows], True
     words = _expand_query(query)
     notes = (await _keyword_rank(ctx, words, source, MAX_NOTES, notes_only=True))[:MAX_NOTES] if words else []

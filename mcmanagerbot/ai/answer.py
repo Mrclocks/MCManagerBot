@@ -336,8 +336,11 @@ async def _cache_put(ctx: AppContext, key: str, source: str, res: AnswerResult) 
                             (key, source, int(time.time()), json.dumps(payload, ensure_ascii=False)))
 
 
+LOG_KEEP_DAYS = 90
+
+
 async def _log(ctx: AppContext, chat_id: int, user_id: int, question: str, res: AnswerResult) -> int:
-    return await ctx.db.execute(
+    log_id = await ctx.db.execute(
         "INSERT INTO ai_log(ts, chat_id, user_id, question, answer, found, model, ms, tok_in, tok_out, cost_micro, "
         "trace, sections, error, cached) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (int(time.time()), chat_id, user_id, question[:2000], res.text[:4000], int(res.found), res.model_label[:100],
@@ -345,6 +348,9 @@ async def _log(ctx: AppContext, chat_id: int, user_id: int, question: str, res: 
          json.dumps(res.trace, ensure_ascii=False), json.dumps(res.retrieved[:20], ensure_ascii=False),
          (res.error or "")[:300], int(res.cached)),
     )
+    if log_id and log_id % 200 == 0:
+        await ctx.db.execute("DELETE FROM ai_log WHERE ts<?", (int(time.time()) - LOG_KEEP_DAYS * 86400,))
+    return log_id
 
 
 async def set_log_message(ctx: AppContext, log_id: int | None, message_id: int) -> None:
