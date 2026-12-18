@@ -550,10 +550,11 @@ async def test_13_mention_reply_triggers_and_quick_replies_still_work(h, monkeyp
     await say(h, ADMIN, "👍", reply_to=bot_ans_msg)
     assert len(hub.requests) == 1
 
-    # Full follow-up reply triggers AI
+    # Full follow-up reply triggers AI with multi-turn thread context
     await say(h, ADMIN, "لطفاً توضیح بیشتر درباره‌اش بده", reply_to=bot_ans_msg)
     assert len(hub.requests) == 2
-    assert "<context>جواب اول</context>" in hub.requests[1]["messages"][0]["content"]
+    assert "جواب اول" in hub.requests[1]["messages"][0]["content"]
+    assert "<context>" in hub.requests[1]["messages"][0]["content"]
 
     # Passive cooldown for MEMBER is silent (no cooldown notice spammed to group)
     await groups(h.ctx).set(GROUP, ai_cooldown=60)
@@ -869,7 +870,7 @@ async def test_reset_docs_and_ai_settings_to_defaults(h, monkeypatch):
     assert "حذف تنظیمات و ایندکس داکیومنت" in h.screen()[0]
     await h.press("adm:ai:kb:delok", uid=OWNER)
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0) == 0
-    assert h.ctx.settings.get("ai_docs") == {"repo": "", "branch": "", "path": "docs", "url": "", "site": ""}
+    assert h.ctx.settings.get("ai_docs") == {"repo": "", "branch": "", "path": "docs", "url": "", "site": "", "include_code": True}
     assert h.ctx.settings.get("ai_docs_state")["sections"] == 0
 
     # Reset all AI settings to defaults (connections preserved)
@@ -962,3 +963,102 @@ async def test_site_docs_bfs_fallback_without_sitemap(h, monkeypatch):
     assert st["sections"] == 2
     rows = await h.ctx.db.fetchall("SELECT title, url FROM ai_sections")
     assert any(r["title"] == "کانفیگ" and r["url"].startswith("https://help.example.com/docs/config") for r in rows)
+
+
+async def test_local_repo_ast_indexing_repo_map_and_safe_slice(h):
+    from mcmanagerbot.ai import repo as local_repo
+
+    root = local_repo.repo_dir(h.ctx.config)
+    (root / "app").mkdir(parents=True)
+    (root / "docs").mkdir(parents=True)
+    (root / "app" / "backup.py").write_text(
+        '"""Backup utilities."""\n\n'
+        'def run_backup(path: str) -> bool:\n'
+        '    """Run daily SQLite backup."""\n'
+        '    return True\n\n'
+        'class RestoreManager:\n'
+        '    def restore(self):\n'
+        '        return "ok"\n',
+        encoding="utf-8",
+    )
+    (root / "docs" / "guide.md").write_text("# راهنمای نصب\nمراحل نصب پروژه\n", encoding="utf-8")
+
+    files = local_repo.scan_local_files(h.ctx.config, docs_path="docs", include_code=True)
+    paths = [p for p, _, _ in files]
+    assert "app/backup.py" in paths and "docs/guide.md" in paths
+
+    # AST splits Python functions/classes with line anchors
+    py_text = next(t for p, _, t in files if p == "app/backup.py")
+    secs = local_repo.split_code("app/backup.py", py_text)
+    assert any("run_backup" in title and anchor.startswith("L") for anchor, title, _ in secs)
+    assert any("RestoreManager" in title for _, title, _ in secs)
+
+    # Compact Repo Map lists both docs and code symbols
+    rmap = local_repo.build_repo_map(files)
+    assert "app/backup.py: run_backup, RestoreManager" in rmap
+    assert "docs/guide.md: راهنمای نصب" in rmap
+
+    # Safe local slice reading blocks path traversal
+    sl = local_repo.read_local_slice(h.ctx.config, "app/backup.py", 3, 5)
+    assert sl and "def run_backup" in sl
+    assert local_repo.read_local_slice(h.ctx.config, "../secret.key", 1, 10) is None
+
+    # Bilingual query expansion maps Persian terms to English code keywords
+    expanded = docs._expand_query("چطور بکاپ و نصب انجام بدم؟")
+    assert "backup" in expanded and "install" in expanded
+
+
+async def test_natural_prose_sources_and_one_hop_read_file(h, monkeypatch):
+    from mcmanagerbot.ai import repo as local_repo
+
+    await setup_group(h)
+    hub = FakeAnthropicHub()
+    _, m = await _connect_claude(h, monkeypatch, hub)
+    sid = await _seed_doc_section(h)
+
+    # Stage a local code file + Repo Map for 1-hop READ_FILE
+    root = local_repo.repo_dir(h.ctx.config)
+    (root / "app").mkdir(parents=True, exist_ok=True)
+    (root / "app" / "ports.py").write_text("DEFAULT_PORT = 8443\n", encoding="utf-8")
+    local_repo.save_repo_map(h.ctx.config, "app/ports.py: DEFAULT_PORT")
+
+    await h.ctx.settings.set("ai_main", m["id"])
+    await h.ctx.settings.set("ai_on", True)
+    await groups(h.ctx).set(GROUP, ai_on=True)
+
+    # 1. Natural Persian prose + SOURCES line (no JSON)
+    hub.response_text = f"برای نصب کافی است دستور pip را اجرا کنید.\nSOURCES: {sid}"
+    await say(h, ADMIN, "/ask چطور نصب کنم؟")
+    rc = _rich_str(calls(h, "SendRichMessage")[-1])
+    assert "برای نصب کافی است" in rc
+    assert "SOURCES:" not in rc
+    assert "نصب ربات" in rc   # cited section button attached
+
+    # 2. Natural NOT_FOUND response
+    hub.response_text = "NOT_FOUND"
+    await say(h, ADMIN, "/ask قیمت طلا چنده؟")
+    rc2 = _rich_str(calls(h, "SendRichMessage")[-1])
+    assert "در داکیومنت پیدا نکردم" in rc2
+    assert "start=support" in rc2
+
+    # 3. Single-hop READ_FILE: first call requests app/ports.py, second call answers with port 8443
+    responses = iter(["READ_FILE: app/ports.py:1-20", "پورت پیش‌فرض پروژه 8443 است."])
+    orig_factory = hub.factory
+
+    def _two_step_factory(**kw):
+        client = orig_factory(**kw)
+        orig_create = client.messages.create
+
+        async def _create(**ckw):
+            hub.response_text = next(responses)
+            return await orig_create(**ckw)
+
+        client.messages.create = _create
+        return client
+
+    monkeypatch.setattr(providers, "ANTHROPIC_CLIENT", _two_step_factory)
+    hub.requests.clear()
+    await say(h, ADMIN, "/ask پورت پیش‌فرض پروژه چنده؟")
+    assert len(hub.requests) == 2
+    assert "DEFAULT_PORT = 8443" in hub.requests[1]["messages"][0]["content"]
+    assert "8443" in _rich_str(calls(h, "SendRichMessage")[-1])

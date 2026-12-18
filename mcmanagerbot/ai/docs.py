@@ -17,7 +17,8 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from urllib.parse import quote, urljoin, urlparse, urlunparse
 
 from ..core.textnorm import norm
-from ..github.api import GitHubError
+from ..github.api import GitHubError, aiohttp_transport
+from . import repo as local_repo
 
 if TYPE_CHECKING:
     from ..context import AppContext
@@ -28,7 +29,9 @@ MAX_FILES = 300
 MAX_WEB_PAGES = 100
 MAX_BYTES = 2 * 1024 * 1024          # 2 MB total
 WHOLE_DOCS_TOKENS = 60000
-TOP_SECTIONS = 8
+SMALL_DOCS_TOKENS = 4000             # only send everything when the whole index is tiny (<=4K tokens)
+TOP_SECTIONS = 6
+MAX_CONTEXT_TOKENS = 4500            # cap retrieved snippets to keep prompts fast & cheap
 MAX_SECTION_TOKENS = 1500
 SYNC_INTERVAL = 600                  # 10 minutes (GitHub)
 SITE_SYNC_INTERVAL = 6 * 3600        # 6 hours (website crawl)
@@ -248,11 +251,12 @@ async def _rebuild_fts(db) -> None:
 
 
 async def clear_docs(ctx: AppContext) -> None:
-    """Reset docs config/state to defaults and delete all indexed sections (and FTS rows)."""
+    """Reset docs config/state to defaults and delete all indexed sections, FTS rows, and repo map."""
     await ctx.db.execute("DELETE FROM ai_sections")
     if await ensure_fts(ctx.db):
         await ctx.db.execute("DELETE FROM ai_sections_fts")
-    await ctx.settings.set("ai_docs", {"repo": "", "branch": "", "path": "docs", "url": "", "site": ""})
+    local_repo.save_repo_map(ctx.config, "")
+    await ctx.settings.set("ai_docs", {"repo": "", "branch": "", "path": "docs", "url": "", "site": "", "include_code": True})
     await ctx.settings.set("ai_docs_state", {"sha": "", "checked": 0, "error": "", "files": 0, "sections": 0, "tokens": 0})
 
 
@@ -614,8 +618,95 @@ async def _sync_site_docs(ctx: AppContext, site_url: str, *, force: bool = False
         return state
 
 
+async def _sync_local_repo_docs(
+    ctx: AppContext,
+    repo: str,
+    branch: str,
+    docs_path: str,
+    url_tpl: str,
+    include_code: bool,
+    *,
+    force: bool = False,
+) -> dict[str, Any] | None:
+    """Fast local git clone/pull + offline code & docs indexing + Repo Map generation."""
+    state = ctx.settings.get("ai_docs_state") or {"sha": "", "checked": 0, "error": "", "files": 0, "sections": 0, "tokens": 0}
+    now = int(time.time())
+    token = ctx.github.token() if ctx.github is not None else ""
+    res = await local_repo.sync_local_clone(ctx.config, repo, branch, token)
+    if res is None:
+        return None
+    head_sha, resolved_branch = res
+
+    if not force and head_sha == state.get("sha") and local_repo.load_repo_map(ctx.config):
+        state["checked"] = now
+        await ctx.settings.set("ai_docs_state", state)
+        return state
+
+    files = local_repo.scan_local_files(ctx.config, docs_path=docs_path, include_code=include_code)
+    selected: list[tuple[str, str, str]] = []
+    total_bytes = 0
+    truncated = False
+    for p, sha, text in files:
+        sz = len(text.encode("utf-8", errors="ignore"))
+        if len(selected) >= MAX_FILES or (total_bytes + sz > MAX_BYTES and selected):
+            truncated = True
+            break
+        selected.append((p, sha, text))
+        total_bytes += sz
+
+    local_repo.save_repo_map(ctx.config, local_repo.build_repo_map(selected))
+
+    existing_rows = await ctx.db.fetchall("SELECT DISTINCT path, blob_sha FROM ai_sections")
+    existing = {r["path"]: r["blob_sha"] for r in existing_rows}
+    wanted = {p: sha for p, sha, _ in selected}
+
+    stmts: list[tuple[str, tuple[Any, ...]]] = []
+    for old_p in existing:
+        if old_p not in wanted:
+            stmts.append(("DELETE FROM ai_sections WHERE path=?", (old_p,)))
+
+    for p, bsha, text in selected:
+        if not force and existing.get(p) == bsha:
+            continue
+        is_doc = local_repo.is_doc_file(p)
+        sections = split_markdown(p, text) if is_doc else local_repo.split_code(p, text)
+        stmts.append(("DELETE FROM ai_sections WHERE path=?", (p,)))
+        for anchor, title, body in sections:
+            url = section_url(repo, resolved_branch, p, anchor, docs_path, url_tpl if is_doc else "")
+            stmts.append((
+                "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
+                (p, bsha, anchor, title, body, url, est_tokens(body)),
+            ))
+
+    if stmts:
+        await ctx.db.batch(stmts)
+    if stmts or force:
+        await _rebuild_fts(ctx.db)
+
+    files_cnt = await ctx.db.scalar("SELECT COUNT(DISTINCT path) FROM ai_sections", (), 0)
+    sec_cnt = await ctx.db.scalar("SELECT COUNT(*) FROM ai_sections", (), 0)
+    tok_cnt = await ctx.db.scalar("SELECT COALESCE(SUM(tokens), 0) FROM ai_sections", (), 0)
+
+    warn = ""
+    if truncated:
+        warn = "⚠️ بخشی از فایل‌ها به‌دلیل محدودیت (حداکثر ۳۰۰ فایل / ۲ مگابایت) ایندکس نشد."
+    elif sec_cnt == 0:
+        warn = "⚠️ فایل قابل ایندکس در ریپو پیدا نشد."
+
+    new_state = {
+        "sha": head_sha,
+        "checked": now,
+        "error": warn,
+        "files": int(files_cnt or 0),
+        "sections": int(sec_cnt or 0),
+        "tokens": int(tok_cnt or 0),
+    }
+    await ctx.settings.set("ai_docs_state", new_state)
+    return new_state
+
+
 async def sync_docs(ctx: AppContext, *, force: bool = False) -> dict[str, Any]:
-    """Fetch changed docs from GitHub repo OR a public docs website and update `ai_sections` + `ai_docs_state`."""
+    """Fetch changed docs/code from local git clone, GitHub API, OR a public docs website."""
     cfg = ctx.settings.get("ai_docs") or {}
     state = ctx.settings.get("ai_docs_state") or {"sha": "", "checked": 0, "error": "", "files": 0, "sections": 0, "tokens": 0}
     repo = (cfg.get("repo") or "").strip()
@@ -627,7 +718,14 @@ async def sync_docs(ctx: AppContext, *, force: bool = False) -> dict[str, Any]:
     branch = (cfg.get("branch") or "").strip()
     docs_path = (cfg.get("path") or "").strip().strip("/")
     url_tpl = (cfg.get("url") or "").strip()
+    include_code = bool(cfg.get("include_code", True))
     now = int(time.time())
+
+    # Prefer fast local git clone/pull in live mode (skip when tests inject a fake GitHub API transport)
+    if ctx.github is not None and ctx.github.client.transport is aiohttp_transport:
+        local_res = await _sync_local_repo_docs(ctx, repo, branch, docs_path, url_tpl, include_code, force=force)
+        if local_res is not None:
+            return local_res
 
     # Ensure GitHub client has the latest decrypted token
     if ctx.github is None:
@@ -775,42 +873,145 @@ async def scheduler_step(bot, ctx: AppContext, now: int) -> None:
     await sync_docs(ctx)
 
 
+_FA_TO_EN: dict[str, tuple[str, ...]] = {
+    "نصب": ("install", "setup", "deploy"),
+    "اپدیت": ("update", "upgrade"),
+    "آپدیت": ("update", "upgrade"),
+    "بروزرسانی": ("update", "upgrade"),
+    "بکاپ": ("backup", "restore"),
+    "پشتیبان": ("backup", "restore"),
+    "بازگردانی": ("restore", "backup"),
+    "خطا": ("error", "exception", "fail"),
+    "ارور": ("error", "exception", "fail"),
+    "باگ": ("bug", "error", "ticket"),
+    "اخطار": ("warn", "warning"),
+    "مسدود": ("ban", "gban"),
+    "بن": ("ban", "gban"),
+    "میوت": ("mute", "restrict"),
+    "سکوت": ("mute", "quiet"),
+    "قفل": ("lock", "unlock"),
+    "کپچا": ("captcha",),
+    "خوش": ("welcome", "greet"),
+    "دونیت": ("donate", "pay", "wallet"),
+    "پرداخت": ("pay", "payment", "receipt", "wallet"),
+    "ولت": ("wallet",),
+    "تیکت": ("ticket", "support"),
+    "پشتیبانی": ("support", "ticket"),
+    "تنظیم": ("setting", "config", "conf"),
+    "تنظیمات": ("settings", "config", "conf"),
+    "کانفیگ": ("config", "env", "settings"),
+    "گیتهاب": ("github", "repo", "poller"),
+    "گیت": ("github", "git", "repo"),
+    "ادمین": ("admin", "perm", "role"),
+    "مدیر": ("admin", "owner", "role"),
+    "مالک": ("owner", "admin"),
+    "دسترسی": ("perm", "permission", "right"),
+    "حذف": ("delete", "remove", "clean"),
+    "پاک": ("clean", "delete", "clear"),
+    "پاکسازی": ("clean", "cleaner", "cleanup"),
+    "گروه": ("group", "chat"),
+    "دستور": ("command", "cmd"),
+    "کامند": ("command", "cmd"),
+    "پاسخ": ("reply", "answer", "response"),
+    "فیلتر": ("filter", "reply", "blocklist"),
+    "کلمات": ("blocklist", "word"),
+    "فلود": ("flood", "rate"),
+    "سرور": ("server", "service", "systemd", "deploy"),
+    "سرویس": ("service", "systemd"),
+    "دیتابیس": ("db", "database", "sqlite", "migration"),
+    "مهاجرت": ("migration", "migrate"),
+    "عضویت": ("force_join", "join", "channel"),
+    "کانال": ("channel", "log_chat", "force_join"),
+    "سقف": ("budget", "cap", "limit"),
+    "هزینه": ("cost", "budget", "usd", "price"),
+    "مدل": ("model", "provider", "claude"),
+    "کلید": ("key", "token", "secret", "crypto"),
+    "توکن": ("token", "key", "auth"),
+    "داکیومنت": ("docs", "doc", "readme"),
+    "راهنما": ("help", "docs", "readme"),
+}
+
+
+def _expand_query(query: str) -> list[str]:
+    base = [w for w in norm(query).split() if len(w) >= 2]
+    out: list[str] = []
+    seen: set[str] = set()
+    for w in base:
+        if w not in seen:
+            seen.add(w)
+            out.append(w)
+        for en in _FA_TO_EN.get(w, ()):
+            if en not in seen:
+                seen.add(en)
+                out.append(en)
+    return out[:18]
+
+
+def _cap_sections(rows: list[dict[str, Any]], max_sections: int = TOP_SECTIONS,
+                  max_tokens: int = MAX_CONTEXT_TOKENS) -> list[dict[str, Any]]:
+    picked: list[dict[str, Any]] = []
+    used = 0
+    for r in rows:
+        t = int(r.get("tokens") or est_tokens(r.get("body", "")))
+        if picked and (len(picked) >= max_sections or used + t > max_tokens):
+            break
+        picked.append(r)
+        used += t
+    return picked
+
+
 async def retrieve_sections(ctx: AppContext, query: str) -> tuple[list[dict[str, Any]], bool]:
-    """Return (sections, is_whole_docs) to include in the prompt."""
+    """Return (sections, is_whole_docs) to include in the prompt (token-budgeted for speed & low cost)."""
     total = int(await ctx.db.scalar("SELECT COALESCE(SUM(tokens), 0) FROM ai_sections", (), 0) or 0)
-    if total <= WHOLE_DOCS_TOKENS:
+    if total <= SMALL_DOCS_TOKENS:
         rows = await ctx.db.fetchall("SELECT id, path, anchor, title, body, url, tokens FROM ai_sections ORDER BY path, id")
         return [dict(r) for r in rows], True
 
-    words = [w for w in norm(query).split() if len(w) >= 2]
+    words = _expand_query(query)
     if words and await ensure_fts(ctx.db):
         try:
-            fts_q = " OR ".join(f'"{w}"' for w in words[:12])
+            fts_q = " OR ".join(f'"{w}"' for w in words)
             rows = await ctx.db.fetchall(
                 "SELECT s.id, s.path, s.anchor, s.title, s.body, s.url, s.tokens "
                 "FROM ai_sections_fts f JOIN ai_sections s ON s.id = f.rowid "
                 "WHERE ai_sections_fts MATCH ? ORDER BY bm25(ai_sections_fts) LIMIT ?",
-                (fts_q, TOP_SECTIONS),
+                (fts_q, TOP_SECTIONS * 2),
             )
             if rows:
-                return [dict(r) for r in rows], False
+                return _cap_sections([dict(r) for r in rows]), False
         except Exception:
             pass
 
-    # Fallback: normalized keyword scoring in Python
+    # Fallback: normalized bilingual keyword scoring across path, title, and body
     all_rows = await ctx.db.fetchall("SELECT id, path, anchor, title, body, url, tokens FROM ai_sections ORDER BY path, id")
     scored: list[tuple[int, int, dict[str, Any]]] = []
     for idx, r in enumerate(all_rows):
+        np = norm(r["path"])
         nt = norm(r["title"])
         nb = norm(r["body"])
-        score = sum(nt.count(w) * 3 + nb.count(w) for w in words) if words else 0
+        score = sum(np.count(w) * 4 + nt.count(w) * 3 + min(nb.count(w), 5) for w in words) if words else 0
         scored.append((score, -idx, dict(r)))
     scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    return [item[2] for item in scored[:TOP_SECTIONS]], False
+    return _cap_sections([item[2] for item in scored]), False
+
+
+async def read_file_slice(ctx: AppContext, rel_path: str, start_line: int = 1, end_line: int = 100) -> str | None:
+    """Read a requested file slice from the local clone (instant), falling back to indexed sections."""
+    snippet = local_repo.read_local_slice(ctx.config, rel_path, start_line, end_line)
+    if snippet:
+        return snippet
+    clean = (rel_path or "").strip().lstrip("/")
+    rows = await ctx.db.fetchall(
+        "SELECT title, body FROM ai_sections WHERE path=? ORDER BY id LIMIT 4",
+        (clean,),
+    )
+    if not rows:
+        return None
+    return "\n\n".join(r["body"] for r in rows)[:6000]
 
 
 def format_sections(sections: list[dict[str, Any]]) -> str:
     return "\n\n".join(
-        f'<section id="{s["id"]}" title="{s["title"]}">\n{s["body"]}\n</section>'
+        f'<section id="{s["id"]}" path="{s.get("path", "")}" title="{s["title"]}">\n{s["body"]}\n</section>'
         for s in sections
     )

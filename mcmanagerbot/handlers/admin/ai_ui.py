@@ -664,9 +664,10 @@ async def docs_screen(event, ctx: AppContext) -> None:
     branch = cfg.get("branch") or "پیش‌فرض ریپو"
     path = cfg.get("path") or "(کل ریپو)"
     url_tpl = cfg.get("url") or "لینک مستقیم گیت‌هاب"
+    inc_code = bool(cfg.get("include_code", True))
     unit = "صفحه" if (site and not repo) else "فایل"
 
-    lines = ["📚 <b>داکیومنت پروژه</b>", ""]
+    lines = ["📚 <b>داکیومنت و کدهای پروژه</b>", ""]
     if site and not repo:
         lines += [
             "🌐 منبع: <b>سایت راهنما (بدون ریپو)</b>",
@@ -674,16 +675,16 @@ async def docs_screen(event, ctx: AppContext) -> None:
         ]
     elif repo:
         lines += [
-            "📦 منبع: <b>ریپوی گیت‌هاب</b>",
+            "📦 منبع: <b>ریپوی گیت‌هاب (کلون محلی سریع)</b>",
             f"📦 ریپو: <code>{esc(repo)}</code>",
-            f"🌿 برنچ: <code>{esc(branch)}</code>",
-            f"📁 پوشه: <code>{esc(path)}</code>",
+            f"🌿 برنچ: <code>{esc(branch)}</code> · 💻 کدهای پروژه: {'🟢 روشن' if inc_code else '⚪️ خاموش'}",
+            f"📁 پوشه‌ی داکیومنت: <code>{esc(path)}</code>",
             f"🔗 الگوی آدرس سایت: <code>{esc(url_tpl)}</code>",
         ]
     else:
         lines += [
             "منبع هنوز تنظیم نشده؛ یکی از دو روش زیر را انتخاب کنید:",
-            "• <b>📦 ریپو (گیت‌هاب)</b>: خواندن فایل‌های Markdown از ریپوی عمومی یا خصوصی.",
+            "• <b>📦 ریپو (گیت‌هاب)</b>: کلون محلی سریع از کدها و داکیومنت ریپو (با نقشه‌ی پروژه و آپدیت زیر ۱ ثانیه).",
             "• <b>🌐 سایت راهنما</b>: خواندن مستقیم صفحات یک سایت داکیومنت (بدون نیاز به ریپو).",
         ]
 
@@ -703,7 +704,8 @@ async def docs_screen(event, ctx: AppContext) -> None:
     ]
     if repo or not site:
         rows.append([ab("🌿 برنچ", "adm:ai:kb:br"), ab("📁 پوشه", "adm:ai:kb:path")])
-        rows.append([ab("🔗 الگوی آدرس سایت", "adm:ai:kb:url")])
+        rows.append([ab(f"💻 کدهای پروژه: {'🟢 روشن' if inc_code else '⚪️ خاموش'}", "adm:ai:kb:code"),
+                     ab("🔗 الگوی لینک سایت", "adm:ai:kb:url")])
     rows.append([ab("🔄 به‌روزرسانی الان", "adm:ai:kb:sync"), ab("🗑 حذف داکیومنت", "adm:ai:kb:del")])
     rows.append([ab("🔙 بازگشت", "adm:ai")])
     await show(event, "\n".join(lines), kb(*rows))
@@ -711,6 +713,18 @@ async def docs_screen(event, ctx: AppContext) -> None:
 
 @router.callback_query(F.data == "adm:ai:kb")
 async def cb_docs(cb: CallbackQuery, ctx: AppContext) -> None:
+    await docs_screen(cb, ctx)
+
+
+@router.callback_query(F.data == "adm:ai:kb:code")
+async def cb_docs_toggle_code(cb: CallbackQuery, ctx: AppContext) -> None:
+    cfg = ctx.settings.get("ai_docs") or {}
+    cfg["include_code"] = not bool(cfg.get("include_code", True))
+    await history.set_bot(ctx, "ai_docs", cfg)
+    st = ctx.settings.get("ai_docs_state") or {}
+    st["sha"] = ""
+    await ctx.settings.set("ai_docs_state", st)
+    await ctx.audit(cb.from_user.id, "ai_docs", f"include_code={cfg['include_code']}")
     await docs_screen(cb, ctx)
 
 

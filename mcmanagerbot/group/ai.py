@@ -23,8 +23,10 @@ log = logging.getLogger("mcmanagerbot.group.ai")
 router = Router(name="group-ai")
 
 _COOLDOWNS: dict[tuple[int, int], float] = Recent(20000)
+_THREADS: dict[tuple[int, int], list[tuple[str, str]]] = Recent(2000)
 _BOT_USERNAMES: dict[int, str] = {}
 KEEP_ANSWERS = 2000
+MAX_THREAD_TURNS = 3
 
 FOOTER_TEXT = "🤖 پاسخ خودکار از روی داکیومنت"
 NOT_FOUND_TEXT = "🤔 جواب این سؤال را در داکیومنت پیدا نکردم."
@@ -32,8 +34,9 @@ BUDGET_TEXT = "⏸ سقف استفاده‌ی امروز تمام شده؛ لط�
 
 
 def reset_memory() -> None:
-    """Clear in-memory cooldowns and cached bot usernames (used in tests)."""
+    """Clear in-memory cooldowns, conversation threads, and cached bot usernames (used in tests)."""
     _COOLDOWNS.clear()
+    _THREADS.clear()
     _BOT_USERNAMES.clear()
 
 
@@ -132,6 +135,7 @@ async def _serve(
     reply_to: int,
     thread_id: int | None,
     passive: bool = False,
+    prev_turns: list[tuple[str, str]] | None = None,
 ) -> None:
     conf = await groups(ctx).conf(msg.chat.id)
     is_adm = await sender_is_admin(msg)
@@ -167,6 +171,9 @@ async def _serve(
     sent = await deliver(msg.bot, ctx, msg.chat.id, content, reply_to=reply_to, thread_id=thread_id)
     if sent is not None:
         await _record_answer(ctx, msg.chat.id, sent.message_id)
+        if res.found and res.text:
+            turns = list(prev_turns or []) + [(question[:400], res.text[:600])]
+            _THREADS[(msg.chat.id, sent.message_id)] = turns[-MAX_THREAD_TURNS:]
 
 
 @router.message(Command("ask", prefix=PREFIX))
@@ -247,8 +254,13 @@ async def handle_passive(msg: Message, ctx: AppContext) -> bool:
     r = msg.reply_to_message
     if r is not None and not r.forum_topic_created and conf.get("ai_reply"):
         if len(body.split()) >= MIN_REPLY_WORDS and await _is_ai_answer(ctx, msg.chat.id, r.message_id):
-            prev = (r.text or r.caption or "").strip()
-            await _serve(msg, ctx, question=body, context=prev, reply_to=msg.message_id, thread_id=thread_id, passive=True)
+            turns = _THREADS.get((msg.chat.id, r.message_id))
+            if turns:
+                prev_ctx = "\n".join(f"کاربر: {q}\nدستیار: {a}" for q, a in turns[-MAX_THREAD_TURNS:])
+            else:
+                prev_ctx = (r.text or r.caption or "").strip()
+            await _serve(msg, ctx, question=body, context=prev_ctx, reply_to=msg.message_id,
+                         thread_id=thread_id, passive=True, prev_turns=turns)
             return True
 
     # 2. Mention of the bot (allow short 2-word questions like "@bot قیمتش چنده؟")

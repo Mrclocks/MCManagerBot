@@ -1,0 +1,336 @@
+"""Local shallow git clone/pull, AST-aware code splitting, compact Repo Map, and safe slice reading.
+
+Keeps a single shallow clone of the configured GitHub repo on disk (`<data_dir>/ai_repo`), updated with a fast
+`git fetch` + `git reset --hard` (<1s, zero GitHub API quota). Generates a compact Repo Map (~2-4K tokens) and
+indexes both documentation and source code offline with zero LLM token cost.
+"""
+from __future__ import annotations
+
+import ast
+import asyncio
+import base64
+import hashlib
+import logging
+import os
+import re
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+log = logging.getLogger("mcmanagerbot.ai.repo")
+
+DOC_EXTS = (".md", ".mdx", ".txt", ".rst")
+CODE_EXTS = (
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt",
+    ".c", ".cpp", ".h", ".hpp", ".cs", ".php", ".rb", ".sh", ".bash",
+    ".yml", ".yaml", ".toml", ".json", ".ini", ".conf", ".sql",
+)
+SPECIAL_NAMES = {"dockerfile", "makefile", ".env.example"}
+
+SKIP_DIRS = {
+    ".git", "node_modules", "venv", ".venv", "env", "__pycache__", ".pytest_cache",
+    ".mypy_cache", ".ruff_cache", "dist", "build", ".next", ".nuxt", "vendor",
+    "target", "coverage", ".idea", ".vscode", "htmlcov",
+}
+SKIP_FILES = {
+    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock",
+    "cargo.lock", "composer.lock", "gemfile.lock",
+}
+MAX_SINGLE_FILE_BYTES = 150 * 1024       # skip generated/huge files (>150 KB)
+MAX_REPO_MAP_CHARS = 12000               # ~3-4K tokens max for the cached repo map
+MAX_CODE_CHUNK_LINES = 80
+MAX_SLICE_LINES = 120
+GIT_TIMEOUT = 60.0
+
+_JS_GO_SYM_RE = re.compile(
+    r"^(?:export\s+)?(?:async\s+)?(?:function|class|interface|type|const|def|func|struct|fn)\s+([A-Za-z_][A-Za-z0-9_]*)",
+    re.M,
+)
+_MD_HEAD_RE = re.compile(r"^#{1,3}\s+(.+?)\s*#*\s*$", re.M)
+
+
+def repo_dir(cfg: Any) -> Path:
+    data_dir = getattr(cfg, "data_dir", None)
+    base = Path(data_dir) if data_dir is not None else Path(cfg.db_path).parent
+    return base / "ai_repo"
+
+
+def repo_map_path(cfg: Any) -> Path:
+    data_dir = getattr(cfg, "data_dir", None)
+    base = Path(data_dir) if data_dir is not None else Path(cfg.db_path).parent
+    return base / "ai_repo_map.txt"
+
+
+def is_doc_file(rel_path: str) -> bool:
+    return rel_path.lower().endswith(DOC_EXTS)
+
+
+def is_indexable_file(rel_path: str, *, include_code: bool = True) -> bool:
+    p = PurePosixPath(rel_path)
+    if any(part in SKIP_DIRS or (part.startswith(".") and part not in (".github",)) for part in p.parts[:-1]):
+        return False
+    name_low = p.name.lower()
+    if name_low in SKIP_FILES or name_low.endswith((".min.js", ".min.css", ".map")):
+        return False
+    if is_doc_file(rel_path):
+        return True
+    if not include_code:
+        return False
+    if name_low in SPECIAL_NAMES:
+        return True
+    return name_low.endswith(CODE_EXTS)
+
+
+def _git_auth_args(token: str) -> list[str]:
+    if not token:
+        return []
+    b64 = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+    return ["-c", f"http.extraHeader=Authorization: Basic {b64}"]
+
+
+async def _run_git(args: list[str], *, cwd: Path | None = None, token: str = "") -> tuple[int, str, str]:
+    cmd = ["git", *_git_auth_args(token), *args]
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=str(cwd) if cwd else None,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=env,
+    )
+    try:
+        out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=GIT_TIMEOUT)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.communicate()
+        return 124, "", "git timeout"
+    return proc.returncode or 0, out_b.decode("utf-8", errors="replace"), err_b.decode("utf-8", errors="replace")
+
+
+async def sync_local_clone(cfg: Any, repo: str, branch: str = "", token: str = "") -> tuple[str, str] | None:
+    """Shallow-clone or fast-update `repo` into `<data_dir>/ai_repo`.
+
+    Returns `(head_sha, resolved_branch)` on success, or `None` if git is unavailable or failed.
+    Never writes the token to `.git/config` or logs.
+    """
+    target = repo_dir(cfg)
+    url = f"https://github.com/{repo}.git"
+    meta_file = target / ".ai_repo_meta"
+
+    need_clone = not (target / ".git").is_dir()
+    if not need_clone and meta_file.is_file():
+        old_meta = meta_file.read_text(encoding="utf-8", errors="ignore").strip()
+        if old_meta != f"{repo}|{branch}":
+            need_clone = True
+
+    if need_clone:
+        if target.exists():
+            import shutil
+            shutil.rmtree(target, ignore_errors=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        clone_args = ["clone", "--depth=1", "--single-branch"]
+        if branch:
+            clone_args += ["--branch", branch]
+        clone_args += [url, str(target)]
+        rc, _, err = await _run_git(clone_args, token=token)
+        if rc != 0:
+            log.info("git clone %s failed (rc=%s): %s", repo, rc, err[:160])
+            return None
+        meta_file.write_text(f"{repo}|{branch}", encoding="utf-8")
+    else:
+        fetch_target = branch or "HEAD"
+        rc, _, err = await _run_git(["fetch", "--depth=1", "origin", fetch_target], cwd=target, token=token)
+        if rc != 0:
+            log.info("git fetch %s failed (rc=%s): %s", repo, rc, err[:160])
+            return None
+        rc2, _, _ = await _run_git(["reset", "--hard", "FETCH_HEAD"], cwd=target)
+        if rc2 != 0:
+            return None
+
+    rc_sha, sha_out, _ = await _run_git(["rev-parse", "HEAD"], cwd=target)
+    if rc_sha != 0 or not sha_out.strip():
+        return None
+    resolved_branch = branch
+    if not resolved_branch:
+        rc_br, br_out, _ = await _run_git(["symbolic-ref", "--short", "HEAD"], cwd=target)
+        resolved_branch = br_out.strip() if rc_br == 0 and br_out.strip() else "main"
+    return sha_out.strip(), resolved_branch
+
+
+def scan_local_files(cfg: Any, *, docs_path: str = "", include_code: bool = True) -> list[tuple[str, str, str]]:
+    """Walk the local repo clone and return sorted `[(rel_path, content_sha, text), ...]`."""
+    root = repo_dir(cfg)
+    if not root.is_dir():
+        return []
+    prefix = (docs_path or "").strip().strip("/")
+    results: list[tuple[str, str, str]] = []
+
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not (d.startswith(".") and d != ".github"))
+        for fname in sorted(filenames):
+            if fname == ".ai_repo_meta":
+                continue
+            full = Path(dirpath) / fname
+            rel = full.relative_to(root).as_posix()
+            if not is_indexable_file(rel, include_code=include_code):
+                continue
+            # When include_code is False, restrict to docs_path prefix; when True, include docs_path + all code files
+            if not include_code and prefix and not (rel == prefix or rel.startswith(prefix + "/")):
+                continue
+            try:
+                sz = full.stat().st_size
+                if sz == 0 or sz > MAX_SINGLE_FILE_BYTES:
+                    continue
+                raw = full.read_bytes()
+                if b"\x00" in raw[:2048]:          # skip binary files
+                    continue
+                text = raw.decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            sha = hashlib.sha1(raw).hexdigest()[:16]
+            results.append((rel, sha, text))
+    return results
+
+
+def _split_python_ast(path: str, text: str) -> list[tuple[str, str, str]]:
+    """Split a Python file into top-level class/function sections with exact line anchors."""
+    lines = text.splitlines()
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+
+    nodes = [
+        n for n in tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and hasattr(n, "lineno") and hasattr(n, "end_lineno")
+    ]
+    if not nodes:
+        return []
+
+    out: list[tuple[str, str, str]] = []
+    # Header / module docstring / constants before first def/class
+    first_ln = nodes[0].lineno
+    if first_ln > 1:
+        head = "\n".join(lines[:first_ln - 1]).strip()
+        if len(head) >= 40:
+            out.append((f"L1-L{first_ln - 1}", f"{path} (header)", f"# {path}:1-{first_ln - 1}\n{head}"))
+
+    for n in nodes:
+        start = n.lineno
+        end = n.end_lineno or start
+        body_lines = lines[start - 1:end]
+        # Chunk very large classes/functions into ~MAX_CODE_CHUNK_LINES slices
+        if len(body_lines) <= MAX_CODE_CHUNK_LINES + 20:
+            anchor = f"L{start}-L{end}"
+            snippet = f"# {path}:{start}-{end}\n" + "\n".join(body_lines)
+            out.append((anchor, f"{path} · {n.name}", snippet))
+        else:
+            for i in range(0, len(body_lines), MAX_CODE_CHUNK_LINES):
+                s = start + i
+                e = min(end, s + MAX_CODE_CHUNK_LINES - 1)
+                anchor = f"L{s}-L{e}"
+                suf = "" if i == 0 else " (ادامه)"
+                snippet = f"# {path}:{s}-{e}\n" + "\n".join(body_lines[i:i + MAX_CODE_CHUNK_LINES])
+                out.append((anchor, f"{path} · {n.name}{suf}", snippet))
+    return out
+
+
+def split_code(path: str, text: str) -> list[tuple[str, str, str]]:
+    """Split a source/config file into searchable `(anchor, title, body)` sections with `#Lstart-Lend` anchors."""
+    text = (text or "").replace("\r\n", "\n")
+    if not text.strip():
+        return []
+    if path.lower().endswith(".py"):
+        ast_secs = _split_python_ast(path, text)
+        if ast_secs:
+            return ast_secs
+
+    lines = text.splitlines()
+    out: list[tuple[str, str, str]] = []
+    step = MAX_CODE_CHUNK_LINES
+    for i in range(0, len(lines), step):
+        start = i + 1
+        end = min(len(lines), i + step)
+        chunk = "\n".join(lines[i:end]).strip()
+        if not chunk:
+            continue
+        anchor = f"L{start}-L{end}"
+        title = f"{path} (L{start}-L{end})" if len(lines) > step else path
+        out.append((anchor, title, f"# {path}:{start}-{end}\n{chunk}"))
+    return out
+
+
+def extract_symbols(path: str, text: str) -> list[str]:
+    """Extract compact symbol names (classes/functions/headings) for the Repo Map."""
+    if is_doc_file(path):
+        return [m.group(1).strip()[:50] for m in _MD_HEAD_RE.finditer(text)][:8]
+    if path.lower().endswith(".py"):
+        try:
+            tree = ast.parse(text)
+            syms = [
+                n.name for n in tree.body
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and not n.name.startswith("_")
+            ]
+            return syms[:12]
+        except SyntaxError:
+            return []
+    return list(dict.fromkeys(m.group(1) for m in _JS_GO_SYM_RE.finditer(text)))[:10]
+
+
+def build_repo_map(files: list[tuple[str, str, str]]) -> str:
+    """Build a compact ~2-4K-token map of the repository (paths + top symbols/headings)."""
+    lines: list[str] = []
+    total = 0
+    for path, _, text in sorted(files, key=lambda x: (0 if is_doc_file(x[0]) else 1, x[0])):
+        syms = extract_symbols(path, text)
+        line = f"{path}: {', '.join(syms)}" if syms else path
+        if total + len(line) + 1 > MAX_REPO_MAP_CHARS:
+            lines.append("... (more files indexed)")
+            break
+        lines.append(line)
+        total += len(line) + 1
+    return "\n".join(lines)
+
+
+def save_repo_map(cfg: Any, text: str) -> None:
+    p = repo_map_path(cfg)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text or "", encoding="utf-8")
+
+
+def load_repo_map(cfg: Any) -> str:
+    p = repo_map_path(cfg)
+    try:
+        return p.read_text(encoding="utf-8") if p.is_file() else ""
+    except OSError:
+        return ""
+
+
+def read_local_slice(cfg: Any, rel_path: str, start_line: int = 1, end_line: int = 100) -> str | None:
+    """Safely read a bounded line range from the local repo clone (blocks path traversal)."""
+    root = repo_dir(cfg).resolve()
+    if not root.is_dir():
+        return None
+    clean = (rel_path or "").strip().lstrip("/")
+    if not clean or ".." in PurePosixPath(clean).parts:
+        return None
+    target = (root / clean).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return None
+    if not target.is_file():
+        return None
+    try:
+        if target.stat().st_size > MAX_SINGLE_FILE_BYTES:
+            return None
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    s = max(1, int(start_line))
+    e = min(len(lines), max(s, int(end_line)), s + MAX_SLICE_LINES - 1)
+    if s > len(lines):
+        return None
+    numbered = "\n".join(f"{ln}: {lines[ln - 1]}" for ln in range(s, e + 1))
+    return f"# {clean}:{s}-{e}\n{numbered}"
