@@ -49,6 +49,7 @@ _SKIP_EXTS = (
 )
 
 _LAST_SCHED_RUN: dict[int, float] = {}
+_SYNC_LOCK = asyncio.Lock()
 
 
 @dataclass
@@ -63,11 +64,20 @@ async def aiohttp_web_fetch(url: str, timeout: float = WEB_TIMEOUT) -> WebRespon
     import aiohttp
     try:
         headers = {"User-Agent": WEB_USER_AGENT, "Accept": "text/html,application/xhtml+xml,text/markdown,text/plain,application/xml;q=0.9,*/*;q=0.5"}
+        cur = url
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout), trust_env=True) as session:
-            async with session.get(url, headers=headers, allow_redirects=True) as resp:
-                ct = (resp.headers.get("content-type") or "").lower()
-                raw = await resp.content.read(1024 * 1024)
-                return WebResponse(resp.status, ct, raw.decode("utf-8", errors="replace"), str(resp.url))
+            for _ in range(4):
+                async with session.get(cur, headers=headers, allow_redirects=False) as resp:
+                    if resp.status in (301, 302, 303, 307, 308) and resp.headers.get("location"):
+                        nxt = urljoin(cur, resp.headers["location"].strip())
+                        if not normalize_site_url(nxt):
+                            return WebResponse(0, "", "", cur)
+                        cur = nxt
+                        continue
+                    ct = (resp.headers.get("content-type") or "").lower()
+                    raw = await resp.content.read(1024 * 1024)
+                    return WebResponse(resp.status, ct, raw.decode("utf-8", errors="replace"), cur)
+            return WebResponse(0, "", "", cur)
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
         return WebResponse(0, "", "", url)
 
@@ -251,11 +261,11 @@ async def _rebuild_fts(db) -> None:
 
 
 async def clear_docs(ctx: AppContext) -> None:
-    """Reset docs config/state to defaults and delete all indexed sections, FTS rows, and repo map."""
+    """Reset docs config/state to defaults and delete all indexed sections, FTS rows, and local clone."""
     await ctx.db.execute("DELETE FROM ai_sections")
     if await ensure_fts(ctx.db):
         await ctx.db.execute("DELETE FROM ai_sections_fts")
-    local_repo.save_repo_map(ctx.config, "")
+    local_repo.clear_local_clone(ctx.config)
     await ctx.settings.set("ai_docs", {"repo": "", "branch": "", "path": "docs", "url": "", "site": "", "include_code": True})
     await ctx.settings.set("ai_docs_state", {"sha": "", "checked": 0, "error": "", "files": 0, "sections": 0, "tokens": 0})
 
@@ -642,8 +652,9 @@ async def _sync_local_repo_docs(
         await ctx.settings.set("ai_docs_state", state)
         return state
 
-    files = local_repo.scan_local_files(ctx.config, docs_path=docs_path, include_code=include_code)
-    local_repo.save_repo_map(ctx.config, local_repo.build_repo_map(files))
+    files = await asyncio.to_thread(local_repo.scan_local_files, ctx.config, docs_path=docs_path, include_code=include_code)
+    rmap = await asyncio.to_thread(local_repo.build_repo_map, files)
+    local_repo.save_repo_map(ctx.config, rmap)
 
     existing_rows = await ctx.db.fetchall("SELECT DISTINCT path, blob_sha FROM ai_sections")
     existing = {r["path"]: r["blob_sha"] for r in existing_rows}
@@ -654,18 +665,39 @@ async def _sync_local_repo_docs(
         if old_p not in wanted:
             stmts.append(("DELETE FROM ai_sections WHERE path=?", (old_p,)))
 
-    for p, bsha, text in files:
-        if not force and existing.get(p) == bsha:
-            continue
-        is_doc = local_repo.is_doc_file(p)
-        sections = split_markdown(p, text) if is_doc else local_repo.split_code(p, text)
-        stmts.append(("DELETE FROM ai_sections WHERE path=?", (p,)))
-        for anchor, title, body in sections:
-            url = section_url(repo, resolved_branch, p, anchor, docs_path, url_tpl if is_doc else "")
-            stmts.append((
-                "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
-                (p, bsha, anchor, title, body, url, est_tokens(body)),
-            ))
+    unchanged_paths = [p for p, bsha, _ in files if not force and existing.get(p) == bsha]
+    if unchanged_paths:
+        placeholders = ",".join("?" for _ in unchanged_paths)
+        urows = await ctx.db.fetchall(
+            f"SELECT id, path, anchor, url FROM ai_sections WHERE path IN ({placeholders})",
+            tuple(unchanged_paths),
+        )
+        for ur in urows:
+            is_doc = local_repo.is_doc_file(ur["path"])
+            new_url = section_url(repo, resolved_branch, ur["path"], ur["anchor"], docs_path, url_tpl if is_doc else "")
+            if new_url != ur["url"]:
+                stmts.append(("UPDATE ai_sections SET url=? WHERE id=?", (new_url, ur["id"])))
+
+    changed_files = [(p, bsha, text) for p, bsha, text in files if force or existing.get(p) != bsha]
+
+    def _split_all(items):
+        out = []
+        for p, bsha, text in items:
+            is_doc = local_repo.is_doc_file(p)
+            secs = split_markdown(p, text) if is_doc else local_repo.split_code(p, text)
+            out.append((p, bsha, is_doc, secs))
+        return out
+
+    if changed_files:
+        parsed_files = await asyncio.to_thread(_split_all, changed_files)
+        for p, bsha, is_doc, sections in parsed_files:
+            stmts.append(("DELETE FROM ai_sections WHERE path=?", (p,)))
+            for anchor, title, body in sections:
+                url = section_url(repo, resolved_branch, p, anchor, docs_path, url_tpl if is_doc else "")
+                stmts.append((
+                    "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
+                    (p, bsha, anchor, title, body, url, est_tokens(body)),
+                ))
 
     if stmts:
         await ctx.db.batch(stmts)
@@ -693,7 +725,12 @@ async def _sync_local_repo_docs(
 
 
 async def sync_docs(ctx: AppContext, *, force: bool = False) -> dict[str, Any]:
-    """Fetch changed docs/code from local git clone, GitHub API, OR a public docs website."""
+    """Fetch changed docs/code from local git clone, GitHub API, OR a public docs website (serialized)."""
+    async with _SYNC_LOCK:
+        return await _sync_docs_unlocked(ctx, force=force)
+
+
+async def _sync_docs_unlocked(ctx: AppContext, *, force: bool = False) -> dict[str, Any]:
     cfg = ctx.settings.get("ai_docs") or {}
     state = ctx.settings.get("ai_docs_state") or {"sha": "", "checked": 0, "error": "", "files": 0, "sections": 0, "tokens": 0}
     repo = (cfg.get("repo") or "").strip()
@@ -960,15 +997,16 @@ async def retrieve_sections(ctx: AppContext, query: str) -> tuple[list[dict[str,
 
     # Fallback: normalized bilingual keyword scoring across path, title, and body
     all_rows = await ctx.db.fetchall("SELECT id, path, anchor, title, body, url, tokens FROM ai_sections ORDER BY path, id")
-    scored: list[tuple[int, int, dict[str, Any]]] = []
+    scored: list[tuple[int, int, int, dict[str, Any]]] = []
     for idx, r in enumerate(all_rows):
         np = norm(r["path"])
         nt = norm(r["title"])
         nb = norm(r["body"])
         score = sum(np.count(w) * 4 + nt.count(w) * 3 + min(nb.count(w), 5) for w in words) if words else 0
-        scored.append((score, -idx, dict(r)))
-    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    return _cap_sections([item[2] for item in scored]), False
+        doc_bonus = 1 if local_repo.is_doc_file(r["path"]) else 0
+        scored.append((score, doc_bonus, -idx, dict(r)))
+    scored.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+    return _cap_sections([item[3] for item in scored]), False
 
 
 async def read_file_slice(ctx: AppContext, rel_path: str, start_line: int = 1, end_line: int = 100) -> str | None:

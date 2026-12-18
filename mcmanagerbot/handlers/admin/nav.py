@@ -108,6 +108,7 @@ _ACTIONS = [
     (re.compile(r"adm:gr:(open|rich)"), lambda m: "adm:gr"),
     (re.compile(r"adm:ai:(tog|pk:(m|b):\d+)"), lambda m: "adm:ai"),
     (re.compile(r"adm:ai:rl:rst"), lambda m: "adm:ai:rl"),
+    (re.compile(r"adm:ai:kb:code"), lambda m: "adm:ai:kb"),
     (re.compile(r"adm:undo:\d+:(?P<to>.+)"), lambda m: m["to"]),
 ]
 

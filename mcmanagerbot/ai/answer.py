@@ -62,9 +62,9 @@ class AnswerResult:
 
 def _extract_read_file(raw: str) -> tuple[str, int, int] | None:
     s = (raw or "").strip()
-    if len(s) > 220 or "\n" in s:
+    if len(s) > 300:
         return None
-    m = _READ_FILE_RE.match(s)
+    m = _READ_FILE_RE.search(s)
     if not m:
         return None
     path = m.group(1).strip().strip("`'\"")
@@ -139,7 +139,8 @@ def parse_answer(raw: str) -> tuple[bool, str, list[int]]:
                     return True, ans, []
 
     # 2. Natural prose format
-    if _NOT_FOUND_RE.match(s):
+    s = _READ_FILE_RE.sub("", s).strip()
+    if not s or _NOT_FOUND_RE.match(s):
         return False, "", []
 
     secs = []
@@ -222,26 +223,35 @@ async def answer(
     if not candidates:
         return AnswerResult(error="مدل هوش مصنوعی انتخاب نشده است.", ms=int((time.monotonic() - t0) * 1000))
 
-    # Build prompt: stable rules + Repo Map (cached) + token-budgeted relevant code/docs sections
+    # Build prompt: keep cached_prefix byte-stable (Repo Map, plus whole docs only when tiny) for real Prompt Cache hits
     admin_rules = (ctx.settings.get("ai_rules") or "").strip() or DEFAULT_RULES
     system = f"{FIXED_RULES}\n\nقوانین و لحن مدیر پروژه:\n{admin_rules}"
     repo_map = local_repo.load_repo_map(ctx.config).strip()
-    sections, _ = await docs.retrieve_sections(ctx, f"{question}\n{context}".strip())
+    sections, is_whole_docs = await docs.retrieve_sections(ctx, f"{question}\n{context}".strip())
 
     prefix_parts: list[str] = []
     if repo_map:
         prefix_parts.append(f"<repo_map>\n{repo_map}\n</repo_map>")
+    dynamic_sections = ""
     if sections:
-        prefix_parts.append(docs.format_sections(sections))
-    else:
+        formatted = docs.format_sections(sections)
+        if is_whole_docs:
+            prefix_parts.append(formatted)
+        else:
+            dynamic_sections = formatted
+    elif not repo_map:
         prefix_parts.append("(هنوز داکیومنت یا کدی ایندکس نشده است.)")
     cached_prefix = "\n\n".join(prefix_parts)
 
     safe_q = (question or "").replace("<", "&lt;").replace(">", "&gt;")
-    user_block = f"<question>{safe_q}</question>"
+    user_parts: list[str] = []
+    if dynamic_sections:
+        user_parts.append(dynamic_sections)
+    user_parts.append(f"<question>{safe_q}</question>")
     if context and context.strip():
         safe_ctx = context.strip().replace("<", "&lt;").replace(">", "&gt;")
-        user_block += f"\n<context>{safe_ctx}</context>"
+        user_parts.append(f"<context>{safe_ctx}</context>")
+    user_block = "\n\n".join(user_parts)
 
     last_err: str | None = None
     main_err: str | None = None

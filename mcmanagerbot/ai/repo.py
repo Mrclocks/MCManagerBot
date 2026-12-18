@@ -106,6 +106,20 @@ async def _run_git(args: list[str], *, cwd: Path | None = None, token: str = "")
     return proc.returncode or 0, out_b.decode("utf-8", errors="replace"), err_b.decode("utf-8", errors="replace")
 
 
+def clear_local_clone(cfg: Any) -> None:
+    """Remove the local shallow clone directory and repo map file from disk."""
+    import shutil
+    target = repo_dir(cfg)
+    if target.exists():
+        shutil.rmtree(target, ignore_errors=True)
+    mp = repo_map_path(cfg)
+    if mp.exists():
+        try:
+            mp.unlink()
+        except OSError:
+            pass
+
+
 async def sync_local_clone(cfg: Any, repo: str, branch: str = "", token: str = "") -> tuple[str, str] | None:
     """Shallow-clone or fast-update `repo` into `<data_dir>/ai_repo`.
 
@@ -122,6 +136,17 @@ async def sync_local_clone(cfg: Any, repo: str, branch: str = "", token: str = "
         if old_meta != f"{repo}|{branch}":
             need_clone = True
 
+    if not need_clone:
+        fetch_target = branch or "HEAD"
+        rc, _, err = await _run_git(["fetch", "--depth=1", "origin", fetch_target], cwd=target, token=token)
+        if rc == 0:
+            rc2, _, _ = await _run_git(["reset", "--hard", "FETCH_HEAD"], cwd=target)
+            if rc2 != 0:
+                need_clone = True
+        else:
+            log.info("git fetch %s failed (rc=%s), retrying fresh clone: %s", repo, rc, err[:120])
+            need_clone = True
+
     if need_clone:
         if target.exists():
             import shutil
@@ -136,15 +161,6 @@ async def sync_local_clone(cfg: Any, repo: str, branch: str = "", token: str = "
             log.info("git clone %s failed (rc=%s): %s", repo, rc, err[:160])
             return None
         meta_file.write_text(f"{repo}|{branch}", encoding="utf-8")
-    else:
-        fetch_target = branch or "HEAD"
-        rc, _, err = await _run_git(["fetch", "--depth=1", "origin", fetch_target], cwd=target, token=token)
-        if rc != 0:
-            log.info("git fetch %s failed (rc=%s): %s", repo, rc, err[:160])
-            return None
-        rc2, _, _ = await _run_git(["reset", "--hard", "FETCH_HEAD"], cwd=target)
-        if rc2 != 0:
-            return None
 
     rc_sha, sha_out, _ = await _run_git(["rev-parse", "HEAD"], cwd=target)
     if rc_sha != 0 or not sha_out.strip():
