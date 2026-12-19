@@ -303,7 +303,8 @@ class GitHubService:
         kinds = kinds_wanted([c for _, c in subs])
         state = json.loads(row["state"] or "{}")
         for k in ("pr", "issue", "release", "ci", "push", "star"):      # a list nobody wants any more is forgotten,
-            if k not in kinds:                                          # so switching it on again starts fresh
+            if k not in kinds and not (k == "pr" and "push" in kinds):  # so switching it on again starts fresh
+                # (pull requests are still read for pushes: a push that only merges a PR is recognised by them)
                 for key in [x for x in state if x.split(":")[0] == k]:
                     state.pop(key)
         events: list[Event] = []
@@ -542,7 +543,14 @@ class GitHubService:
                      people=tuple(p for p in (author.get("login"),) if p), bot=is_bot(author))
 
     # ---- releases --------------------------------------------------------------------------------------------------
+    @staticmethod
+    def release_state(r: dict) -> str:
+        """What is remembered of a release: when it was published, its tag and whether it is a pre-release."""
+        return f"{iso(r.get('published_at'))}|{r.get('tag_name') or ''}|{1 if r.get('prerelease') else 0}"
+
     async def releases(self, repo: dict, state: dict) -> list[Event]:
+        """New releases, and a known one that was published again (a rolling "dev" / "nightly" release whose tag
+        moved) or promoted from pre-release to a stable release."""
         cursor = state.get("release:cursor")
         body, changed = await self.client.releases(repo["full"])
         if not changed and cursor:
@@ -551,24 +559,54 @@ class GitHubService:
         changes, events = {}, []
         published = [r for r in body or [] if not r.get("draft") and r.get("published_at")]
         for r in sorted(published, key=lambda x: iso(x.get("published_at"))):
-            key = str(r["id"])
-            if key in known:
+            key, now_state = str(r["id"]), self.release_state(r)
+            prev = known.get(key)
+            if prev == now_state:
                 continue
-            changes[key] = "published"
-            if cursor and iso(r.get("published_at")) > cursor:
-                author = r.get("author") or {}
-                values = {"name": r.get("name") or r.get("tag_name") or "", "tag": r.get("tag_name") or "",
-                          "author": person(self.ctx, author.get("login")), "notes": md_plain(r.get("body"), 700),
-                          "prerelease": "پیش‌انتشار (Pre-release)" if r.get("prerelease") else ""}
-                events.append(Event("release", repo["id"], repo["full"], repo["url"], r.get("html_url", ""), values,
-                                    when=iso(r.get("published_at")), people=(author.get("login", ""),),
-                                    bot=is_bot(author), prerelease=bool(r.get("prerelease"))))
+            changes[key] = now_state
+            if not cursor:
+                continue
+            promoted = False
+            if prev is None:
+                if iso(r.get("published_at")) <= cursor:
+                    continue
+            else:
+                if prev.count("|") != 2:                  # remembered by an older version: only updated
+                    continue
+                p_pub, p_tag, p_pre = prev.split("|")
+                if p_pub != iso(r.get("published_at")) or p_tag != (r.get("tag_name") or ""):
+                    pass                                  # published again / its tag moved: announced again
+                elif p_pre == "1" and not r.get("prerelease"):
+                    promoted = True
+                else:
+                    continue                              # e.g. a stable release marked pre-release: not news
+            events.append(self.release_event(repo, r, promoted=promoted))
         if published:
             state["release:cursor"] = max(cursor or "", max(iso(r.get("published_at")) for r in published))
         elif not cursor:
             state["release:cursor"] = "1970-01-01T00:00:00Z"
         await self._remember(repo["id"], "release", changes)
         return events
+
+    def release_event(self, repo: dict, r: dict, *, promoted: bool = False) -> Event:
+        author = r.get("author") or {}
+        bot = is_bot(author)
+        links = []
+        for a in (r.get("assets") or [])[:6]:
+            if a.get("name") and a.get("browser_download_url"):
+                size = int(a.get("size") or 0)
+                mb = f" ({size / 1048576:.1f}MB)" if size >= 1048576 else ""
+                links.append(f'<a href="{esc(a["browser_download_url"])}">{esc(a["name"])}</a>{mb}')
+        more = len(r.get("assets") or []) - len(links)
+        assets = " · ".join(links) + (f" · … و {more} فایل دیگر" if more > 0 else "")
+        values = {"name": r.get("name") or r.get("tag_name") or "", "tag": r.get("tag_name") or "",
+                  "author": "" if bot else person(self.ctx, author.get("login")),
+                  "notes": md_plain(r.get("body"), 700), "assets": Html(assets),
+                  "prerelease": "پیش‌انتشار (Pre-release)" if r.get("prerelease") else "",
+                  "promoted": "از پیش‌انتشار به نسخه‌ی پایدار ارتقا یافت" if promoted else ""}
+        return Event("release", repo["id"], repo["full"], repo["url"], r.get("html_url", ""), values,
+                     when=iso(r.get("published_at")), people=(author.get("login", ""),), bot=bot,
+                     prerelease=bool(r.get("prerelease")))
 
     # ---- pushes ----------------------------------------------------------------------------------------------------
     async def pushes(self, repo: dict, state: dict, patterns: set[str], now: int) -> list[Event]:
@@ -733,9 +771,11 @@ class GitHubService:
             if not mine:
                 continue
             extra = 0
-            if len(mine) > MAX_BURST:
-                extra = len(mine) - (MAX_BURST - 1)
-                mine = mine[:MAX_BURST - 1]
+            if len(mine) > MAX_BURST:                     # keep the releases and the newest events; the rest
+                extra = len(mine) - (MAX_BURST - 1)       # (the oldest) become one summary
+                order = sorted(range(len(mine)), key=lambda i: (mine[i][0].key == "release", i), reverse=True)
+                keep = set(order[:MAX_BURST - 1])
+                mine = [x for i, x in enumerate(mine) if i in keep]
             for ev, lvl in mine:
                 await self.send_event(bot, srow, conf, ev, silent=lvl == "silent" or quiet_now(conf, hour))
             if extra:
@@ -746,7 +786,8 @@ class GitHubService:
         values = values_of(ev)
         text = render_text(template_of(self.ctx, key, conf), values)
         if length_problem(text):                    # too long for Telegram: without the long parts (this group only)
-            text = render_text(template_of(self.ctx, key, conf), {**values, "body": "", "notes": "", "commit_list": ""})
+            text = render_text(template_of(self.ctx, key, conf), {**values, "body": "", "notes": "", "commit_list": "",
+                                                                          "assets": ""})
         buttons: list[Btn] = []
         if conf["buttons"]:
             for i, bkey in enumerate(EVENTS[key].buttons):
