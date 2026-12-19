@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from ..context import AppContext
 from ..core.htmlutil import esc, plain
-from .common import (ANON_ADMIN, MODE_FA, PREFIX, delete, group_permissions, groups, human_duration, is_admin, notice,
+from .common import (ANON_ADMIN, BASIC_HINT, MODE_FA, PREFIX, delete, is_basic, group_permissions, groups, human_duration, is_admin, notice,
                      parse_duration, protected, punish, reply, require, target, telegram_error, text, Target)
 from .modlog import by_of, modlog
 from .texts import ACTION, html
@@ -35,14 +35,23 @@ async def _act(msg: Message, ctx: AppContext, command: CommandObject, mode: str,
             await notice(msg, "⚠️ مدت را بنویسید، مثلاً <code>30m</code>، <code>2h</code>، <code>1d</code> یا <code>1w</code>.")
             return
         rest = parts[1] if len(parts) > 1 else ""
-    if command.command.startswith("d") and msg.reply_to_message and not msg.reply_to_message.forum_topic_created:
-        await delete(msg.bot, msg.chat.id, msg.reply_to_message.message_id)
+    if mode == "mute" and is_basic(msg.chat):        # Telegram can't restrict anyone in a basic group
+        await notice(msg, BASIC_HINT)
+        return
     try:
         await punish(msg.bot, msg.chat.id, t.id, mode, seconds)
     except TelegramAPIError as e:
         await notice(msg, telegram_error(e))
         return
+    if mode == "mute":
+        from .greet import drop_captcha
+        await drop_captcha(msg.bot, ctx, msg.chat.id, t.id)
+    # the message goes only once the action is done: a refused ban doesn't cost the evidence
+    if command.command.startswith("d") and msg.reply_to_message and not msg.reply_to_message.forum_topic_created:
+        await delete(msg.bot, msg.chat.id, msg.reply_to_message.message_id)
     await modlog(msg.bot, ctx, msg.chat.id, mode, t, by=by_of(msg), reason=rest, seconds=seconds)
+    if mode == "ban" and is_basic(msg.chat):        # removed, but a basic group keeps no list of banned users
+        await notice(msg, BASIC_HINT)
     if command.command.startswith("s"):                                 # sban / smute / skick: silently
         await delete(msg.bot, msg.chat.id, msg.message_id)
         return
@@ -84,9 +93,11 @@ async def cmd_kickme(msg: Message, ctx: AppContext) -> None:
         return
     try:
         await punish(msg.bot, msg.chat.id, msg.from_user.id, "kick")
-        await reply(msg, text("g_kickme", who=Target.of(msg.from_user)))
     except TelegramAPIError as e:
         await notice(msg, telegram_error(e))
+        return
+    await modlog(msg.bot, ctx, msg.chat.id, "kick", Target.of(msg.from_user), by="خودش (/kickme)")
+    await reply(msg, text("g_kickme", who=Target.of(msg.from_user)))
 
 
 @router.message(Command("unban", prefix=PREFIX))
@@ -111,6 +122,9 @@ async def cmd_unmute(msg: Message, ctx: AppContext, command: CommandObject) -> N
         return
     t, _ = await target(msg, ctx, command.args)
     if t is None:
+        return
+    if is_basic(msg.chat):
+        await notice(msg, BASIC_HINT)
         return
     try:
         await msg.bot.restrict_chat_member(msg.chat.id, t.id, await group_permissions(msg.bot, msg.chat.id),
@@ -177,6 +191,9 @@ async def give_warn(msg: Message, ctx: AppContext, t: Target, reason: str, by_id
             await notice(msg, f"⚠️ کاربر {t.handle} به سقف {limit} اخطار رسید ولی: {telegram_error(e)}")
             return
         await g.reset_warns(msg.chat.id, t.id)
+        if mode == "mute":
+            from .greet import drop_captcha
+            await drop_captcha(msg.bot, ctx, msg.chat.id, t.id)
         await modlog(msg.bot, ctx, msg.chat.id, "warn_limit", t, by="ربات",
                      seconds=seconds if mode != "kick" else 0, extra=f"🔨 {MODE_FA[mode]}")
         if silent:
@@ -210,6 +227,12 @@ async def cmd_warn(msg: Message, ctx: AppContext, command: CommandObject) -> Non
     await give_warn(msg, ctx, t, rest, msg.from_user.id if msg.from_user else None, silent=silent)
 
 
+async def _known(ctx: AppContext, chat_id: int, uid: int) -> Target:
+    """Someone known only by id (a button): named as the bot last saw them in this group."""
+    name, username = await groups(ctx).person(chat_id, uid) or (str(uid), None)
+    return Target(uid, name or str(uid), username=username)
+
+
 @router.callback_query(F.data.regexp(r"^gw:rm:\d+$"))
 async def cb_unwarn(cb: CallbackQuery, ctx: AppContext) -> None:
     chat_id = cb.message.chat.id if cb.message else 0
@@ -219,6 +242,8 @@ async def cb_unwarn(cb: CallbackQuery, ctx: AppContext) -> None:
     uid = await groups(ctx).unwarn_id(chat_id, int(cb.data.split(":")[2]))
     await cb.answer("✅ اخطار حذف شد." if uid else "این اخطار قبلاً حذف شده است.")
     if uid is not None:
+        await modlog(cb.bot, ctx, chat_id, "unwarn", await _known(ctx, chat_id, uid),
+                     by=Target.of(cb.from_user).handle)
         try:
             await cb.message.edit_text(f"{cb.message.html_text}\n\n" + text("g_warn_removed", admin=html(Target.of(cb.from_user).handle)))
         except TelegramAPIError:
@@ -243,6 +268,8 @@ async def cb_unpunish(cb: CallbackQuery, ctx: AppContext) -> None:
         await cb.answer(plain(telegram_error(e))[:200], show_alert=True)
         return
     await cb.answer("✅ انجام شد.")
+    await modlog(cb.bot, ctx, chat_id, "unban" if mode == "ban" else "unmute", await _known(ctx, chat_id, uid),
+                 by=Target.of(cb.from_user).handle)
     try:
         await cb.message.edit_text(f"{cb.message.html_text}\n\n" + text("g_unpunished", admin=html(Target.of(cb.from_user).handle)))
     except TelegramAPIError:
