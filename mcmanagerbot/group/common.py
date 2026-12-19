@@ -455,8 +455,24 @@ MODE_FA = {"ban": "مسدود (بن)", "mute": "بی‌صدا (میوت)", "kick
 MODE_DONE = {"ban": "🚫 مسدود شد", "mute": "🔇 بی‌صدا شد", "kick": "👢 از گروه اخراج شد"}
 
 
+def is_basic(chat) -> bool:
+    """A basic ("normal") group, not a supergroup. `chat`: a Chat (its type says it), or only an id (supergroup ids
+    start with -100, basic group ids don't)."""
+    if isinstance(chat, int):
+        return -10 ** 12 < chat < 0
+    return chat.type == "group"
+
+
+BASIC_HINT = ("ℹ️ این گروه یک <b>گروه معمولی</b> است، نه سوپرگروه. تلگرام فهرست «کاربران حذف‌شده» و «استثناها» و "
+              "بی‌صدا کردن (میوت) را فقط در <b>سوپرگروه</b> دارد؛ در گروه معمولی بن فقط کاربر را بیرون می‌کند و میوت "
+              "ممکن نیست.\n🔄 تبدیل به سوپرگروه: تنظیمات گروه ← «تاریخچه‌ی گفتگو برای اعضای جدید» را روی "
+              "«نمایان» بگذارید (یا گروه را عمومی کنید). تنظیمات ربات خودکار به سوپرگروه منتقل می‌شود.")
+
+
 def telegram_error(e: TelegramAPIError) -> str:
     text = str(getattr(e, "message", e))
+    if "supergroup" in text.lower():
+        return BASIC_HINT
     if "not enough rights" in text or "CHAT_ADMIN_REQUIRED" in text or "rights" in text:
         return "⚠️ ربات دسترسی کافی ندارد. ربات را مدیر گروه کنید و دسترسی لازم را بدهید."
     if "user is an administrator" in text or "can't remove chat owner" in text:

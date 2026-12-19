@@ -12,7 +12,7 @@ from ...context import AppContext
 from ...core.htmlutil import esc, join_fit, normalize_vars, preview, typed_html, unknown_vars, var_lines
 from ...core.utils import ascii_digits
 from ...group.render import length_problem
-from ...group.common import RIGHTS_FA, groups, human_duration, parse_duration
+from ...group.common import BASIC_HINT, RIGHTS_FA, groups, is_basic, human_duration, parse_duration
 from ...group.content import add_words, remove_words, split_words
 from ...group.protect import FLOOD_MIN, FLOOD_WINDOW, LOCKS, MEDIA_LOCKS, clean_allowed
 from ...group.store import DEFAULT_BLOCKLIST, DEFAULT_CONF
@@ -217,11 +217,15 @@ async def rights_line(bot, cid: int) -> str:
     except TelegramAPIError:
         return "⚠️ وضعیت ربات در گروه معلوم نیست (شاید ربات در گروه نیست)."
     if me.status == "creator":
-        return "✅ ربات همه‌ی دسترسی‌ها را دارد."
-    if me.status != "administrator":
-        return "⚠️ ربات <b>مدیر گروه نیست</b>؛ بیشتر قابلیت‌ها کار نمی‌کنند."
-    missing = [RIGHTS_FA[r] for r in NEEDED if not getattr(me, r, False)]
-    return "✅ ربات دسترسی‌های لازم را دارد." if not missing else "⚠️ دسترسی‌های ناقص ربات: " + "، ".join(missing)
+        line = "✅ ربات همه‌ی دسترسی‌ها را دارد."
+    elif me.status != "administrator":
+        line = "⚠️ ربات <b>مدیر گروه نیست</b>؛ بیشتر قابلیت‌ها کار نمی‌کنند."
+    else:
+        missing = [RIGHTS_FA[r] for r in NEEDED if not getattr(me, r, False)]
+        line = "✅ ربات دسترسی‌های لازم را دارد." if not missing else "⚠️ دسترسی‌های ناقص ربات: " + "، ".join(missing)
+    if is_basic(cid):              # no "removed users" / "exceptions" lists and no muting there
+        line += "\n\n" + BASIC_HINT
+    return line
 
 
 async def group_screen(event, ctx: AppContext, cid: int) -> None:

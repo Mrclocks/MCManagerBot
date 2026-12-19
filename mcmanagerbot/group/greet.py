@@ -95,7 +95,9 @@ async def _handle_bot_added(bot: Bot, ctx: AppContext, chat: Chat, who: int | No
                                     f"🆔 <code>{chat.id}</code> · تنظیمات: /admin ← ⚙️ تنظیمات ← 👥 گروه")
         try:
             from .profiles import intro_hint, intro_markup      # ⚡️ quick setup: a profile in one tap
-            await bot.send_message(chat.id, text("g_intro") + intro_hint(), reply_markup=intro_markup())
+            from .common import BASIC_HINT, is_basic
+            await bot.send_message(chat.id, text("g_intro") + intro_hint()
+                                   + (f"\n\n{BASIC_HINT}" if is_basic(chat) else ""), reply_markup=intro_markup())
         except TelegramAPIError as e:
             log.warning("intro in %s failed: %s", chat.id, e)
 
@@ -240,7 +242,19 @@ async def member_joined(bot: Bot, ctx: AppContext, chat: Chat, user, adder_id: i
     await send_welcome(bot, ctx, chat, user, thread)
 
 
-async def member_left(bot: Bot, ctx: AppContext, chat: Chat, user, thread: int | None = None) -> None:
+async def drop_captcha(bot: Bot, ctx: AppContext, chat_id: int, user_id: int) -> None:
+    """An admin punished a newcomer who has not answered the captcha yet: the question goes, so pressing its button
+    later can't lift the admin's mute."""
+    row = await ctx.db.fetchone("SELECT message_id FROM group_captcha WHERE chat_id=? AND user_id=?", (chat_id, user_id))
+    if row is not None:
+        await ctx.db.execute("DELETE FROM group_captcha WHERE chat_id=? AND user_id=?", (chat_id, user_id))
+        await delete(bot, chat_id, row["message_id"])
+
+
+async def member_left(bot: Bot, ctx: AppContext, chat: Chat, user, thread: int | None = None,
+                      removed: bool = False) -> None:
+    """Someone is no longer in the group. `removed`: banned or kicked (by the bot or an admin), not left by
+    themselves: no goodbye for them."""
     if not first_time(chat.id, user.id, "leave"):
         return
     forget_recent(chat.id, user.id, "join")              # if they rejoin right away, captcha & newcomer limits must run
@@ -249,7 +263,7 @@ async def member_left(bot: Bot, ctx: AppContext, chat: Chat, user, thread: int |
         await ctx.db.execute("DELETE FROM group_captcha WHERE chat_id=? AND user_id=?", (chat.id, user.id))
         await delete(bot, chat.id, row["message_id"])
     conf = await groups(ctx).conf(chat.id)
-    if conf["goodbye_on"] and not user.is_bot:
+    if conf["goodbye_on"] and not user.is_bot and not removed:
         try:
             await bot.send_message(chat.id, rtl(fill(conf["goodbye"], user, chat.title or "")),
                                    message_thread_id=thread)
@@ -284,7 +298,8 @@ async def on_leave(msg: Message, ctx: AppContext) -> None:
     if await g.get(msg.chat.id, "clean_service"):
         await delete(msg.bot, msg.chat.id, msg.message_id)
     thread = msg.message_thread_id if msg.is_topic_message else None
-    await member_left(msg.bot, ctx, msg.chat, msg.left_chat_member, thread=thread)
+    removed = msg.from_user is not None and msg.from_user.id != msg.left_chat_member.id
+    await member_left(msg.bot, ctx, msg.chat, msg.left_chat_member, thread=thread, removed=removed)
 
 
 IN = ("member", "administrator", "creator")
@@ -301,12 +316,56 @@ async def on_member_update(event: ChatMemberUpdated, ctx: AppContext) -> None:
     user = event.new_chat_member.user
     if {event.old_chat_member.status, event.new_chat_member.status} & {"administrator", "creator"}:
         forget_admins(event.chat.id)                    # promoted / demoted: rights count from now, not in 5 minutes
-    if user.id == event.bot.id or was == now:
+    if user.id == event.bot.id:
+        return
+    await native_action(event, ctx)
+    if was == now:
         return
     if now:
         await member_joined(event.bot, ctx, event.chat, user, event.from_user.id if event.from_user else None, None)
     else:
-        await member_left(event.bot, ctx, event.chat, user)
+        removed = event.new_chat_member.status == "kicked" or \
+            (event.from_user is not None and event.from_user.id != user.id)
+        await member_left(event.bot, ctx, event.chat, user, removed=removed)
+
+
+def muted(m) -> bool:
+    return m.status == "restricted" and not getattr(m, "can_send_messages", True)
+
+
+async def native_action(event: ChatMemberUpdated, ctx: AppContext) -> None:
+    """An admin banned, unbanned, muted or unmuted someone in Telegram itself (not with the bot's commands): written
+    to the moderation log too, with who did it, so the log has every action and not only the bot's.
+    What the bot does itself is logged where it is done (the update then comes from the bot: skipped here)."""
+    actor = event.from_user
+    if actor is None or actor.id == event.bot.id:
+        return
+    old, new = event.old_chat_member, event.new_chat_member
+    user = new.user
+    if actor.id == user.id:                              # joined, left, or a restriction that simply ended
+        return
+    action = ""
+    if new.status == "kicked" and old.status != "kicked":
+        action = "ban"
+    elif old.status == "kicked" and new.status != "kicked":
+        action = "unban"
+    elif muted(new) and not muted(old):
+        action = "mute"
+    elif muted(old) and not muted(new) and new.status not in ("left", "kicked"):
+        action = "unmute"
+    if not action:
+        return
+    from .modlog import modlog
+    seconds = 0
+    until_date = getattr(new, "until_date", None)
+    if action in ("ban", "mute") and until_date:
+        stamp = until_date.timestamp() if hasattr(until_date, "timestamp") else int(until_date)
+        seconds = max(round((stamp - time.time()) / 60), 0) * 60      # to the minute: "2 ساعت", not "7193 ثانیه"
+        if seconds > 366 * 86400:                        # Telegram's "forever"
+            seconds = 0
+    by = "مدیر ناشناس" if actor.id == ANON_ADMIN else Target.of(actor).handle
+    await modlog(event.bot, ctx, event.chat.id, action, Target.of(user), by=by, seconds=seconds,
+                 extra="📱 از خود تلگرام (نه با دستور ربات)")
 
 
 @router.my_chat_member()
