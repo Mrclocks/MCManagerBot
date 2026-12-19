@@ -7,9 +7,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from aiogram.types import (InputRichBlockBlockQuotation, InputRichBlockDivider, InputRichBlockList,
-                           InputRichBlockListItem, InputRichBlockParagraph, InputRichBlockPreformatted,
-                           InputRichBlockSectionHeading)
+from aiogram.types import (InputRichBlockBlockQuotation, InputRichBlockDivider, InputRichBlockParagraph,
+                           InputRichBlockPreformatted, InputRichBlockSectionHeading)
 
 from ..core.htmlutil import esc
 from .render import to_rich
@@ -132,21 +131,24 @@ def _block_html(b: Block) -> str:
     return inline_html(b.text)
 
 
-def to_html(text: str) -> str:
-    """A blank line between sections; a heading sits right on its text and the steps of a list stay together."""
+def _join_flow(blocks: list[Block]) -> str:
+    """Blocks as one piece of HTML: a blank line between every part; the steps of one list stay on their own lines."""
     out: list[str] = []
     prev: Block | None = None
-    for b in parse(text):
+    for b in blocks:
         piece = _block_html(b)
         if not piece:
             prev = b
             continue
         if out:
-            tight = prev is not None and (prev.kind == "h" or (prev.kind == b.kind == "step"))
-            out.append("\n" if tight else "\n\n")
+            out.append("\n" if prev is not None and prev.kind == b.kind == "step" else "\n\n")
         out.append(piece)
         prev = b
     return "".join(out).strip()
+
+
+def to_html(text: str) -> str:
+    return _join_flow(parse(text))
 
 
 # ---- rich message ------------------------------------------------------------------------------------------------
@@ -155,22 +157,30 @@ def _para(html_text: str) -> InputRichBlockParagraph:
 
 
 def to_blocks(text: str) -> list[Any]:
+    """Headings, tips and code are blocks of their own; the text between them (sentences, steps, bullets) is ONE
+    paragraph with blank lines inside, because Telegram draws consecutive rich paragraphs with no gap between them."""
     out: list[Any] = []
+    flow: list[Block] = []
+
+    def flush() -> None:
+        if flow:
+            html = _join_flow(flow)
+            if html:
+                out.append(_para(html))
+            flow.clear()
+
     for b in parse(text):
+        if b.kind in ("p", "step", "bullets"):
+            flow.append(b)
+            continue
+        flush()
         if b.kind == "h":
             out.append(InputRichBlockSectionHeading(text=to_rich(inline_html(b.text)) or "…", size=3))
-        elif b.kind == "step":
-            out.append(_para(f"{keycap(b.num)} {inline_html(b.text)}"))
-        elif b.kind == "bullets":
-            out.append(InputRichBlockList(items=[InputRichBlockListItem(blocks=[_para(inline_html(x))])
-                                                 for x in b.items]))
         elif b.kind == "quote":
             out.append(InputRichBlockBlockQuotation(blocks=[_para(inline_html(b.text.strip()))]))
         elif b.kind == "code":
             out.append(InputRichBlockPreformatted(text=b.text or " ", language=b.lang or None))
-        elif b.kind == "hr":
-            if out and not isinstance(out[-1], InputRichBlockDivider):
-                out.append(InputRichBlockDivider())
-        else:
-            out.append(_para(inline_html(b.text)))
+        elif b.kind == "hr" and out and not isinstance(out[-1], InputRichBlockDivider):
+            out.append(InputRichBlockDivider())
+    flush()
     return out

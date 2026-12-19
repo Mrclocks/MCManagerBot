@@ -10,13 +10,13 @@ import time
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
-from ...ai import budget, crypto, docs, providers
+from ...ai import brief, budget, crypto, docs, providers
 from ...ai.answer import DEFAULT_RULES, answer
 from ...ai.providers import MODEL_ID_RE, PROVIDERS, ProviderError, normalize_base_url
 from ...context import AppContext
-from ...core.htmlutil import esc, join_fit, preview
+from ...core.htmlutil import cut_text, esc, join_fit, preview
 from ...core.perms import can
 from ...core.utils import ascii_digits
 from ...group.ai import bot_username, build_answer_content
@@ -198,8 +198,8 @@ async def cb_reset_all(cb: CallbackQuery, ctx: AppContext, role: str | None) -> 
         return await show(
             cb,
             f"♻️ <b>بازنشانی تنظیمات هوش مصنوعی</b>\n\n"
-            f"همه‌ی تنظیمات هوش مصنوعی (روشن/خاموش، مدل‌های اصلی، پشتیبان، قوی و معنایی، قوانین، تنظیمات و ایندکس "
-            f"داکیومنت سراسری{cap_note}) "
+            f"همه‌ی تنظیمات هوش مصنوعی (روشن/خاموش، مدل‌های اصلی، پشتیبان، قوی، معنایی و شناسنامه، عمق فکر، قوانین، "
+            f"تنظیمات و ایندکس داکیومنت سراسری و شناسنامه‌ی پروژه{cap_note}) "
             f"به حالت پیش‌فرض برمی‌گردد تا از اول تنظیم کنید.\n\n"
             f"<i>یادداشت‌های 📝، تاریخچه‌ی سؤال‌ها و اتصال‌ها و کلیدهای API ثبت‌شده حفظ می‌شوند؛ برای حذف آن‌ها به «🔌 اتصال‌ها» بروید.</i>",
             kb([ab("✅ بله، بازنشانی شود", "adm:ai:rstok"), ab("↩️ نه", "adm:ai")]),
@@ -208,6 +208,11 @@ async def cb_reset_all(cb: CallbackQuery, ctx: AppContext, role: str | None) -> 
     await ctx.settings.set("ai_main", None)
     await ctx.settings.set("ai_backup", None)
     await ctx.settings.set("ai_strong", None)
+    await ctx.settings.set("ai_brief_model", None)
+    await ctx.settings.set("ai_brief_on", True)
+    await ctx.settings.set("ai_brief_extra", {})
+    await ctx.settings.set("ai_effort", "low")
+    await ctx.settings.set("ai_effort_strong", "high")
     await _set_embed(ctx, None, cb.from_user.id)
     await ctx.settings.set("ai_rules", "")
     await docs.clear_docs(ctx)
@@ -230,7 +235,13 @@ ROLES = {
     "e": ("ai_embed", "🧬 جستجوی معنایی", "🧬 <b>انتخاب مدل embedding</b>\n<i>اختیاری: با یک مدل embedding (اتصال‌های "
                                          "سازگار با OpenAI) سؤال فارسی، کد و داکیومنت انگلیسی را هم پیدا می‌کند. "
                                          "بعد از انتخاب، با به‌روزرسانی بعدی داکیومنت بردارها ساخته می‌شوند.</i>"),
+    "k": ("ai_brief_model", "🗺 شناسنامه", "🗺 <b>انتخاب مدل شناسنامه‌ی پروژه</b>\n<i>اختیاری: این مدل یک بار کل کد را "
+                                          "می‌خواند، برای هر فایل خلاصه می‌نویسد و شناسنامه‌ی پروژه را می‌سازد (بعد فقط "
+                                          "فایل‌های تغییرکرده). اگر انتخاب نشود، مدل قوی و بعد مدل اصلی این کار را "
+                                          "می‌کنند.</i>"),
 }
+EFFORTS = {"low": "⚡️ کم", "medium": "⚖️ متوسط", "high": "🧠 زیاد"}
+_EFFORT_KEYS = {"m": ("ai_effort", "low"), "s": ("ai_effort_strong", "high")}
 
 
 async def switch_screen(event, ctx: AppContext) -> None:
@@ -244,13 +255,28 @@ async def switch_screen(event, ctx: AppContext) -> None:
     lines += [f"{name}: <b>{esc(lbl[w])}</b>" for w, (_, name, _) in ROLES.items()]
     if ctx.settings.get("ai_main") and ctx.settings.get("ai_main") == ctx.settings.get("ai_backup"):
         lines += ["", "⚠️ مدل اصلی و پشتیبان یکی هستند؛ بهتر است یک مدل دیگر برای پشتیبان بگذارید."]
+    eff = {w: EFFORTS.get(ctx.settings.get(k) or d, EFFORTS[d]) for w, (k, d) in _EFFORT_KEYS.items()}
+    lines += ["", f"🤔 عمق فکر Claude — اصلی و پشتیبان: <b>{eff['m']}</b> · قوی: <b>{eff['s']}</b>",
+              "<i>کم = جواب سریع و ارزان؛ زیاد = دقیق‌تر ولی کندتر (فقط روی مدل‌های Claude اثر دارد).</i>"]
     rows = [[ab(f"{name}: {lbl[w]}"[:48], f"adm:ai:sw:{w}")] for w, (_, name, _) in ROLES.items()]
+    rows.append([ab(f"🤔 فکر اصلی: {eff['m']}", "adm:ai:ef:m"), ab(f"🤔 فکر قوی: {eff['s']}", "adm:ai:ef:s")])
     rows.append([ab("🔙 بازگشت", "adm:ai")])
     await show(event, "\n".join(lines), kb(*rows))
 
 
 @router.callback_query(F.data == "adm:ai:sw")
 async def cb_switch(cb: CallbackQuery, ctx: AppContext) -> None:
+    await switch_screen(cb, ctx)
+
+
+@router.callback_query(F.data.regexp(r"^adm:ai:ef:(m|s)$"))
+async def cb_effort(cb: CallbackQuery, ctx: AppContext) -> None:
+    key, default = _EFFORT_KEYS[cb.data.rsplit(":", 1)[1]]
+    order = list(EFFORTS)
+    cur = ctx.settings.get(key) or default
+    nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else default
+    await history.set_bot(ctx, key, nxt)
+    await ctx.audit(cb.from_user.id, "setting", f"{key}={nxt}")
     await switch_screen(cb, ctx)
 
 
@@ -304,7 +330,7 @@ async def role_models_screen(event, ctx: AppContext, which: str, page: int = 0) 
     await show(event, "\n".join(lines), kb(*rows))
 
 
-@router.callback_query(F.data.regexp(r"^adm:ai:sw:(m|b|s|e)(:p\d+)?$"))
+@router.callback_query(F.data.regexp(r"^adm:ai:sw:(m|b|s|e|k)(:p\d+)?$"))
 async def cb_role_models(cb: CallbackQuery, ctx: AppContext) -> None:
     parts = cb.data.split(":")
     which = parts[3]
@@ -340,7 +366,7 @@ async def _set_embed(ctx: AppContext, mid: int | None, uid: int) -> None:
     await ctx.audit(uid, "ai_model", f"ai_embed={mid}")
 
 
-@router.callback_query(F.data.regexp(r"^adm:ai:pk:(m|b|s|e):\d+$"))
+@router.callback_query(F.data.regexp(r"^adm:ai:pk:(m|b|s|e|k):\d+$"))
 async def cb_pick_model(cb: CallbackQuery, ctx: AppContext, role: str | None) -> None:
     _, _, _, which, mid_s = cb.data.split(":")
     mid = int(mid_s)
@@ -655,7 +681,7 @@ async def cb_conn_action(cb: CallbackQuery, ctx: AppContext, state: FSMContext) 
     if ctx.settings.get("ai_main") in mids:
         await ctx.settings.set("ai_main", None)
         await ctx.settings.set("ai_on", False)
-    for key in ("ai_backup", "ai_strong"):
+    for key in ("ai_backup", "ai_strong", "ai_brief_model"):
         if ctx.settings.get(key) in mids:
             await ctx.settings.set(key, None)
     if ctx.settings.get("ai_embed") in mids:
@@ -801,6 +827,16 @@ async def docs_screen(event, ctx: AppContext, src: str = "") -> None:
     ]
     if docs.is_running(ctx, src):
         lines.append("⏳ <b>در حال ایندکس در پس‌زمینه…</b>")
+    bst = await brief.status(ctx, src)
+    if not brief.enabled(ctx):
+        lines.append("🗺 شناسنامه‌ی پروژه: ⚪️ خاموش")
+    elif bst["ts"]:
+        lines.append(f"🗺 شناسنامه‌ی پروژه: ~{bst['tokens']:,} توکن · {bst['summaries']}/{bst['files']} فایل خلاصه شده")
+    elif bst["files"]:
+        lines.append("🗺 شناسنامه‌ی پروژه: هنوز ساخته نشده")
+    code_tokens = await brief.source_tokens(ctx, src)
+    if code_tokens and code_tokens <= brief.FULL_CODE_TOKENS:
+        lines.append("📖 حالت کل کد: پروژه کوچک است و برای مدل‌های Claude کل کد یکجا (با کش) فرستاده می‌شود.")
     if st.get("sha") and not str(st["sha"]).startswith("site:"):
         lines.append(f"🔖 کامیت: <code>{esc(st['sha'][:8])}</code>")
     if st.get("checked"):
@@ -816,6 +852,7 @@ async def docs_screen(event, ctx: AppContext, src: str = "") -> None:
         rows.append([ab(f"💻 کدها: {'🟢' if inc_code else '⚪️'}", _kb_cb(src, "code")),
                      ab(f"🏷 نسخه‌ها/issueها: {'🟢' if gh_extra else '⚪️'}", _kb_cb(src, "ghx"))])
         rows.append([ab("🚷 مسیرهای حذف‌شده", _kb_cb(src, "exc")), ab("🔗 الگوی لینک سایت", _kb_cb(src, "url"))])
+    rows.append([ab("🗺 شناسنامه‌ی پروژه", _kb_cb(src, "bf"))])
     rows.append([ab("🔄 به‌روزرسانی الان", _kb_cb(src, "sync")), ab("🗑 حذف داکیومنت", _kb_cb(src, "del"))])
     rows.append([ab("🔙 بازگشت", "adm:ai:gr" if src else "adm:ai")])
     await show(event, "\n".join(lines), kb(*rows))
@@ -880,6 +917,92 @@ async def cb_docs_pick_repo(cb: CallbackQuery, ctx: AppContext) -> None:
         return await cb.answer("ریپو پیدا نشد.", show_alert=True)
     await _set_repo(ctx, src, r["full_name"], cb.from_user.id)
     await docs_screen(cb, ctx, src)
+
+
+async def brief_screen(event, ctx: AppContext, src: str = "") -> None:
+    st = await brief.status(ctx, src)
+    on = brief.enabled(ctx)
+    extra = brief.extra_of(ctx, src)
+    lines = [
+        "🗺 <b>شناسنامه‌ی پروژه</b>",
+        "<i>ربات یک بار کل کد را می‌خواند، برای هر فایل یک خلاصه‌ی فارسی می‌نویسد (قابل جستجو) و از روی آن‌ها یک "
+        "شناسنامه‌ی کامل می‌سازد (معرفی، قابلیت‌ها، مسیر منوها، دستورها و تنظیمات). شناسنامه در هر سؤال جلوی مدل "
+        "است، پس دیگر لازم نیست برای هر جواب کل کد را بگردد. با هر به‌روزرسانی فقط فایل‌های تغییرکرده دوباره خلاصه "
+        "می‌شوند.</i>",
+        "",
+        f"وضعیت: {'🟢 روشن' if on else '⚪️ خاموش'}",
+        f"🧾 خلاصه‌ی فایل‌ها: <b>{st['summaries']}</b> از <b>{st['files']}</b>",
+        (f"📄 شناسنامه: ~<b>{st['tokens']:,}</b> توکن · ساخته‌شده {ago(st['ts'])} پیش" if st["ts"]
+         else "📄 شناسنامه: هنوز ساخته نشده"),
+        f"🧠 مدل سازنده: <b>{esc(await _model_display(ctx, ctx.settings.get('ai_brief_model')))}</b>"
+        + ("" if ctx.settings.get("ai_brief_model") else " <i>(پیش‌فرض: مدل قوی، بعد اصلی)</i>"),
+        f"✍️ توضیح تکمیلی مدیر: {'ثبت شده' if extra else '—'}",
+    ]
+    if brief.is_running(ctx, src):
+        lines.append("⏳ <b>در حال ساخت در پس‌زمینه…</b>")
+    text = await brief.get(ctx, src)
+    if text:
+        lines += ["", "<b>پیش‌نمایش:</b>", f"<blockquote expandable>{esc(cut_text(text, 900))}</blockquote>"]
+    rows = [
+        [ab("🔄 ساخت دوباره", _kb_cb(src, "bfr")), ab("♻️ از اول (همه‌ی فایل‌ها)", _kb_cb(src, "bff"))],
+        [ab("✍️ توضیح تکمیلی", _kb_cb(src, "bfx")), ab("📥 متن کامل", _kb_cb(src, "bfd"))],
+        [ab(f"{'⏸ خاموش' if on else '▶️ روشن'}", _kb_cb(src, "bft")), ab("🗺 مدل سازنده", "adm:ai:sw:k")],
+        [ab("🔙 بازگشت", _kb_cb(src))],
+    ]
+    await show(event, "\n".join(lines), kb(*rows))
+
+
+@router.callback_query(F.data.regexp(_KB_RE + r":(bf|bfr|bff|bft|bfx|bfd)$"))
+async def cb_brief(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
+    src = _kb_src(cb.data)
+    act = cb.data.rsplit(":", 1)[1]
+    if act == "bft":
+        val = not brief.enabled(ctx)
+        await history.set_bot(ctx, "ai_brief_on", val)
+        await ctx.audit(cb.from_user.id, "setting", f"ai_brief_on={val}")
+        await docs.clear_cache(ctx)
+    elif act == "bfx":
+        cur = brief.extra_of(ctx, src)
+        return await ask(cb, state, "ai_brief_extra",
+                         "✍️ توضیح تکمیلی شناسنامه را بفرستید (حداکثر ۴۰۰۰ کاراکتر؛ یا <code>-</code> برای حذف).\n"
+                         "<i>هر چیزی که مدل باید درباره‌ی کل پروژه بداند و در کد پیدا نمی‌شود (مثلاً هدف پروژه، "
+                         "قوانین پشتیبانی، اصطلاحات). این متن بر شناسنامه‌ی خودکار مقدم است.</i>",
+                         _kb_cb(src, "bf"), current=esc(cur) or None, src=src)
+    elif act == "bfd":
+        text = await brief.get(ctx, src)
+        sums = await brief.summaries(ctx, src)
+        if not text and not sums:
+            return await cb.answer("هنوز شناسنامه‌ای ساخته نشده.", show_alert=True)
+        body = text + ("\n\n---\n\n# خلاصه‌ی فایل‌ها\n\n" if sums else "") + "\n\n".join(
+            f"### {p}\n{v[1]}" for p, v in sorted(sums.items()))
+        await cb.bot.send_document(cb.from_user.id, BufferedInputFile(body.encode(), "project-brief.md"),
+                                   caption="🗺 شناسنامه‌ی پروژه")
+        return await cb.answer()
+    elif act in ("bfr", "bff"):
+        if not brief.enabled(ctx):
+            return await cb.answer("⚠️ ابتدا شناسنامه را روشن کنید.", show_alert=True)
+        if not (await brief.status(ctx, src))["files"]:
+            return await cb.answer("⚠️ ابتدا داکیومنت را ایندکس کنید.", show_alert=True)
+        bot, chat_id = cb.bot, cb.from_user.id
+
+        async def done(warn: str) -> None:
+            await send(bot, chat_id, esc(warn) if warn else "✅ شناسنامه‌ی پروژه ساخته شد.", kind="notice", ttl=60)
+
+        if docs.is_running(ctx, src) or not brief.start_rebuild(ctx, src, full=act == "bff", on_done=done):
+            return await cb.answer("⏳ ایندکس یا ساخت شناسنامه از قبل در حال اجراست.", show_alert=True)
+        await ctx.audit(cb.from_user.id, "ai_brief", f"{src or 'global'} {act}")
+        await cb.answer("⏳ ساخت شناسنامه در پس‌زمینه شروع شد؛ وقتی تمام شود خبر می‌دهم.", show_alert=True)
+    await brief_screen(cb, ctx, src)
+
+
+@on_input("ai_brief_extra")
+async def in_brief_extra(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    src = d.get("src", "")
+    raw = (msg.text or "").strip()
+    await brief.set_extra(ctx, src, "" if raw == "-" else raw)
+    await docs.clear_cache(ctx)
+    await ctx.audit(msg.from_user.id, "ai_brief", f"{src or 'global'} extra")
+    await brief_screen(msg, ctx, src)
 
 
 _KB_PROMPTS = {
@@ -1226,7 +1349,8 @@ async def cb_test(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
 def _usage_line(res) -> str:
     u = res.usage
     cache = f" · کش +{u.cache_write}/⚡{u.cache_read}" if (u.cache_write or u.cache_read) else ""
-    return f"توکن‌ها: ورودی {u.tok_in} · خروجی {u.tok_out}{cache} · هزینه: <b>${res.cost:.6f}</b>"
+    rounds = f" · 🔁 {res.rounds} فراخوانی مدل" if getattr(res, "rounds", 0) else ""
+    return f"توکن‌ها: ورودی {u.tok_in} · خروجی {u.tok_out}{cache}{rounds} · هزینه: <b>${res.cost:.6f}</b>"
 
 
 @on_input("ai_test")
@@ -1337,6 +1461,7 @@ async def cb_log_item(cb: CallbackQuery, ctx: AppContext) -> None:
         f"🗂 <b>سؤال #{r['id']}</b> · {ago(r['ts'])} پیش · {where}",
         f"مدل: <b>{esc(r['model'] or '—')}</b> · {r['ms']} ms · ${r['cost_micro'] / 1e6:.5f}"
         f"{' · ⚡ از کش' if r['cached'] else ''} · 👍 {r['up']} · 👎 {r['down']}",
+        f"🔁 فراخوانی مدل: <b>{r['rounds']}</b> · ⚡ توکن خوانده‌شده از کش: <b>{r['cache_read']:,}</b>",
         "",
         f"❓ <b>سؤال:</b>\n{esc(preview(r['question'], 600))}",
         "",

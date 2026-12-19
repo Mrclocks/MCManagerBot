@@ -610,6 +610,11 @@ MIGRATIONS: list[str] = [
     );
     ALTER TABLE ai_answers ADD COLUMN asker INTEGER NOT NULL DEFAULT 0;
     """,
+    # ---- 22: AI log: model calls per question and prompt-cache reads ----------------------------------------------
+    """
+    ALTER TABLE ai_log ADD COLUMN rounds INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ai_log ADD COLUMN cache_read INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 # Schema for the separate rebuildable AI documentation/code search cache (`ai_index.db`), kept outside the main bot DB
@@ -642,6 +647,22 @@ AI_INDEX_MIGRATIONS: list[str] = [
         source      TEXT NOT NULL DEFAULT '',
         ts          INTEGER NOT NULL,
         payload     TEXT NOT NULL
+    );
+    """,
+    # 3: project brief (per-file summaries + the brief built from them)
+    """
+    CREATE TABLE ai_file_summaries (
+        source      TEXT NOT NULL,
+        path        TEXT NOT NULL,
+        sha         TEXT NOT NULL,
+        summary     TEXT NOT NULL,
+        ts          INTEGER NOT NULL,
+        PRIMARY KEY (source, path)
+    );
+    CREATE TABLE ai_brief (
+        source      TEXT PRIMARY KEY,
+        text        TEXT NOT NULL,
+        ts          INTEGER NOT NULL
     );
     """,
 ]
