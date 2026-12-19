@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from ..core.htmlutil import TEXT_LIMIT
 from ..core.textnorm import norm
-from . import budget, crypto, docs, providers, repo as local_repo
+from . import brief as project_brief, budget, crypto, docs, providers, repo as local_repo
 from .providers import ProviderError, ToolCall, Usage
 
 if TYPE_CHECKING:
@@ -35,7 +35,9 @@ DEFAULT_RULES = (
 _RULES_HEAD = (
     "تو دستیار فنی و پشتیبانی همین پروژه هستی و به کد و داکیومنت آن کاملاً مسلطی. "
     "بخش‌های <section> متن واقعی فایل‌های ریپو، صفحات داکیومنت، نسخه‌ها/issueهای گیت‌هاب و یادداشت‌های مدیر (📝) هستند "
-    "و <repo_map> فهرست همه‌ی فایل‌ها و توابع پروژه است.\n"
+    "و <repo_map> فهرست همه‌ی فایل‌ها و توابع پروژه است. <project_brief> شناسنامه‌ی کامل پروژه (معرفی، قابلیت‌ها، "
+    "مسیر منوها، دستورها و تنظیمات) است که از روی کل کد ساخته شده: اول از آن استفاده کن و اگر جزئیات بیشتری لازم "
+    "بود سراغ بخش‌ها و ابزارها برو؛ «توضیح تکمیلی مدیر» داخل آن مثل یادداشت 📝 مدیر است.\n"
     "اصول:\n"
     "1. پاسخ را از روی همین کد و داکیومنت بساز. خواندن و تحلیل کد مجاز و مطلوب است: اگر رفتاری در کد پیاده شده، "
     "آن را از روی کد توضیح بده حتی اگر در داکیومنت نوشته نشده باشد. چیزی که در پروژه نیست را از خودت نساز. "
@@ -102,6 +104,7 @@ TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+_CLAUDE_PROVIDERS = {k for k, v in providers.PROVIDERS.items() if v.kind == "anthropic"}
 MAX_TOOL_ROUNDS = 2          # SEARCH / READ_FILE rounds before the model must answer (each round = one model call)
 MAX_TOOL_CALLS = 5           # tool calls honoured per round (asked for together, run in parallel)
 ANSWER_CHAR_LIMIT = TEXT_LIMIT - 500             # leaves room for the footer / heading of a rich message
@@ -133,6 +136,7 @@ class AnswerResult:
     escalated: bool = False
     source: str = ""
     log_id: int | None = None
+    rounds: int = 0                                        # model calls spent on this question (all models)
 
 
 # ---- parsing -----------------------------------------------------------------------------------------------------
@@ -251,6 +255,13 @@ def _add_usage(a: Usage, b: Usage) -> None:
     a.cache_read += b.cache_read
 
 
+def _effort_for(ctx: AppContext, role: str) -> str | None:
+    """Thinking effort for a role: quick for the main / backup model, deep for the strong one (panel-adjustable)."""
+    key = "ai_effort_strong" if role == "strong" else "ai_effort"
+    val = str(ctx.settings.get(key) or "")
+    return val if val in providers.EFFORT_LEVELS else None
+
+
 # ---- tools ---------------------------------------------------------------------------------------------------------
 @dataclass
 class _Run:
@@ -258,6 +269,7 @@ class _Run:
     shown: set[int]
     usage: Usage = field(default_factory=lambda: Usage(0, 0))
     trace: list[str] = field(default_factory=list)
+    rounds: int = 0
 
 
 async def _run_tools(ctx: AppContext, source: str, calls: list[ToolCall], run: _Run) -> list[str]:
@@ -303,7 +315,7 @@ async def _run_tool(ctx: AppContext, source: str, call: ToolCall, run: _Run,
 
 async def _converse(ctx: AppContext, c_row, m_row, api_key: str, admin_rules: str, cached_prefix: str,
                     user_text: str, images: list[tuple[str, str]], source: str, run: _Run, *,
-                    native: bool, on_progress: Progress | None) -> providers.Reply:
+                    native: bool, on_progress: Progress | None, effort: str | None = None) -> providers.Reply:
     """Ask the model; let it search / read files for up to MAX_TOOL_ROUNDS rounds before the final answer."""
     system = f"{FIXED_RULES if native else FIXED_RULES_TEXT}\n\nقوانین و لحن مدیر پروژه:\n{admin_rules}"
     messages: list[dict[str, Any]] = [{"role": "user", "text": user_text, "images": images}]
@@ -315,8 +327,9 @@ async def _converse(ctx: AppContext, c_row, m_row, api_key: str, admin_rules: st
         reply = await providers.chat(
             c_row, m_row["model"], system, cached_prefix, messages,
             tools=TOOLS if native else None, tool_choice_none=last and native and rnd > 0,
-            api_key=api_key, db=ctx.db,
+            api_key=api_key, db=ctx.db, effort=effort, cache_ttl="1h",
         )
+        run.rounds += 1
         _add_usage(run.usage, reply.usage)
         if reply.refused or last:
             return reply
@@ -374,11 +387,11 @@ LOG_KEEP_DAYS = 90
 async def _log(ctx: AppContext, chat_id: int, user_id: int, question: str, res: AnswerResult) -> int:
     log_id = await ctx.db.execute(
         "INSERT INTO ai_log(ts, chat_id, user_id, question, answer, found, model, ms, tok_in, tok_out, cost_micro, "
-        "trace, sections, error, cached) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "trace, sections, error, cached, rounds, cache_read) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (int(time.time()), chat_id, user_id, question[:2000], res.text[:4000], int(res.found), res.model_label[:100],
          res.ms, res.usage.tok_in, res.usage.tok_out, int(round(res.cost * 1_000_000)),
          json.dumps(res.trace, ensure_ascii=False), json.dumps(res.retrieved[:20], ensure_ascii=False),
-         (res.error or "")[:300], int(res.cached)),
+         (res.error or "")[:300], int(res.cached), res.rounds, res.usage.cache_read),
     )
     if log_id and log_id % 200 == 0:
         await ctx.db.execute("DELETE FROM ai_log WHERE ts<?", (int(time.time()) - LOG_KEEP_DAYS * 86400,))
@@ -445,15 +458,21 @@ async def answer(
 
     admin_rules = (ctx.settings.get("ai_rules") or "").strip() or DEFAULT_RULES
     repo_map = local_repo.load_repo_map(ctx.config, source).strip()
-    sections, is_whole_docs = await docs.retrieve_sections(ctx, f"{question}\n{context}".strip(), source)
+    brief_text = (await project_brief.get(ctx, source)).strip()
+    whole_limit = project_brief.FULL_CODE_TOKENS if queue[0][2]["provider"] in _CLAUDE_PROVIDERS \
+        else docs.SMALL_DOCS_TOKENS               # Claude caches a big prefix cheaply: send a small codebase whole
+    sections, is_whole_docs = await docs.retrieve_sections(ctx, f"{question}\n{context}".strip(), source,
+                                                           whole_limit=whole_limit)
     prefix_parts: list[str] = []
+    if brief_text:
+        prefix_parts.append(f"<project_brief>\n{brief_text}\n</project_brief>")
     if repo_map:
         prefix_parts.append(f"<repo_map>\n{repo_map}\n</repo_map>")
     user_parts: list[str] = []
     if sections:
         formatted = docs.format_sections(sections)
         (prefix_parts if is_whole_docs else user_parts).append(formatted)   # whole docs stay in the cached prefix
-    elif not repo_map:
+    elif not repo_map and not brief_text:
         prefix_parts.append("(هنوز داکیومنت یا کدی ایندکس نشده است.)")
     cached_prefix = "\n\n".join(prefix_parts)
     user_parts.append(f"<question>{(question or '').replace('<', '&lt;').replace('>', '&gt;')}</question>")
@@ -469,6 +488,7 @@ async def answer(
     not_found: AnswerResult | None = None
     total = Usage(0, 0)
     total_cost = 0.0
+    rounds = 0
 
     while queue:
         role, m_row, c_row = queue.pop(0)
@@ -491,7 +511,8 @@ async def answer(
         for _ in range(3):                       # tools / images refused -> retry the same model without them
             try:
                 reply = await _converse(ctx, c_row, m_row, api_key, admin_rules, cached_prefix, user_text, imgs,
-                                        source, run, native=native, on_progress=on_progress)
+                                        source, run, native=native, on_progress=on_progress,
+                                        effort=_effort_for(ctx, role))
                 break
             except ProviderError as e:
                 if e.kind == "tools_unsupported" and native:
@@ -506,6 +527,7 @@ async def answer(
         cost = budget.compute_cost_usd(run.usage, m_row["price_in"], m_row["price_out"])
         _add_usage(total, run.usage)
         total_cost += cost
+        rounds += run.rounds
         if reply is None:
             assert err is not None
             last_err = err.fa()
@@ -528,7 +550,7 @@ async def answer(
             section_ids=await _source_ids(ctx, raw_ids, run.shown) if found else [],
             found=found and bool(ans_text), model_label=label, usage=total, cost=total_cost,
             used_backup=role == "backup", trace=run.trace, retrieved=retrieved, source=source,
-            escalated=role == "strong",
+            escalated=role == "strong", rounds=rounds,
         )
         if not res.found and role != "strong" and strong_m is not None and strong_c is not None \
                 and strong_m["id"] not in seen_models:
@@ -541,11 +563,12 @@ async def answer(
         return await _finish(res)
 
     if not_found is not None:                 # the strong model failed: the first "not found" stands
-        not_found.usage, not_found.cost = total, total_cost
+        not_found.usage, not_found.cost, not_found.rounds = total, total_cost, rounds
         return await _finish(not_found)
     if unpriced_blocked and last_err == "unpriced_cap":
-        return await _finish(AnswerResult(error="budget", usage=total, cost=total_cost))
+        return await _finish(AnswerResult(error="budget", usage=total, cost=total_cost, rounds=rounds))
     err_text = last_err or "خطای نامشخص در پاسخ‌دهی هوش مصنوعی"
     await budget.notify_both_failed(bot, ctx, err_text)
-    return await _finish(AnswerResult(error=err_text, usage=total, cost=total_cost, retrieved=retrieved))
+    return await _finish(AnswerResult(error=err_text, usage=total, cost=total_cost, retrieved=retrieved,
+                                      rounds=rounds))
 

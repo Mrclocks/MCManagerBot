@@ -11,7 +11,7 @@ from conftest import OWNER
 from test_ai import FakeAnthropicHub, _connect_claude, _seed_doc_section
 from test_groups import ADMIN, GROUP, MEMBER, calls, gmsg, say, setup_group
 
-from mcmanagerbot.ai import answer as ai_answer, docs, providers, repo as local_repo, vectors
+from mcmanagerbot.ai import answer as ai_answer, brief, docs, providers, repo as local_repo, vectors
 from mcmanagerbot.group import ai as group_ai
 from mcmanagerbot.group.common import groups
 from mcmanagerbot.handlers.admin import ai_ui, tickets_ui
@@ -383,6 +383,7 @@ async def test_group_answer_is_sent_as_structured_rich_message(h, monkeypatch):
 
 
 async def test_tool_calls_of_a_round_run_together_without_duplicates(h, monkeypatch):
+    monkeypatch.setattr(brief, "FULL_CODE_TOKENS", docs.SMALL_DOCS_TOKENS)
     hub, _ = await _ready(h, monkeypatch)
     for i in range(30):                                   # big enough that retrieval does not send everything
         await h.ctx.ai_db.execute(

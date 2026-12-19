@@ -46,6 +46,11 @@ DEFAULTS: dict[str, Any] = {
     "ai_backup": None,          # ai_models.id
     "ai_strong": None,          # ai_models.id: second try when the answer is not found (optional)
     "ai_embed": None,           # ai_models.id: embedding model for semantic search (optional)
+    "ai_brief_model": None,     # ai_models.id: writes the project brief (default: strong, then main model)
+    "ai_brief_on": True,        # put the project brief (built once from the whole code) in every prompt
+    "ai_brief_extra": {},       # admin addendum to the brief, per source ("_" = global)
+    "ai_effort": "low",         # Claude thinking effort for the main / backup model
+    "ai_effort_strong": "high", # ... and for the strong model
     "ai_rules": "",             # owner/admin free-text rules ("" = built-in default text)
     "ai_day_usd": 1.0,          # daily cap, USD (0 = no AI at all)
     "ai_month_usd": 10.0,

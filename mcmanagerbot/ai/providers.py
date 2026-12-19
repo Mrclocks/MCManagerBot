@@ -604,9 +604,12 @@ async def chat(
     max_tokens: int = 3000,
     timeout: float | None = None,
     db=None,
+    effort: str | None = None,
+    cache_ttl: str | None = None,
 ) -> Reply:
     """Run one model turn. Raises ProviderError ('tools_unsupported' / 'images_unsupported' when the provider refuses
-    those, so the caller can fall back)."""
+    those, so the caller can fall back). `effort` (low/medium/high) sets how long Claude thinks before answering;
+    `cache_ttl` "1h" keeps the cached system prefix for an hour (sparse group questions outlive the 5-minute default)."""
     provider = conn_row["provider"]
     pdef = PROVIDERS.get(provider)
     kind = pdef.kind if pdef else "openai"
@@ -618,14 +621,14 @@ async def chat(
     if kind == "anthropic":
         client = _anthropic_client(_anthropic_kwargs(conn_row, api_key, opts, timeout=timeout))
         use_cache = bool(opts.get("cache", True))
-        # No effort hint by default: "low" made answers shallow. An explicit opts["effort_level"] still applies.
-        effort_level = str(opts.get("effort_level") or "")
+        effort_level = str(effort or opts.get("effort_level") or "")
         use_effort = bool(opts.get("effort", True)) and effort_level in EFFORT_LEVELS
+        use_ttl = cache_ttl == "1h" and bool(opts.get("cache_ttl", True))
 
         async def _call():
             sys_block: dict[str, Any] = {"type": "text", "text": full_system}
             if use_cache:
-                sys_block["cache_control"] = {"type": "ephemeral"}
+                sys_block["cache_control"] = {"type": "ephemeral", "ttl": "1h"} if use_ttl else {"type": "ephemeral"}
             kw: dict[str, Any] = {
                 "model": model,
                 "max_tokens": max_tokens,
@@ -642,7 +645,7 @@ async def chat(
             return await client.messages.create(**kw)
 
         resp = None
-        for _ in range(3):
+        for _ in range(4):                    # ttl, cache_control and effort may each be refused once
             try:
                 resp = await _call()
                 break
@@ -650,6 +653,10 @@ async def chat(
                 err = _map_anthropic_error(e)
                 if err.kind == "bad_request" and err.status == 400:
                     msg_lower = str(e).lower()
+                    if use_cache and use_ttl and "ttl" in msg_lower:
+                        use_ttl = False
+                        await _remember(db, conn_id, opts, cache_ttl=False)
+                        continue
                     if use_cache and "cache_control" in msg_lower:
                         use_cache = False
                         await _remember(db, conn_id, opts, cache=False)

@@ -57,7 +57,7 @@ _SKIP_EXTS = (
 DEFAULT_CFG: dict[str, Any] = {"repo": "", "branch": "", "path": "docs", "url": "", "site": "",
                                "include_code": True, "gh_extra": True}
 DEFAULT_STATE: dict[str, Any] = {"sha": "", "checked": 0, "error": "", "files": 0, "sections": 0, "tokens": 0}
-RESERVED = ("note:", "gh:")          # paths that are not repo/site files (kept apart when a repo is re-indexed)
+RESERVED = ("note:", "gh:", "sum:")  # paths that are not repo/site files (kept apart when a repo is re-indexed)
 
 _LAST_SCHED_RUN: dict[tuple[int, str], float] = {}
 _LOCKS: dict[str, asyncio.Lock] = {}
@@ -372,6 +372,8 @@ async def clear_docs(ctx: AppContext, source: str = "") -> None:
     await ctx.ai_db.execute("DELETE FROM ai_sections WHERE source=?", (source,))
     await clear_cache(ctx, source)
     local_repo.clear_local_clone(ctx.config, source)
+    from . import brief
+    await brief.clear(ctx, source)
     if source:
         allc = dict(ctx.settings.get("ai_group_docs") or {})
         allc.pop(source, None)
@@ -908,6 +910,24 @@ async def add_note(ctx: AppContext, *, source: str, question: str, answer: str, 
     return nid
 
 
+async def _index_summaries(ctx: AppContext, source: str) -> int:
+    """The project brief's per-file summaries, searchable in Persian (`sum:<path>`)."""
+    from . import brief
+    items = await brief.summaries(ctx, source)
+
+    async def load(paths: list[str]) -> Loaded:
+        return {p: [("", f"🗺 {p[4:]}", f"خلاصه‌ی فایل `{p[4:]}`:\n{items[p[4:]][1]}", "")] for p in paths}
+
+    return await _apply_index(ctx, source, "sum:", {f"sum:{p}": v[0] for p, v in items.items()}, load)
+
+
+async def index_summaries(ctx: AppContext, source: str = "") -> None:
+    """Re-index the summaries after a brief rebuild (caller holds the source's lock)."""
+    if await _index_summaries(ctx, source):
+        await _rebuild_fts(ctx.ai_db)
+        await clear_cache(ctx, source)
+
+
 async def sync_notes(ctx: AppContext, source: str = "") -> None:
     """Re-index a source's notes right after one is added, edited or removed."""
     async with _lock(source):
@@ -952,6 +972,10 @@ async def _sync_source(ctx: AppContext, source: str, *, force: bool) -> dict[str
             head, writes, warn = await _index_site(ctx, source, site, force=force)
             warns.append(warn)
         writes += await _index_notes(ctx, source, force=force)
+        from . import brief
+        warn, _ = await brief.refresh(ctx, source)
+        warns.append(warn)
+        writes += await _index_summaries(ctx, source)
     except _SyncError as e:
         state.update(checked=now, error=str(e))
         await set_state(ctx, source, state)
@@ -974,7 +998,7 @@ async def _sync_source(ctx: AppContext, source: str, *, force: bool) -> dict[str
 
     row = await ctx.ai_db.fetchone(
         "SELECT COUNT(DISTINCT path) AS f, COUNT(*) AS s, COALESCE(SUM(tokens), 0) AS t FROM ai_sections "
-        "WHERE source=? AND path NOT LIKE 'note:%'", (source,))
+        "WHERE source=? AND path NOT LIKE 'note:%' AND path NOT LIKE 'sum:%'", (source,))
     if not row["s"]:
         warns.append("⚠️ فایل یا صفحه‌ی قابل ایندکس پیدا نشد.")
     new_state = {"sha": head, "checked": now, "error": "\n".join(w for w in warns if w),
@@ -1010,15 +1034,17 @@ def start_sync(ctx: AppContext, source: str = "", *, force: bool = False,
 
 
 async def wait_syncs() -> None:
-    """Wait for every background sync (shutdown / tests)."""
-    tasks = [t for t in _RUNNING.values() if not t.done()]
+    """Wait for every background sync and brief rebuild (shutdown / tests)."""
+    from . import brief
+    tasks = [t for t in (*_RUNNING.values(), *brief._RUNNING.values()) if not t.done()]
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def stop_syncs() -> None:
     """Cancel running background syncs (shutdown: a long crawl must not hold the bot up)."""
-    tasks = [t for t in _RUNNING.values() if not t.done()]
+    from . import brief
+    tasks = [t for t in (*_RUNNING.values(), *brief._RUNNING.values()) if not t.done()]
     for t in tasks:
         t.cancel()
     if tasks:
@@ -1287,12 +1313,18 @@ async def search_sections(ctx: AppContext, query: str, *, source: str = "", excl
     return _cap_sections(ranked, max_sections, max_tokens)
 
 
-async def retrieve_sections(ctx: AppContext, query: str, source: str = "") -> tuple[list[dict[str, Any]], bool]:
-    """Return (sections, is_whole_docs) for the prompt: matching admin notes first, then the best sections."""
+async def retrieve_sections(ctx: AppContext, query: str, source: str = "", *,
+                            whole_limit: int = SMALL_DOCS_TOKENS) -> tuple[list[dict[str, Any]], bool]:
+    """Return (sections, is_whole_docs) for the prompt: matching admin notes first, then the best sections.
+
+    A source of at most `whole_limit` tokens is sent whole (the brief's file summaries are left out then: the files
+    themselves are there)."""
     flt, args = _source_filter(source)
-    total = int(await ctx.ai_db.scalar(f"SELECT COALESCE(SUM(s.tokens), 0) FROM ai_sections s WHERE {flt}", args, 0) or 0)
-    if total <= SMALL_DOCS_TOKENS:
-        rows = await ctx.ai_db.fetchall(f"SELECT {_COLS} FROM ai_sections s WHERE {flt} "
+    flt_raw = f"{flt} AND s.path NOT LIKE 'sum:%'"
+    total = int(await ctx.ai_db.scalar(f"SELECT COALESCE(SUM(s.tokens), 0) FROM ai_sections s WHERE {flt_raw}",
+                                       args, 0) or 0)
+    if total <= whole_limit:
+        rows = await ctx.ai_db.fetchall(f"SELECT {_COLS} FROM ai_sections s WHERE {flt_raw} "
                                         "ORDER BY s.path LIKE 'note:%' DESC, s.path, s.id", args)     # notes first
         return [dict(r) for r in rows], True
     words = _expand_query(query)

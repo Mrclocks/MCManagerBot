@@ -1169,6 +1169,8 @@ def test_openai_reasoning_output_is_stripped_and_budgeted(monkeypatch):
 
 
 async def test_search_round_then_answer_with_doc_only_buttons(h, monkeypatch):
+    from mcmanagerbot.ai import brief
+    monkeypatch.setattr(brief, "FULL_CODE_TOKENS", docs.SMALL_DOCS_TOKENS)   # test the search path, not whole-code
     await setup_group(h)
     hub = FakeAnthropicHub()
     _, m = await _connect_claude(h, monkeypatch, hub)
@@ -1211,7 +1213,7 @@ async def test_search_round_then_answer_with_doc_only_buttons(h, monkeypatch):
     assert hub.requests[0]["tools"][0]["name"] == "search"              # native tool calling
     second = json.dumps(hub.requests[1]["messages"], ensure_ascii=False)
     assert "tool_result" in second and "def check_member" in second
-    assert "output_config" not in hub.requests[0]          # no "low effort" hint by default
+    assert hub.requests[0]["output_config"] == {"effort": "low"}       # quick thinking for the main model by default
     rc = _rich_str(calls(h, "SendRichMessage")[-1])
     assert "باید کانال را در پنل تنظیم کنید" in rc
     assert "example.com/join" in rc                        # the doc section the model cited
