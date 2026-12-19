@@ -28,7 +28,7 @@ SUB_DEFAULTS: dict[str, Any] = {
     "ignore_bots": True,              # leave out what bots do (dependabot, renovate...)
     "ignore_people": [],              # GitHub logins left out
     "skip_drafts": True,              # a draft PR is announced when it becomes ready for review
-    "prerelease": True,               # announce pre-releases too
+    "prerelease": True,               # releases: True = all · False = stable only · "only" = pre-releases only
     "skip_pr_push": True,             # leave out pushes that only merge a pull request (the PR is announced already)
     "tpl": {},                        # event -> this connection's own text
 }
@@ -104,12 +104,14 @@ def wants(conf: dict, ev: Event, default_branch: str) -> str | None:
             return None
         if need and not have & set(need):
             return None
-    if conf["ignore_bots"] and ev.bot:
-        return None
+    if conf["ignore_bots"] and ev.bot and kind not in ("release", "star"):
+        return None                       # a release published by CI (github-actions) is still a release
     ignored = {p.lower() for p in conf["ignore_people"]}
     if ignored and any(p.lower() in ignored for p in ev.people if p):
         return None
-    if key == "release" and ev.prerelease and not conf["prerelease"]:
+    if key == "release" and ev.prerelease and conf["prerelease"] is False:
+        return None
+    if key == "release" and not ev.prerelease and conf["prerelease"] == "only":
         return None
     if key == "push" and ev.from_pr and conf["skip_pr_push"]:
         return None

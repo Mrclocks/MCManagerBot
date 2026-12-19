@@ -392,6 +392,7 @@ async def test_many_events_at_once_end_in_one_summary(h, fake):
     await poll(h)
     msgs = group_msgs(h)
     assert len(msgs) == 8 and "و <b>5</b> رویداد دیگر" in msgs[-1]["text"]
+    assert "PR 12" in msgs[-2]["text"] and not any("PR 1<" in m["text"] or "PR 5<" in m["text"] for m in msgs)
 
 
 async def test_topic_quiet_hours_rich_and_own_text(h, fake):
@@ -673,3 +674,59 @@ async def test_edit_mode_uses_the_new_message_when_the_first_is_gone(h, fake):
     await poll(h)
     new_id = await h.ctx.db.scalar("SELECT message_id FROM gh_msgs WHERE sub_id=? AND item='pr:5'", (sid,))
     assert new_id and new_id != first_id
+
+
+def release(rid, tag, minute, *, pre=False, login="github-actions[bot]", user_type="Bot", assets=()):
+    return {"id": rid, "name": tag, "tag_name": tag, "draft": False, "prerelease": pre, "published_at": t(minute),
+            "html_url": f"https://github.com/{FULL}/releases/tag/{tag}", "author": {"login": login, "type": user_type},
+            "body": "notes", "assets": [{"name": n, "browser_download_url": f"https://github.com/{FULL}/d/{n}",
+                                         "size": 3 * 1048576} for n in assets]}
+
+
+async def test_dev_release_by_ci_bot_is_announced_with_its_files(h, fake):
+    await ready(h, fake, events={"release": "on", "pr_opened": "on"})      # ignore_bots is on by default
+    await poll(h)
+    fake.releases = [release(1, "v2.0-dev.1", 10, pre=True, assets=("app.apk", "app.zip"))]
+    fake.pulls = [pr(5, created=11, login="dependabot[bot]", user_type="Bot")]
+    await poll(h)
+    [m] = group_msgs(h)                                                  # the bot's PR is still left out
+    assert "v2.0-dev.1" in m["text"] and "پیش‌انتشار" in m["text"]
+    assert "app.apk" in m["text"] and "3.0MB" in m["text"] and "github-actions" not in m["text"]
+
+
+async def test_rolling_dev_release_republished_and_promotion_are_announced(h, fake):
+    await ready(h, fake, events={"release": "on"})
+    fake.releases = [release(1, "dev", 5, pre=True)]
+    await poll(h)                                                        # first look: only remembered
+    assert group_msgs(h) == []
+    fake.releases = [release(1, "dev", 20, pre=True)]                    # the same release published again
+    await poll(h)
+    assert len(group_msgs(h)) == 1
+    fake.releases = [{**release(1, "dev", 20, pre=True), "body": "edited notes"}]   # only edited: not news
+    await poll(h)
+    assert group_msgs(h) == []
+    fake.releases = [release(1, "dev", 20, pre=False)]                   # promoted to a stable release
+    await poll(h)
+    [m] = group_msgs(h)
+    assert "پایدار" in m["text"] and "پیش‌انتشار (Pre-release)" not in m["text"]
+    fake.releases = [release(1, "dev", 20, pre=True)]                    # marked pre-release again: silent
+    await poll(h)
+    assert group_msgs(h) == []
+
+
+async def test_release_filter_only_prereleases_and_old_states(h, fake):
+    sid = await ready(h, fake, events={"release": "on"}, prerelease="only")
+    fake.releases = [release(1, "v1.0", 5)]
+    await poll(h)
+    await h.ctx.db.execute("UPDATE gh_items SET state='published' WHERE kind='release'")   # an older version's state
+    fake.releases = [release(1, "v1.0", 5), release(2, "v1.1", 20), release(3, "v1.2-dev", 21, pre=True)]
+    await poll(h)
+    [m] = group_msgs(h)
+    assert "v1.2-dev" in m["text"]
+    assert await h.ctx.db.scalar("SELECT state FROM gh_items WHERE kind='release' AND key='1'") == f"{t(5)}|v1.0|0"
+
+    await h.press(f"adm:ghf:{sid}:a", uid=OWNER)
+    await h.press(f"adm:ghf:{sid}:a:pre", uid=OWNER)
+    assert conf_of(await h.ctx.db.fetchone("SELECT * FROM gh_subs WHERE id=?", (sid,)))["prerelease"] is True
+    await h.press(f"adm:ghf:{sid}:a:pre", uid=OWNER)
+    assert conf_of(await h.ctx.db.fetchone("SELECT * FROM gh_subs WHERE id=?", (sid,)))["prerelease"] is False

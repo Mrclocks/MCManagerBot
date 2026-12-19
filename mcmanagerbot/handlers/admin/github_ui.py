@@ -642,7 +642,9 @@ async def cb_event(cb: CallbackQuery, ctx: AppContext) -> None:
 
 
 # ---- filters ------------------------------------------------------------------------------------------------------------------
-FILTER_TOGGLES = {"bots": "ignore_bots", "drafts": "skip_drafts", "pre": "prerelease", "prpush": "skip_pr_push"}
+FILTER_TOGGLES = {"bots": "ignore_bots", "drafts": "skip_drafts", "prpush": "skip_pr_push"}
+PRERELEASE_FA = {True: "همه (پایدار و پیش‌انتشار)", False: "فقط نسخه‌های پایدار", "only": "فقط پیش‌انتشار (dev / beta)"}
+PRERELEASE_NEXT = {True: False, False: "only", "only": True}
 LIST_FIELDS = {
     "branches": ("🌿 برانچ‌ها", "نام برانچ‌ها را بفرستید؛ چند مورد را با ویرگول یا خط جدا کنید. <code>*</code> یعنی هر چیزی، "
                  "مثلاً <code>main، release/*</code>.\nبرای برگشت به پیش‌فرض (فقط برانچ اصلی)، یک نقطه «.» بفرستید."),
@@ -667,14 +669,17 @@ async def filters_screen(event, ctx: AppContext, sid: int, origin: str) -> None:
             [ab(f"🤖 کارهای ربات‌ها: {'اعلام نشود' if conf['ignore_bots'] else 'اعلام شود'}", f"{base}:bots")],
             [ab(f"🙈 افراد نادیده: {'، '.join(conf['ignore_people']) or 'ندارد'}"[:60], f"{base}:people")],
             [ab(f"📝 PR پیش‌نویس: {'وقتی آماده‌ی بررسی شد' if conf['skip_drafts'] else 'همان موقع'}", f"{base}:drafts")],
-            [ab(f"🧪 پیش‌انتشار (Pre-release): {'اعلام شود' if conf['prerelease'] else 'اعلام نشود'}", f"{base}:pre")],
+            [ab(f"🚀 Releaseها: {PRERELEASE_FA.get(conf['prerelease'], PRERELEASE_FA[True])}", f"{base}:pre")],
             [ab(f"🔀 Push حاصل از مرج PR: {'اعلام نشود' if conf['skip_pr_push'] else 'اعلام شود'}", f"{base}:prpush")],
             [ab("🔙 بازگشت", f"adm:ghs:{sid}:{origin}")]]
     text = ("🔎 <b>فیلترها</b> — فقط رویدادهایی که از این فیلترها رد شوند اعلام می‌شوند.\n\n"
             "• <b>🌿 برانچ‌ها</b>: Push و CI فقط روی این برانچ‌ها (پیش‌فرض: فقط برانچ اصلی). برای PRها یعنی برانچ مقصد "
             "(پیش‌فرض: همه).\n"
             "• <b>🏷 لیبل‌ها</b>: PR و Issue فقط با این لیبل‌ها؛ <code>!wip</code> یعنی هرگز با این لیبل.\n"
-            "• <b>🤖 ربات‌ها</b>: کارهای dependabot، renovate و ربات‌های دیگر.\n"
+            "• <b>🤖 ربات‌ها</b>: کارهای dependabot، renovate و ربات‌های دیگر (Releaseی که CI مثل github-actions منتشر "
+            "می‌کند همیشه اعلام می‌شود).\n"
+            "• <b>🚀 Releaseها</b>: همه، فقط نسخه‌های پایدار، یا فقط پیش‌انتشارها (مثلاً یک گروه جدا برای نسخه‌های dev). "
+            "پیش‌انتشاری که بعداً پایدار شود دوباره اعلام می‌شود.\n"
             "• <b>📝 PR پیش‌نویس</b>: PR پیش‌نویس (Draft) همان موقع اعلام شود یا وقتی آماده‌ی بررسی شد.\n"
             "• <b>🔀 Push حاصل از مرج PR</b>: کامیت‌هایی که با مرج یک PR آمده‌اند (خود PR جدا اعلام می‌شود).")
     await show(event, text, kb(*rows))
@@ -699,8 +704,12 @@ async def cb_filter(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> No
         current = "، ".join(conf[LIST_KEY[field]])
         return await ask(cb, state, "gh_filter", f"{title}\n{hint}", f"adm:ghf:{sid}:{origin}",
                          current=esc(current) if current else None, sid=sid, origin=origin, field=field)
-    key = FILTER_TOGGLES[field]
-    conf[key] = not conf[key]
+    if field == "pre":
+        key = "prerelease"
+        conf[key] = PRERELEASE_NEXT.get(conf[key], False)
+    else:
+        key = FILTER_TOGGLES[field]
+        conf[key] = not conf[key]
     await save_conf(ctx, sid, conf)
     await ctx.audit(cb.from_user.id, "github_sub", f"{sid} {key}={conf[key]}")
     await filters_screen(cb, ctx, sid, origin)
