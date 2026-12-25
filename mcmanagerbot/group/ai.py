@@ -171,9 +171,11 @@ async def _serve(
     image_msgs: tuple[Message | None, ...] = (),
     asker: int | None = None,
 ) -> None:
+    """`asker`: whose question it is, when someone else asked the bot about it (`/ask` as a reply). The limits always
+    count for whoever used the bot; the answer (follow-ups, support button) belongs to the asker."""
     conf = await groups(ctx).conf(msg.chat.id)
     is_adm = await sender_is_admin(msg)
-    uid = asker if asker is not None else (msg.from_user.id if (msg.from_user and msg.sender_chat is None) else 0)
+    uid = msg.from_user.id if (msg.from_user and msg.sender_chat is None) else 0
 
     if not is_adm and uid:
         cd = int(conf.get("ai_cooldown") or 0)
@@ -196,7 +198,8 @@ async def _serve(
     typing = asyncio.create_task(_keep_typing(msg.bot, msg.chat.id, thread_id))
     try:
         await _answer_and_send(msg, ctx, question=question, context=context, reply_to=reply_to, thread_id=thread_id,
-                               prev_turns=prev_turns, image_msgs=image_msgs, uid=uid, conf=conf)
+                               prev_turns=prev_turns, image_msgs=image_msgs, uid=uid,
+                               owner=uid if asker is None else asker, conf=conf)
     finally:
         typing.cancel()
 
@@ -214,7 +217,7 @@ async def _keep_typing(bot: Bot, chat_id: int, thread_id: int | None) -> None:
 
 async def _answer_and_send(msg: Message, ctx: AppContext, *, question: str, context: str, reply_to: int,
                            thread_id: int | None, prev_turns: list[tuple[str, str]] | None,
-                           image_msgs: tuple[Message | None, ...], uid: int, conf: dict) -> None:
+                           image_msgs: tuple[Message | None, ...], uid: int, owner: int, conf: dict) -> None:
     images = await _images_of(msg.bot, *image_msgs) if image_msgs and conf.get("ai_vision", True) else []
     progress: list[int] = []
 
@@ -227,7 +230,7 @@ async def _answer_and_send(msg: Message, ctx: AppContext, *, question: str, cont
     res = await answer(msg.bot, ctx, chat_id=msg.chat.id, user_id=uid, question=question, context=context,
                        images=images, on_progress=on_progress)
     uname = await bot_username(msg.bot)
-    content = await build_answer_content(ctx, uname, res, user_id=uid, chat_id=msg.chat.id, question=question)
+    content = await build_answer_content(ctx, uname, res, user_id=owner, chat_id=msg.chat.id, question=question)
     sent = await deliver(msg.bot, ctx, msg.chat.id, content, reply_to=reply_to, thread_id=thread_id)
     if progress:                              # removed after the answer is up, so the chat never looks empty
         try:
@@ -235,7 +238,7 @@ async def _answer_and_send(msg: Message, ctx: AppContext, *, question: str, cont
         except TelegramAPIError:
             pass
     if sent is not None:
-        await _record_answer(ctx, msg.chat.id, sent.message_id, uid)
+        await _record_answer(ctx, msg.chat.id, sent.message_id, owner)
         await set_log_message(ctx, res.log_id, sent.message_id)
         if res.found and res.text:
             turns = list(prev_turns or []) + [(question[:400], res.text[:600])]

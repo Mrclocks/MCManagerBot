@@ -87,6 +87,7 @@ class Usage:
     tok_out: int
     cache_write: int = 0
     cache_read: int = 0
+    cache_write_1h: int = 0          # the part of `cache_write` kept for an hour (it costs more)
 
 
 @dataclass
@@ -101,6 +102,7 @@ class Reply:
     text: str
     usage: Usage
     refused: bool = False
+    truncated: bool = False          # stopped at the length limit: the end is missing
     model: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
 
@@ -680,6 +682,9 @@ async def chat(
             cache_write=int(getattr(u, "cache_creation_input_tokens", 0) or 0),
             cache_read=int(getattr(u, "cache_read_input_tokens", 0) or 0),
         )
+        by_ttl = getattr(u, "cache_creation", None)      # (a gateway may leave the details out)
+        usage.cache_write_1h = int(getattr(by_ttl, "ephemeral_1h_input_tokens", 0) or 0) if by_ttl is not None else \
+            (usage.cache_write if use_cache and use_ttl else 0)
         resp_model = str(getattr(resp, "model", "") or "")
         if resp_model and not _norm_model_id(resp_model).startswith(_norm_model_id(model)):
             if db is not None and conn_id:
@@ -697,7 +702,8 @@ async def chat(
                 args = getattr(block, "input", None)
                 calls.append(ToolCall(str(getattr(block, "id", "")), str(getattr(block, "name", "")),
                                       args if isinstance(args, dict) else {}))
-        return Reply(text=strip_reasoning("".join(parts)), usage=usage, model=resp_model, tool_calls=calls)
+        return Reply(text=strip_reasoning("".join(parts)), usage=usage, model=resp_model, tool_calls=calls,
+                     truncated=getattr(resp, "stop_reason", None) == "max_tokens")
 
     # OpenAI-compatible HTTP
     url = _effective_url(conn_row)
@@ -750,7 +756,8 @@ async def chat(
         except ValueError:
             args = {}
         calls.append(ToolCall(str(tc.get("id") or ""), str(fn.get("name") or ""), args if isinstance(args, dict) else {}))
-    return Reply(text=strip_reasoning(str(content)), usage=usage, model=resp_model, tool_calls=calls)
+    return Reply(text=strip_reasoning(str(content)), usage=usage, model=resp_model, tool_calls=calls,
+                 truncated=choice.get("finish_reason") == "length")
 
 
 async def embed(conn_row, model: str, texts: list[str], *, api_key: str = "") -> tuple[list[list[float]], int]:

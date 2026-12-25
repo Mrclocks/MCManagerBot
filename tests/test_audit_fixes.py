@@ -31,11 +31,13 @@ def _clean_group_caches():
 
 def test_parse_number_keeps_decimal_commas_and_rejects_non_finite():
     assert parse_number("0,125") == 0.125
-    assert parse_number("1,500") == 1.5
+    assert parse_number("1,500") == parse_number("۱٬۵۰۰") == 1500      # three digits after a comma: thousands
     assert parse_number("12,5") == 12.5
     assert parse_number("۱۲٫۵") == 12.5
     assert parse_number("12.5") == 12.5
-    assert parse_number("1,000,000") is None
+    assert parse_number("1,000,000") == 1_000_000
+    assert parse_number("1,500.50") == 1500.5
+    assert parse_number("1,50,000") is None
     assert parse_number("inf") is None
     assert parse_number("nan") is None
     assert parse_number("-5") is None

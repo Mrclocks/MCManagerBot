@@ -199,7 +199,7 @@ pytest
 | ⚠️ اخطار | `/warn` `/unwarn` `/warns` `/resetwarns` `/setwarnlimit 3` `/setwarnmode ban\|mute\|kick\|tban 1d\|tmute 2h` — زیر هر اخطار دکمه‌ی «حذف اخطار» برای مدیران |
 | 🧹 پیام‌ها | `/del` `/purge` (از پیام ریپلای‌شده تا دستور) `/pin` `/unpin` `/unpinall` |
 | 👋 ورود و خروج | `/welcome on\|off` `/setwelcome` `/resetwelcome` `/cleanwelcome` `/goodbye` `/setgoodbye` `/cleanservice` — شورت‌کدها: `{first}` `{last}` `{fullname}` `{username}` `{mention}` `{id}` `{chatname}` `{count}` |
-| 🤖 کپچا | `/captcha on\|off` `/captcha 5m` — عضو جدید تا دکمه‌ی «من ربات نیستم» را نزند بی‌صداست و بعد از مهلت حذف می‌شود |
+| 🤖 کپچا | `/captcha on\|off` `/captcha 5m` — عضو جدید تا جواب یک جمع ساده را نزند بی‌صداست و بعد از مهلت حذف می‌شود |
 | 📜 قوانین | `/rules` `/setrules` `/clearrules` |
 | ⚡️ پاسخ سریع | `/save نام متن` (کلید `#نام`) · `/filter کلمه پاسخ` (`"چند کلمه"` با گیومه؛ یا ریپلای روی رسانه) · `/get` `/notes` `/stop` `/stopall` — همه در پنل هم قابل ساخت و ویرایش‌اند |
 | 🔐 قفل | `/lock` `/unlock` `/locks` — `link` `forward` `photo` `video` `gif` `sticker` `voice` `videonote` `audio` `document` `media` `poll` `contact` `location` `game` `inline` `mention` `bots` `channel` (پیام با هویت کانال) `english` `emoji` `text` `all` — لینک‌های مجاز: `/allowlink @کانال دامنه` `/rmallowlink` `/allowlinks` |

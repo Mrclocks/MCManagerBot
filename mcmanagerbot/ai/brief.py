@@ -16,7 +16,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
-from . import budget, crypto, providers
+from . import budget, models, providers
 from .providers import ProviderError
 
 if TYPE_CHECKING:
@@ -29,6 +29,9 @@ BATCH_CHARS = 60000            # file text per summarization call
 MAX_FILES_PER_RUN = 400        # the rest follow on the next syncs
 SUMMARY_MAX_TOKENS = 6000
 BRIEF_MAX_TOKENS = 10000
+MAX_TRIES = 3                  # a file the model gave no summary for is asked again on this many syncs
+NO_SUMMARY = "(خلاصه‌ای ساخته نشد)"
+RETRY_BRIEF = 3600             # seconds before a brief that could not be built is tried again by itself
 BRIEF_INPUT_CHARS = 200000     # summaries fed to the brief call
 FULL_CODE_TOKENS = 100_000     # a source this small is sent whole to Claude (cached) instead of searched
 _SKIP = ("note:", "gh:", "sum:")
@@ -87,7 +90,8 @@ async def get(ctx: AppContext, source: str) -> str:
 
 async def status(ctx: AppContext, source: str) -> dict[str, Any]:
     row = await ctx.ai_db.fetchone("SELECT text, ts FROM ai_brief WHERE source=?", (source,))
-    n = await ctx.ai_db.scalar("SELECT COUNT(*) FROM ai_file_summaries WHERE source=?", (source,), 0)
+    n = await ctx.ai_db.scalar("SELECT COUNT(*) FROM ai_file_summaries WHERE source=? AND summary<>?",
+                               (source, NO_SUMMARY), 0)
     total = await ctx.ai_db.scalar(
         "SELECT COUNT(DISTINCT path) FROM ai_sections WHERE source=? AND path NOT LIKE 'note:%' "
         "AND path NOT LIKE 'gh:%' AND path NOT LIKE 'sum:%'", (source,), 0)
@@ -111,28 +115,25 @@ async def clear(ctx: AppContext, source: str) -> None:
 # ---- model -------------------------------------------------------------------------------------------------------
 async def _model(ctx: AppContext) -> tuple[Any, Any, str] | None:
     for key in ("ai_brief_model", "ai_strong", "ai_main"):
-        mid = ctx.settings.get(key)
-        if not mid:
-            continue
-        m = await ctx.db.fetchone("SELECT * FROM ai_models WHERE id=?", (mid,))
-        c = await ctx.db.fetchone("SELECT * FROM ai_conns WHERE id=?", (m["conn_id"],)) if m else None
-        if m is None or c is None or c["status"] == "rekey":
-            continue
-        k = crypto.decrypt(ctx.config, c["key_enc"]) if c["key_enc"] else ""
-        if k is None:
-            continue
-        return m, c, k
+        found = await models.usable(ctx, ctx.settings.get(key))
+        if found is not None:
+            return found
     return None
 
 
-async def _ask(ctx: AppContext, loaded, system: str, text: str, max_tokens: int) -> str:
+async def _affordable(ctx: AppContext, m) -> bool:
+    return await budget.check_usd_budget(ctx) and await budget.check_unpriced_budget(ctx, m)
+
+
+async def _ask(ctx: AppContext, loaded, system: str, text: str, max_tokens: int) -> tuple[str, bool]:
+    """(the reply, whether it was cut at the length limit)"""
     m, c, key = loaded
     reply = await providers.chat(c, m["model"], system, "", [{"role": "user", "text": text}], api_key=key,
                                  max_tokens=max_tokens, timeout=300.0, db=ctx.db, effort="medium")
     cost = budget.compute_cost_usd(reply.usage, m["price_in"], m["price_out"])
     await budget.record_usage(None, ctx, chat_id=0, user_id=0, model_id=m["id"], usage=reply.usage, cost_usd=cost,
                               count_question=False)
-    return reply.text
+    return reply.text, reply.truncated
 
 
 # ---- summaries ---------------------------------------------------------------------------------------------------
@@ -211,47 +212,66 @@ async def refresh(ctx: AppContext, source: str, *, rebuild: bool = False) -> tup
     have = {r["path"]: r["sha"] for r in await ctx.ai_db.fetchall(
         "SELECT path, sha FROM ai_file_summaries WHERE source=?", (source,))}
     stale = [p for p in have if p not in files]
+    tries = {p: int(s.partition("#")[2] or 0) for p, s in have.items()}      # "sha#2": two replies without a summary
     todo = [p for p, (sha, _) in sorted(files.items()) if have.get(p) != sha][:MAX_FILES_PER_RUN]
     if stale:
         await ctx.ai_db.batch([("DELETE FROM ai_file_summaries WHERE source=? AND path=?", (source, p)) for p in stale])
     warn = ""
     done = 0
     for batch in _batches(todo, files):
-        if not await budget.check_usd_budget(ctx):
+        if not await _affordable(ctx, loaded[0]):
             warn = "⚠️ سقف هزینه پر است؛ ساخت شناسنامه‌ی پروژه نیمه‌کاره ماند (بعداً ادامه پیدا می‌کند)."
             break
         text = "\n\n".join(f'<file path="{p}">\n{files[p][1]}\n</file>' for p in batch)
         try:
-            raw = await _ask(ctx, loaded, SUMMARY_SYSTEM, text, SUMMARY_MAX_TOKENS)
+            raw, cut = await _ask(ctx, loaded, SUMMARY_SYSTEM, text, SUMMARY_MAX_TOKENS)
         except ProviderError as e:
             log.warning("file summaries failed: %s", e)
             warn = f"⚠️ ساخت شناسنامه‌ی پروژه ناموفق بود: {e.fa()}"
             break
         got = _parse_summaries(raw, batch)
+        if cut and len(got) > 1:                          # the last one is not complete: asked again
+            got.pop(next(reversed(got)))
         now = int(time.time())
-        await ctx.ai_db.batch([
-            ("INSERT OR REPLACE INTO ai_file_summaries(source, path, sha, summary, ts) VALUES(?,?,?,?,?)",
-             (source, p, files[p][0], got.get(p) or "(خلاصه‌ای ساخته نشد)", now)) for p in batch
-        ])
-        done += len(batch)
+        rows = []
+        for p in batch:
+            sha, n = files[p][0], tries.get(p, 0) + 1 if have.get(p, "").startswith(files[p][0]) else 1
+            if p not in got and n < MAX_TRIES:
+                sha = f"{sha}#{n}"
+            rows.append(("INSERT OR REPLACE INTO ai_file_summaries(source, path, sha, summary, ts) VALUES(?,?,?,?,?)",
+                         (source, p, sha, got.get(p) or NO_SUMMARY, now)))
+        await ctx.ai_db.batch(rows)
+        done += len(got)
     changed = bool(stale or done)
-    has_brief = await ctx.ai_db.fetchone("SELECT 1 FROM ai_brief WHERE source=?", (source,))
-    if (changed or rebuild or not has_brief) and not warn:
+    # older than a summary: building it failed (or was put off) the last time
+    built = await ctx.ai_db.scalar("SELECT ts FROM ai_brief WHERE source=?", (source,), 0)
+    newest = await ctx.ai_db.scalar("SELECT MAX(ts) FROM ai_file_summaries WHERE source=? AND summary<>?",
+                                    (source, NO_SUMMARY), 0) or 0
+    key = (id(ctx), source)
+    waited = time.monotonic() - _FAILED.get(key, -1e9) >= RETRY_BRIEF
+    if (changed or rebuild or (newest > built and waited)) and not warn:
         warn = await _build_brief(ctx, source, loaded)
+        if warn:
+            _FAILED[key] = time.monotonic()
+        else:
+            _FAILED.pop(key, None)
     return warn, changed
 
 
+_FAILED: dict[tuple[int, str], float] = {}          # source -> when building its brief last failed
+
+
 async def _build_brief(ctx: AppContext, source: str, loaded) -> str:
-    rows = await ctx.ai_db.fetchall("SELECT path, summary FROM ai_file_summaries WHERE source=? ORDER BY path",
-                                    (source,))
+    rows = await ctx.ai_db.fetchall("SELECT path, summary FROM ai_file_summaries WHERE source=? AND summary<>? "
+                                    "ORDER BY path", (source, NO_SUMMARY))
     if not rows:
         return ""
-    if not await budget.check_usd_budget(ctx):
+    if not await _affordable(ctx, loaded[0]):
         return "⚠️ سقف هزینه پر است؛ شناسنامه‌ی پروژه به‌روز نشد."
     per = max(200, BRIEF_INPUT_CHARS // len(rows))
     text = "\n\n".join(f"### {r['path']}\n{r['summary'][:per]}" for r in rows)
     try:
-        raw = await _ask(ctx, loaded, BRIEF_SYSTEM, text, BRIEF_MAX_TOKENS)
+        raw, _ = await _ask(ctx, loaded, BRIEF_SYSTEM, text, BRIEF_MAX_TOKENS)
     except ProviderError as e:
         log.warning("project brief failed: %s", e)
         return f"⚠️ ساخت شناسنامه‌ی پروژه ناموفق بود: {e.fa()}"
@@ -259,12 +279,14 @@ async def _build_brief(ctx: AppContext, source: str, loaded) -> str:
     if brief:
         await ctx.ai_db.execute("INSERT OR REPLACE INTO ai_brief(source, text, ts) VALUES(?,?,?)",
                                 (source, brief, int(time.time())))
-    return ""
+        return ""
+    return "⚠️ مدل برای شناسنامه‌ی پروژه متنی برنگرداند؛ بعداً دوباره امتحان می‌شود."
 
 
 async def summaries(ctx: AppContext, source: str) -> dict[str, tuple[str, str]]:
     """{path: (sha, summary)} for indexing as `sum:<path>` sections."""
-    rows = await ctx.ai_db.fetchall("SELECT path, sha, summary FROM ai_file_summaries WHERE source=?", (source,))
+    rows = await ctx.ai_db.fetchall("SELECT path, sha, summary FROM ai_file_summaries WHERE source=? AND summary<>?",
+                                    (source, NO_SUMMARY))
     return {r["path"]: (r["sha"], r["summary"]) for r in rows}
 
 

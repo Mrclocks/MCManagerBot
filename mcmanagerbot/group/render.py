@@ -6,6 +6,7 @@ becomes the plain emoji, an ephemeral message that can't be delivered becomes an
 disappears by itself."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass, field
@@ -13,7 +14,7 @@ from html.parser import HTMLParser
 from typing import TYPE_CHECKING, Any
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import (CopyTextButton, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup,
                            InputMediaAnimation, InputMediaPhoto, InputMediaVideo, InputRichBlockAnimation,
                            InputRichBlockButtons, InputRichBlockFooter, InputRichBlockParagraph, InputRichBlockPhoto,
@@ -270,6 +271,9 @@ async def _simple(bot: Bot, chat_id: int, c: Content, kw: dict) -> Message:
         raise
 
 
+MAX_WAIT = 30                        # the longest pause Telegram may ask for before a message is given up
+
+
 async def deliver(bot: Bot, ctx: "AppContext", chat_id: int, c: Content, *, reply_to: int | None = None,
                   thread_id: int | None = None, only_user: int | None = None, fallback_ttl: int = 60,
                   errors: list[str] | None = None, warnings: list[str] | None = None,
@@ -298,13 +302,22 @@ async def deliver(bot: Bot, ctx: "AppContext", chat_id: int, c: Content, *, repl
                                     + str(getattr(e, "message", e))[:250])
         return await _simple(bot, chat_id, c, {**kw, **extra})
 
+    async def patient(extra: dict) -> Message:
+        try:
+            return await attempt(extra)
+        except TelegramRetryAfter as e:            # too many messages at once: Telegram says how long to wait
+            if e.retry_after > MAX_WAIT:
+                raise
+            await asyncio.sleep(e.retry_after)
+            return await attempt(extra)
+
     if only_user:
         try:
-            return await attempt({"ephemeral_message_parameters": EphemeralMessageParameters(receiver_user_id=only_user)})
+            return await patient({"ephemeral_message_parameters": EphemeralMessageParameters(receiver_user_id=only_user)})
         except TelegramAPIError as e:
             log.info("ephemeral message in %s not possible (%s): sending an ordinary one", chat_id, e)
     try:
-        sent = await attempt({})
+        sent = await patient({})
     except TelegramAPIError as e:
         log.warning("cannot send to group %s: %s", chat_id, e)
         if errors is not None:

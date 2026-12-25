@@ -13,11 +13,12 @@ import socket
 import time
 import xml.etree.ElementTree as ET
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from urllib.parse import quote, urljoin, urlparse, urlunparse
+from urllib.request import getproxies
 
 from ..core.textnorm import norm
 from ..github.api import GitHubError
@@ -42,6 +43,9 @@ SITE_SYNC_INTERVAL = 6 * 3600        # 6 hours (website crawl)
 WEB_TIMEOUT = 20.0
 WEB_USER_AGENT = "MCManagerBot-DocsIndexer/1.0"
 GH_ISSUE_PAGES = 2                   # closed issues indexed: up to 2 pages x 50 most recently updated
+MAX_PAGE_BYTES = 1024 * 1024          # of one web page
+CRAWL_PARALLEL = 4                   # pages fetched at the same time
+INDEX_RULES = 2                      # raised when which files may be indexed changes: everything is checked again
 LOCAL_CLONE = True                   # use a local git clone when git is installed (tests switch it off)
 
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*#*\s*$")
@@ -88,12 +92,50 @@ async def host_is_public(host: str) -> bool:
     return bool(addrs) and all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs)
 
 
+def _public_connector():
+    """A connector that itself refuses inner addresses: the name was checked before, but its answer can change until
+    the connection is made. (Behind a proxy the proxy resolves the name, so there is nothing to check here.)"""
+    import aiohttp
+    from aiohttp.resolver import ThreadedResolver
+
+    if getproxies().get("https"):
+        return aiohttp.TCPConnector()
+
+    class PublicResolver(ThreadedResolver):
+        async def resolve(self, host, port=0, family=socket.AF_INET):
+            hosts = await super().resolve(host, port, family)
+            good = [h for h in hosts if ipaddress.ip_address(h["host"].split("%")[0]).is_global]
+            if not good:
+                raise OSError(None, "not a public address")
+            return good
+
+    return aiohttp.TCPConnector(resolver=PublicResolver())
+
+
+def _decode(raw: bytes, charset: str | None) -> str:
+    try:
+        return raw.decode(charset or "utf-8", errors="replace")
+    except LookupError:                                # a charset Python doesn't know
+        return raw.decode("utf-8", errors="replace")
+
+
+async def read_limited(content, limit: int = MAX_PAGE_BYTES) -> bytes:
+    """The body up to `limit` bytes. (`content.read(n)` alone returns whatever has arrived so far: half a page.)"""
+    raw = bytearray()
+    async for chunk in content.iter_chunked(64 * 1024):
+        raw += chunk
+        if len(raw) >= limit:
+            break
+    return bytes(raw[:limit])
+
+
 async def aiohttp_web_fetch(url: str, timeout: float = WEB_TIMEOUT) -> WebResponse:
     import aiohttp
     try:
         headers = {"User-Agent": WEB_USER_AGENT, "Accept": "text/html,application/xhtml+xml,text/markdown,text/plain,application/xml;q=0.9,*/*;q=0.5"}
         cur = url
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout), trust_env=True) as session:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout), trust_env=True,
+                                         connector=_public_connector()) as session:
             for _ in range(4):
                 host = urlparse(cur).hostname or ""
                 if not normalize_site_url(cur) or not await host_is_public(host):
@@ -103,8 +145,8 @@ async def aiohttp_web_fetch(url: str, timeout: float = WEB_TIMEOUT) -> WebRespon
                         cur = urljoin(cur, resp.headers["location"].strip())
                         continue
                     ct = (resp.headers.get("content-type") or "").lower()
-                    raw = await resp.content.read(1024 * 1024)
-                    return WebResponse(resp.status, ct, raw.decode("utf-8", errors="replace"), cur)
+                    raw = await read_limited(resp.content)
+                    return WebResponse(resp.status, ct, _decode(raw, resp.charset), cur)
             return WebResponse(0, "", "", cur)
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
         return WebResponse(0, "", "", url)
@@ -344,20 +386,34 @@ async def ensure_fts(db) -> bool:
 
 async def _rebuild_fts(db) -> None:
     """Rebuild the search table from scratch and drop vectors / answers of sections that no longer exist."""
-    _FTS.pop(id(db), None)
-    await db.execute("DELETE FROM ai_vectors WHERE section_id NOT IN (SELECT id FROM ai_sections)")
-    if not await ensure_fts(db):
-        return
-    rows = await db.fetchall("SELECT id, title, body FROM ai_sections")
-    stmts: list[tuple[str, tuple[Any, ...]]] = [
-        ("DROP TABLE IF EXISTS ai_sections_fts", ()),
-        ("CREATE VIRTUAL TABLE ai_sections_fts USING fts5(title, body, content='')", ()),
-    ]
-    for r in rows:
-        stmts.append(("INSERT INTO ai_sections_fts(rowid, title, body) VALUES(?,?,?)",
-                      (r["id"], norm(r["title"]), norm(r["body"]))))
-    await db.batch(stmts)
+    async with db.write_lock():            # two sources at once: neither may replace the table with an older list
+        _FTS.pop(id(db), None)
+        await db.execute("DELETE FROM ai_vectors WHERE section_id NOT IN (SELECT id FROM ai_sections)")
+        if not await ensure_fts(db):
+            return
+        rows = await db.fetchall("SELECT id, title, body FROM ai_sections")
+        inserts = await asyncio.to_thread(_fts_inserts, rows)
+        await db.batch([("DROP TABLE IF EXISTS ai_sections_fts", ()),
+                        ("CREATE VIRTUAL TABLE ai_sections_fts USING fts5(title, body, content='')", ()), *inserts])
     await db.vacuum(full=False)
+
+
+def _fts_inserts(rows) -> list[tuple[str, tuple[Any, ...]]]:
+    return [("INSERT INTO ai_sections_fts(rowid, title, body) VALUES(?,?,?)",
+             (r["id"], norm(r["title"]), norm(r["body"]))) for r in rows]
+
+
+async def _extend_fts(db) -> None:
+    """Add the sections the search table doesn't have yet (one new note must not re-index a whole project). Entries of
+    deleted sections match nothing (ids are never reused); the next full rebuild drops them."""
+    async with db.write_lock():
+        await db.execute("DELETE FROM ai_vectors WHERE section_id NOT IN (SELECT id FROM ai_sections)")
+        if not await ensure_fts(db):
+            return
+        rows = await db.fetchall("SELECT id, title, body FROM ai_sections WHERE id NOT IN "
+                                 "(SELECT rowid FROM ai_sections_fts)")
+        if rows:
+            await db.batch(_fts_inserts(rows))
 
 
 async def clear_cache(ctx: AppContext, source: str | None = None) -> None:
@@ -369,24 +425,84 @@ async def clear_cache(ctx: AppContext, source: str | None = None) -> None:
 
 async def clear_docs(ctx: AppContext, source: str = "") -> None:
     """Reset a source's docs config/state and delete its indexed sections and local clone (admin notes stay)."""
+    await _stop_source(ctx, source)
+    async with _lock(source):
+        await _drop_index(ctx, source)
+        if source:
+            await _pop_group_settings(ctx, source, ("ai_group_docs", "ai_group_docs_state"))
+        else:
+            await ctx.settings.set("ai_docs", dict(DEFAULT_CFG))
+            await ctx.settings.set("ai_docs_state", dict(DEFAULT_STATE))
+        await _index_notes(ctx, source, force=True)
+        await _rebuild_fts(ctx.ai_db)
+        await ctx.ai_db.vacuum(full=True)
+
+
+async def _stop_source(ctx: AppContext, source: str) -> None:
+    """Cancel a running sync / brief rebuild of this source: it would write back what is being removed."""
+    from . import brief
+    key = (id(ctx), source)
+    tasks = [t for t in (_RUNNING.get(key), brief._RUNNING.get(key))
+             if t is not None and not t.done() and t is not asyncio.current_task()]
+    for t in tasks:
+        t.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _drop_index(ctx: AppContext, source: str) -> None:
+    from . import brief
     await ctx.ai_db.execute("DELETE FROM ai_sections WHERE source=?", (source,))
     await clear_cache(ctx, source)
-    local_repo.clear_local_clone(ctx.config, source)
-    from . import brief
+    await asyncio.to_thread(local_repo.clear_local_clone, ctx.config, source)
     await brief.clear(ctx, source)
-    if source:
-        allc = dict(ctx.settings.get("ai_group_docs") or {})
-        allc.pop(source, None)
-        await ctx.settings.set("ai_group_docs", allc)
-        alls = dict(ctx.settings.get("ai_group_docs_state") or {})
-        alls.pop(source, None)
-        await ctx.settings.set("ai_group_docs_state", alls)
-    else:
-        await ctx.settings.set("ai_docs", dict(DEFAULT_CFG))
-        await ctx.settings.set("ai_docs_state", dict(DEFAULT_STATE))
-    await _index_notes(ctx, source, force=True)
-    await _rebuild_fts(ctx.ai_db)
-    await ctx.ai_db.vacuum(full=True)
+
+
+async def _pop_group_settings(ctx: AppContext, source: str, keys: tuple[str, ...], new: str | None = None) -> None:
+    """Take a group's entry out of the per-group AI settings (`new`: it goes on under this name)."""
+    for key in keys:
+        allv = dict(ctx.settings.get(key) or {})
+        if source in allv:
+            value = allv.pop(source)
+            if new is not None:
+                allv[new] = value
+            await ctx.settings.set(key, allv)
+
+
+GROUP_SETTINGS = ("ai_group_docs", "ai_group_docs_state", "ai_brief_extra")
+
+
+async def forget_group(ctx: AppContext, chat_id: int) -> None:
+    """A group was removed for good: its own docs, notes, brief and questions go with it."""
+    source = group_source(chat_id)
+    await _stop_source(ctx, source)
+    async with _lock(source):
+        await _pop_group_settings(ctx, source, GROUP_SETTINGS)
+        await ctx.db.batch([("DELETE FROM ai_notes WHERE source=?", (source,)),
+                            ("DELETE FROM ai_log WHERE chat_id=?", (chat_id,)),
+                            ("DELETE FROM ai_handoff WHERE chat_id=?", (chat_id,))])
+        if ctx.ai_db is not None:
+            await _drop_index(ctx, source)
+            await _extend_fts(ctx.ai_db)                 # (drops the vectors of the removed sections)
+
+
+async def move_group(ctx: AppContext, old: int, new: int) -> None:
+    """A group became a supergroup (new id): its own docs, notes, brief and usage move with it."""
+    src, dst = group_source(old), group_source(new)
+    await _stop_source(ctx, src)
+    async with _lock(src):
+        await _pop_group_settings(ctx, src, GROUP_SETTINGS, new=dst)
+        await ctx.db.batch([
+            ("UPDATE ai_notes SET source=? WHERE source=?", (dst, src)),
+            ("UPDATE ai_log SET chat_id=?, message_id=NULL WHERE chat_id=?", (new, old)),
+            ("UPDATE ai_handoff SET chat_id=? WHERE chat_id=?", (new, old)),
+            ("UPDATE OR IGNORE ai_usage SET chat_id=? WHERE chat_id=?", (new, old)),
+        ])
+        if ctx.ai_db is not None:
+            await ctx.ai_db.batch([(f"UPDATE OR REPLACE {t} SET source=? WHERE source=?", (dst, src))
+                                   for t in ("ai_sections", "ai_file_summaries", "ai_brief")]
+                                  + [("DELETE FROM ai_cache WHERE source=?", (src,))])
+        await asyncio.to_thread(local_repo.move_local_clone, ctx.config, src, dst)
 
 
 def _match_prefix(path: str, prefix: str) -> bool:
@@ -735,6 +851,7 @@ async def _index_api(ctx: AppContext, source: str, cfg: dict[str, Any], state: d
         if item.get("type") == "blob" and _match_prefix(item.get("path", ""), docs_path)
         and item.get("path", "").lower().endswith((".md", ".mdx"))
         and not local_repo.matches_any(item.get("path", ""), excludes)
+        and not local_repo.is_secret(item.get("path", ""))
     }
 
     def url_for(path: str, anchor: str) -> str:
@@ -772,6 +889,12 @@ async def _index_repo(ctx: AppContext, source: str, cfg: dict[str, Any], state: 
             if res is not None:
                 head_sha, branch = res
                 return head_sha, await _index_local(ctx, source, cfg, state, head_sha, branch, force=force), ""
+            old = await local_repo.current_head(ctx.config, cfg["repo"].strip(), (cfg.get("branch") or "").strip(),
+                                                source=source)
+            if old is not None:                         # a passing problem: the copy of the last time still answers
+                writes = await _index_local(ctx, source, cfg, state, *old, force=force)
+                return old[0], writes, ("⚠️ به‌روزرسانی ریپو با git ناموفق بود (دسترسی یا شبکه)؛ فعلاً از آخرین نسخه‌ی "
+                                        "خوانده‌شده جواب داده می‌شود و دوباره امتحان می‌شود.")
             warn = ("⚠️ کلون ریپو با git ناموفق بود (دسترسی یا شبکه)؛ فقط فایل‌های Markdown از API گیت‌هاب خوانده شد "
                     "(بدون کد و نقشه‌ی پروژه).")
     local_repo.remove_repo_map(ctx.config, source)        # a map of an older clone would point at missing files
@@ -779,8 +902,19 @@ async def _index_repo(ctx: AppContext, source: str, cfg: dict[str, Any], state: 
     return head_sha, writes, warn
 
 
-async def _crawl_site(site_url: str) -> tuple[dict[str, tuple[str, list[tuple[str, str, str]]]], bool]:
-    """page url -> (content sha, sections); and whether the crawl was cut by the page/size limits."""
+@dataclass
+class Crawl:
+    pages: dict[str, tuple[str, list[tuple[str, str, str]]]]       # page url -> (content sha, sections)
+    truncated: bool = False                                        # cut by the page / size limits
+    visited: set[str] = field(default_factory=set)
+    failed: set[str] = field(default_factory=set)                  # pages the site could not give just now
+
+    def keeps(self, url: str) -> bool:
+        """An indexed page this crawl says nothing about: it could not be read now, or only such a page links to it."""
+        return url not in self.pages and (url in self.failed or (bool(self.failed) and url not in self.visited))
+
+
+async def _crawl_site(site_url: str) -> Crawl:
     norm_site = normalize_site_url(site_url)
     if not norm_site:
         raise _SyncError("آدرس سایت معتبر نیست (باید با https:// و دامنه‌ی عمومی باشد).")
@@ -794,55 +928,70 @@ async def _crawl_site(site_url: str) -> tuple[dict[str, tuple[str, list[tuple[st
     queue = deque(sitemap_urls or [_clean_page_url(norm_site)])
     use_bfs_links = not sitemap_urls and not is_direct_text
     visited: set[str] = set()
-    while queue:
-        u = queue.popleft()
-        if u in visited:
-            continue
-        if len(pages) >= MAX_WEB_PAGES:
+    failed: set[str] = set()
+    while queue and not truncated:
+        batch: list[str] = []
+        while queue and len(batch) < min(CRAWL_PARALLEL, max(MAX_WEB_PAGES - len(pages), 1)):
+            u = queue.popleft()
+            if u not in visited:
+                visited.add(u)
+                batch.append(u)
+        if batch and len(pages) >= MAX_WEB_PAGES:
             truncated = True
             break
-        visited.add(u)
-        resp = await WEB_TRANSPORT(u, WEB_TIMEOUT)
-        if not (200 <= resp.status < 300) or not resp.text.strip():
-            continue
-        final_u = _clean_page_url(resp.final_url or u)
-        if not _url_in_scope(final_u, base_netloc, base_prefix):
-            continue
-        ct = (resp.content_type or "").lower()
-        links: list[str] = []
-        if "markdown" in ct or "text/plain" in ct or final_u.lower().endswith((".md", ".mdx", ".txt")):
-            secs = split_markdown(urlparse(final_u).path or final_u, resp.text)
-        elif "html" in ct or not ct:
-            secs, links = split_html(final_u, resp.text)
-        else:
-            continue
-        page_bytes = sum(len(b.encode("utf-8")) for _, _, b in secs)
-        if total_bytes + page_bytes > MAX_BYTES and pages:
-            truncated = True
-            break
-        if secs:
-            pages[final_u] = (_sha(resp.text), secs)
-            total_bytes += page_bytes
-        if use_bfs_links:
-            for lk in links:
-                clk = _clean_page_url(lk)
-                if clk not in visited and _url_in_scope(clk, base_netloc, base_prefix):
-                    queue.append(clk)
+        for u, resp in zip(batch, await asyncio.gather(*(WEB_TRANSPORT(u, WEB_TIMEOUT) for u in batch))):
+            if resp.status in (0, 408, 425, 429) or resp.status >= 500:
+                failed.add(u)
+                continue
+            if not (200 <= resp.status < 300) or not resp.text.strip():
+                continue
+            final_u = _clean_page_url(resp.final_url or u)
+            if not _url_in_scope(final_u, base_netloc, base_prefix):
+                continue
+            ct = (resp.content_type or "").lower()
+            links: list[str] = []
+            if "markdown" in ct or "text/plain" in ct or final_u.lower().endswith((".md", ".mdx", ".txt")):
+                secs = split_markdown(urlparse(final_u).path or final_u, resp.text)
+            elif "html" in ct or not ct:
+                secs, links = split_html(final_u, resp.text)
+            else:
+                continue
+            page_bytes = sum(len(b.encode("utf-8")) for _, _, b in secs)
+            if total_bytes + page_bytes > MAX_BYTES and pages:
+                truncated = True
+                break
+            visited.add(final_u)
+            if secs:
+                pages[final_u] = (_sha(resp.text), secs)
+                total_bytes += page_bytes
+            if use_bfs_links:
+                for lk in links:
+                    clk = _clean_page_url(lk)
+                    if clk not in visited and _url_in_scope(clk, base_netloc, base_prefix):
+                        queue.append(clk)
     if not pages:
         raise _SyncError("⚠️ محتوای قابل ایندکس در این آدرس پیدا نشد (یا سایت به درخواست پاسخ نداد).")
-    return pages, truncated
+    return Crawl(pages, truncated, visited, failed)
 
 
 async def _index_site(ctx: AppContext, source: str, site_url: str, *, force: bool) -> tuple[str, int, str]:
-    pages, truncated = await _crawl_site(site_url)
+    crawl = await _crawl_site(site_url)
+    pages = crawl.pages
+    base = urlparse(normalize_site_url(site_url) or site_url)
+    kept = {r["path"]: r["blob_sha"] for r in await ctx.ai_db.fetchall(
+        "SELECT DISTINCT path, blob_sha FROM ai_sections WHERE source=?", (source,))
+        if crawl.keeps(r["path"]) and _url_in_scope(r["path"], base.netloc.lower(), base.path.rstrip("/") or "/")}
 
     async def load(paths: list[str]) -> Loaded:
-        return {p: [(a, t, b, f"{p}#{a}" if a else p) for a, t, b in pages[p][1]] for p in paths}
+        return {p: [(a, t, b, f"{p}#{a}" if a else p) for a, t, b in pages[p][1]] for p in paths if p in pages}
 
-    writes = await _apply_index(ctx, source, "repo", {u: v[0] for u, v in pages.items()}, load, force=force)
+    writes = await _apply_index(ctx, source, "repo", {**{u: v[0] for u, v in pages.items()}, **kept}, load, force=force)
     head = "site:" + _sha(*(f"{u}:{pages[u][0]}" for u in sorted(pages)))[:12]
     warn = (f"⚠️ بخشی از صفحات سایت به‌دلیل محدودیت (حداکثر {MAX_WEB_PAGES} صفحه / ۲ مگابایت) ایندکس نشد."
-            if truncated else "")
+            if crawl.truncated else "")
+    if crawl.failed:
+        warn = (warn + "\n" if warn else "") + (f"⚠️ {len(crawl.failed)} صفحه‌ی سایت این بار باز نشد؛ نسخه‌ی قبلی‌شان "
+                                                 "(اگر بود) در ایندکس ماند.")
     return head, writes, warn
 
 
@@ -932,7 +1081,7 @@ async def sync_notes(ctx: AppContext, source: str = "") -> None:
     """Re-index a source's notes right after one is added, edited or removed."""
     async with _lock(source):
         if await _index_notes(ctx, source):
-            await _rebuild_fts(ctx.ai_db)
+            await _extend_fts(ctx.ai_db)
             await clear_cache(ctx, source)
 
 
@@ -955,6 +1104,8 @@ async def _sync_source(ctx: AppContext, source: str, *, force: bool) -> dict[str
     repo, site = (cfg.get("repo") or "").strip(), (cfg.get("site") or "").strip()
     if not repo and not site:
         return state
+    if state.get("rules") != INDEX_RULES:                # what may be indexed changed: look at every file again
+        state["sha"] = ""
     now = int(time.time())
     warns: list[str] = []
     head = state.get("sha") or ""
@@ -1002,7 +1153,9 @@ async def _sync_source(ctx: AppContext, source: str, *, force: bool) -> dict[str
     if not row["s"]:
         warns.append("⚠️ فایل یا صفحه‌ی قابل ایندکس پیدا نشد.")
     new_state = {"sha": head, "checked": now, "error": "\n".join(w for w in warns if w),
-                 "files": int(row["f"] or 0), "sections": int(row["s"] or 0), "tokens": int(row["t"] or 0)}
+                 "files": int(row["f"] or 0), "sections": int(row["s"] or 0), "tokens": int(row["t"] or 0), "rules": INDEX_RULES}
+    if get_cfg(ctx, source) != cfg:                      # changed meanwhile: this was made with the old settings
+        new_state["sha"] = ""
     await set_state(ctx, source, new_state)
     return new_state
 

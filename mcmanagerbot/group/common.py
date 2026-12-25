@@ -66,7 +66,7 @@ async def member(bot: Bot, chat_id: int, user_id: int):
         m = await bot.get_chat_member(chat_id, user_id)
     except TelegramAPIError as e:
         log.debug("get_chat_member %s/%s failed: %s", chat_id, user_id, e)
-        return None
+        return hit[1] if hit else None               # an old answer is better than taking an admin for a member
     if len(_members) > 20000:
         _members.clear()
     _members[key] = (time.monotonic(), m)
@@ -162,6 +162,7 @@ def rtl(html_text: str) -> str:
         out.append(RLM + line if first == "L" and not line.startswith(RLM) else line)
     return "\n".join(out)
 
+
 def mention(user_id: int, name: str | None) -> str:
     return f'<a href="tg://user?id={user_id}">{esc(name or user_id)}</a>'
 
@@ -211,7 +212,8 @@ async def reply(msg: Message, text: str, **kw) -> Message | None:
         sent = await msg.reply(text, **kw)
     except TelegramBadRequest:                      # the message to reply to is already gone
         try:
-            sent = await msg.bot.send_message(msg.chat.id, text, **kw)
+            thread = msg.message_thread_id if msg.is_topic_message else None      # the same topic, not "General"
+            sent = await msg.bot.send_message(msg.chat.id, text, message_thread_id=thread, **kw)
         except TelegramAPIError as e:
             log.warning("cannot send to group %s: %s", msg.chat.id, e)
     except TelegramAPIError as e:
@@ -219,6 +221,23 @@ async def reply(msg: Message, text: str, **kw) -> Message | None:
     if sent is not None and (ttl := await clean_after(msg)):
         await _CTX[0].cleaner.track(msg.chat.id, sent.message_id, "notice", ttl)
     return sent
+
+
+async def reply_list(msg: Message, head: str, items: list[str], sep: str = "\n", limit: int = 3500,
+                     most: int = 5) -> None:
+    """A heading and a list of any length: as many messages as it takes (at most `most`), never cut inside an item."""
+    page, sent = head, 0
+    for i, item in enumerate(items):
+        if len(page) + len(sep) + len(item) > limit and page != head:
+            await reply(msg, page)
+            sent += 1
+            if sent >= most:
+                await reply(msg, f"… و {len(items) - i} مورد دیگر (فهرست کامل در پنل ربات)")
+                return
+            page = item
+        else:
+            page += ("\n" if page == head else sep) + item
+    await reply(msg, page)
 
 
 async def delete(bot: Bot, chat_id: int, message_id: int | None) -> bool:
@@ -348,16 +367,21 @@ class Target:
 
 async def target(msg: Message, ctx: AppContext, args: str | None) -> tuple[Target | None, str]:
     """Who the command is about: a text-mention, an @username, a numeric id, or the replied-to person.
-    Explicit targets win over a reply (e.g. replying to a report with `/ban @spammer` bans @spammer).
-    Returns (target, the rest of the arguments)."""
+    A target written right after the command wins over a reply (e.g. replying to a report with `/ban @spammer` bans
+    @spammer); someone mentioned later, in the reason, doesn't. Returns (target, the rest of the arguments)."""
     words = (args or "").split(maxsplit=1)
     first, rest = (words[0] if words else ""), (words[1] if len(words) > 1 else "")
-    for ent in msg.entities or []:
-        if ent.type == "text_mention" and ent.user:
-            raw = (msg.text or "").encode("utf-16-le")          # entity offsets count UTF-16 units, not characters
-            end = (ent.offset + ent.length) * 2
-            after = raw[end:].decode("utf-16-le", "ignore").strip() if len(raw) >= end else rest
-            return Target.of(ent.user), after
+    raw = (msg.text or msg.caption or "").encode("utf-16-le")       # entity offsets count UTF-16 units, not characters
+    mentions = [e for e in (msg.entities if msg.text else msg.caption_entities) or []
+                if e.type == "text_mention" and e.user]
+
+    def mentioned(ent) -> tuple[Target, str]:
+        end = (ent.offset + ent.length) * 2
+        return Target.of(ent.user), raw[end:].decode("utf-16-le", "ignore").strip() if len(raw) >= end else rest
+
+    for ent in mentions:
+        if len(raw[:ent.offset * 2].decode("utf-16-le", "ignore").split()) <= 1:       # only the command is before it
+            return mentioned(ent)
     if first.startswith("@") and len(first) > 1:
         found = await groups(ctx).by_username(msg.chat.id, first)
         if found and await _still_theirs(msg, ctx, found[0], first[1:]):
@@ -377,6 +401,8 @@ async def target(msg: Message, ctx: AppContext, args: str | None) -> tuple[Targe
     # in a forum every message "replies" to its topic's first service message: that is not a real reply
     if r is not None and r.from_user is not None and r.sender_chat is None and not r.forum_topic_created:
         return Target.of(r.from_user), (args or "").strip()
+    if mentions:                                     # "/ban لطفاً <mention>": nobody else could be meant
+        return mentioned(mentions[0])
     await notice(msg, "⚠️ روی پیام کاربر ریپلای کنید یا یوزرنیم / آیدی عددی‌اش را بعد از دستور بنویسید.")
     return None, (args or "").strip()
 
@@ -410,7 +436,6 @@ async def protected(msg: Message, t: Target) -> bool:
         await notice(msg, "🤔 نمی‌توانید این کار را روی خودتان انجام دهید.")
         return True
     if t.id == ANON_ADMIN or await is_admin(msg.bot, msg.chat.id, t.id):
-        from .texts import html
         await notice(msg, text("g_protected", who=t))
         return True
     return False
@@ -445,14 +470,17 @@ async def punish(bot: Bot, chat_id: int, user_id: int, mode: str, seconds: int =
         await bot.restrict_chat_member(chat_id, user_id, MUTED, until_date=until(seconds),
                                        use_independent_chat_permissions=True)
     elif mode == "kick":
-        await bot.ban_chat_member(chat_id, user_id)
-        await bot.unban_chat_member(chat_id, user_id, only_if_banned=True)
+        # removed for a minute: if lifting the ban fails, Telegram lifts it by itself (a kick is never a lasting ban)
+        await bot.ban_chat_member(chat_id, user_id, until_date=until(60))
+        try:
+            await bot.unban_chat_member(chat_id, user_id, only_if_banned=True)
+        except TelegramAPIError as e:
+            log.info("lifting the ban of a kick in %s failed (it ends in a minute): %s", chat_id, e)
     forget_admins(chat_id, user_id)
 
 
 MODE_FA = {"ban": "مسدود (بن)", "mute": "بی‌صدا (میوت)", "kick": "اخراج (کیک)", "delete": "فقط حذف پیام",
            "warn": "اخطار"}
-MODE_DONE = {"ban": "🚫 مسدود شد", "mute": "🔇 بی‌صدا شد", "kick": "👢 از گروه اخراج شد"}
 
 
 def is_basic(chat) -> bool:
