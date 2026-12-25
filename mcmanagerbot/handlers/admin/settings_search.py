@@ -13,7 +13,7 @@ from ...core.buttons import BTN_DEFS
 from ...core.htmlutil import esc
 from ...core.textnorm import norm
 from ...core.texts import TEXT_DEFS
-from ...ui import ab, kb, show
+from ...ui import ab, kb, paged, show
 from .categories import CATEGORIES, SETTING_META, SETTINGS
 from .guards import guard
 from .nav import allowed
@@ -146,5 +146,6 @@ async def cb_pick_group(cb: CallbackQuery, ctx: AppContext) -> None:
     e = entries[i]
     rows = [[ab(f"{'🟢' if g['active'] else '⚪️'} {g['title'] or g['chat_id']}", e.target.format(cid=g["chat_id"]))]
             for g in await ctx.db.fetchall("SELECT chat_id, title, active FROM groups ORDER BY active DESC, title")]
+    rows = paged(rows, f"adm:sgp:{i}")
     rows.append([ab("🔙 بازگشت", "adm:sr:last")])
     await show(cb, f"⚙️ <b>{esc(e.label)}</b>\nبرای کدام گروه؟", kb(*rows))

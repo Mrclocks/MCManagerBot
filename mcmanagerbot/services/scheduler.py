@@ -92,8 +92,30 @@ async def ai_docs(bot: Bot, ctx: AppContext, now: int) -> None:
 
 
 async def ai_unanswered(bot: Bot, ctx: AppContext, now: int) -> None:
+    """In the background: a slow model must not delay the captchas, the clean-up and the other steps."""
     from ..group.ai import answer_unanswered
-    await answer_unanswered(bot, ctx)
+    if any(t.get_name() == "ai_unanswered" for t in BACKGROUND):          # the last round is still answering
+        return
+    task = asyncio.create_task(answer_unanswered(bot, ctx), name="ai_unanswered")
+    BACKGROUND.add(task)
+    task.add_done_callback(_finished)
+
+
+BACKGROUND: set[asyncio.Task] = set()
+
+
+def _finished(task: asyncio.Task) -> None:
+    BACKGROUND.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        log.error("scheduler step %s failed", task.get_name(), exc_info=task.exception())
+
+
+async def stop() -> None:
+    """Shutdown: nothing started in the background may outlive the database."""
+    tasks = list(BACKGROUND)
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 STEPS = (

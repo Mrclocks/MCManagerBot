@@ -10,14 +10,14 @@ from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
 from ...core.htmlutil import esc, join_fit, normalize_vars, preview, typed_html, unknown_vars, var_lines
-from ...core.utils import ascii_digits
+from ...core.utils import ascii_digits, tag
 from ...group.render import length_problem
 from ...group.common import BASIC_HINT, RIGHTS_FA, groups, is_basic, human_duration, parse_duration
 from ...group.content import add_words, remove_words, split_words
 from ...group.protect import FLOOD_MIN, FLOOD_WINDOW, LOCKS, MEDIA_LOCKS, clean_allowed
 from ...group.store import DEFAULT_BLOCKLIST, DEFAULT_CONF
 from ...services import history
-from ...ui import ab, flash, kb, show
+from ...ui import ab, flash, kb, paged, show
 from .guards import guard
 from .inputs import ask, on_input
 
@@ -175,6 +175,7 @@ async def list_screen(event, ctx: AppContext) -> None:
     rows_db = await ctx.db.fetchall("SELECT chat_id, title, active FROM groups ORDER BY active DESC, title")
     rows = [[ab(f"{'🟢' if g['active'] else '⚪️'} {g['title'] or g['chat_id']}", f"adm:g:{g['chat_id']}")]
             for g in rows_db]
+    rows = paged(rows, "adm:gr")
     rows += [[ab("⚡️ پاسخ‌های سریع مشترک (همه‌ی گروه‌ها)", "adm:gq:0")],
              [ab("✍️ متن‌ها و دکمه‌های گروه", "adm:lk:group")],
              [ab(f"👥 افزودن ربات: {'همه' if ctx.settings.get('groups_open') else 'فقط ادمین‌های ربات'}", "adm:gr:open")],
@@ -526,7 +527,8 @@ async def links_screen(event, ctx: AppContext, cid: int) -> None:
     if await group_row(ctx, cid) is None:
         return await list_screen(event, ctx)
     allowed = await groups(ctx).get(cid, "allowed_links")
-    rows = [[ab(f"❌ {e}", f"adm:gk:{cid}:x:{i}")] for i, e in enumerate(allowed)]
+    rows = paged([[ab(f"❌ {e}", f"adm:gk:{cid}:x:{i}:{tag(e)}")] for i, e in enumerate(allowed)], f"adm:gk:{cid}",
+                 stay=True)
     rows += [[ab("➕ افزودن", f"adm:gk:{cid}:add")], [ab("🔙 بازگشت", f"adm:gl:{cid}")]]
     await show(event, "🔗 <b>لینک‌های مجاز</b>\n"
                       "وقتی قفل لینک یا منشن روشن است، این‌ها پاک نمی‌شوند (مثلاً کانال یا سایت خود گروه).\n\n"
@@ -536,7 +538,7 @@ async def links_screen(event, ctx: AppContext, cid: int) -> None:
                kb(*rows))
 
 
-@router.callback_query(F.data.regexp(r"^adm:gk:-?\d+(:add|:x:\d+)?$"))
+@router.callback_query(F.data.regexp(r"^adm:gk:-?\d+(:add|:x:\d+(:\w+)?)?$"))
 async def cb_links(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     parts = cb.data.split(":")
     cid = int(parts[2])
@@ -549,7 +551,7 @@ async def cb_links(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> Non
     if len(parts) > 4:
         allowed = await groups(ctx).get(cid, "allowed_links")
         i = int(parts[4])
-        if i < len(allowed):
+        if i < len(allowed) and (len(parts) < 6 or parts[5] == tag(allowed[i])):
             gone = allowed.pop(i)
             await groups(ctx).set(cid, allowed_links=allowed)
             await ctx.audit(cb.from_user.id, "group_setting", f"{cid} allowed_links -{gone}")
@@ -578,7 +580,8 @@ async def approved_screen(event, ctx: AppContext, cid: int) -> None:
     if await group_row(ctx, cid) is None:
         return await list_screen(event, ctx)
     people = await ctx.db.fetchall("SELECT user_id, name FROM group_approved WHERE chat_id=? ORDER BY ts", (cid,))
-    rows = [[ab(f"❌ {p['name'] or p['user_id']}", f"adm:ga:{cid}:x:{p['user_id']}")] for p in people[:60]]
+    rows = [[ab(f"❌ {p['name'] or p['user_id']}", f"adm:ga:{cid}:x:{p['user_id']}")] for p in people]
+    rows = paged(rows, f"adm:ga:{cid}", stay=True)
     rows += [[ab("➕ افزودن", f"adm:ga:{cid}:add")], [ab("🔙 بازگشت", f"adm:g:{cid}")]]
     await show(event, "✅ <b>کاربران مورد اعتماد</b>\n"
                       "از قفل‌ها، کلمات ممنوع، ضد فلود و محدودیت عضو جدید معاف‌اند (ولی مدیر نیستند).\n"
@@ -678,9 +681,10 @@ async def copy_screen(event, ctx: AppContext, cid: int) -> None:
     if g is None:
         return await list_screen(event, ctx)
     others = await ctx.db.fetchall("SELECT chat_id, title, active FROM groups WHERE chat_id<>? "
-                                   "ORDER BY active DESC, title LIMIT 60", (cid,))
+                                   "ORDER BY active DESC, title", (cid,))
     rows = [[ab(f"{'🟢' if o['active'] else '⚪️'} {o['title'] or o['chat_id']}", f"adm:gcp:{cid}:{o['chat_id']}")]
             for o in others]
+    rows = paged(rows, f"adm:gcp:{cid}")
     rows.append([ab("🔙 بازگشت", f"adm:g:{cid}")])
     await show(event, f"📋 <b>کپی تنظیمات به «{esc(g['title'] or cid)}»</b>\n"
                       "تنظیمات کدام گروه اینجا کپی شود؟ همه‌ی تنظیمات (قفل‌ها، کپچا، اخطار، فلود، خوش‌آمد، قوانین، "

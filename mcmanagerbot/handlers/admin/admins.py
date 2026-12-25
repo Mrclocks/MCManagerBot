@@ -13,7 +13,7 @@ from ...core.htmlutil import esc
 from ...core.perms import ROLE_NAMES
 from ...core.utils import ascii_digits
 from ... import commands
-from ...ui import ab, flash, kb, send, show
+from ...ui import ab, flash, kb, paged, send, show
 from .guards import guard
 from .inputs import ask, on_input
 
@@ -34,6 +34,7 @@ async def list_screen(event, ctx: AppContext) -> None:
     rows = await ctx.db.fetchall("SELECT user_id, role FROM admins ORDER BY role='owner' DESC, added_at")
     buttons = [[ab(f"{ROLE_NAMES[r['role']]}  {await label_of(ctx, r['user_id'])}", f"adm:ad:{r['user_id']}")]
                for r in rows]
+    buttons = paged(buttons, "adm:ad")
     buttons += [[ab("➕ افزودن ادمین", "adm:adnew")], [ab("🔙 بازگشت", "adm:c:people")]]
     await show(event, f"👮 <b>ادمین‌ها</b>\n\n{ROLE_HELP}", kb(*buttons))
 
@@ -66,6 +67,13 @@ async def detail_screen(event, ctx: AppContext, uid: int) -> None:
                       f"نقش: {ROLE_NAMES[row['role']]}", kb(*rows))
 
 
+async def forget_open_work(bot, ctx: AppContext, uid: int) -> None:
+    """The role changed: a question or conversation they had open belongs to the old one."""
+    await ctx.db.batch([("DELETE FROM fsm WHERE key LIKE ?", (f"{bot.id}:{uid}:{uid}:%",)),
+                        ("DELETE FROM ticket_snooze WHERE admin_id=?", (uid,))])
+    ctx.cleaner.watch.pop(uid, None)
+
+
 @router.callback_query(F.data.regexp(r"^adm:ad:\d+"))
 async def cb_detail(cb: CallbackQuery, ctx: AppContext) -> None:
     parts = cb.data.split(":")
@@ -75,6 +83,7 @@ async def cb_detail(cb: CallbackQuery, ctx: AppContext) -> None:
         if parts[3] == "role" and len(parts) > 4 and parts[4] in ("admin", "approver"):
             await ctx.db.execute("UPDATE admins SET role=? WHERE user_id=?", (parts[4], uid))
             await ctx.audit(cb.from_user.id, "admin_role", f"{uid}={parts[4]}")
+            await forget_open_work(cb.bot, ctx, uid)
         elif parts[3] == "del":
             await show(cb, "🗑 این ادمین حذف شود؟",
                        kb([ab("✅ بله، حذف شود", f"adm:ad:{uid}:delok"), ab("↩️ نه", f"adm:ad:{uid}")]))
@@ -83,6 +92,7 @@ async def cb_detail(cb: CallbackQuery, ctx: AppContext) -> None:
             await ctx.db.execute("DELETE FROM admins WHERE user_id=?", (uid,))
             await ctx.audit(cb.from_user.id, "admin_del", str(uid))
             await commands.reset_for_user(cb.bot, uid)
+            await forget_open_work(cb.bot, ctx, uid)
             return await list_screen(cb, ctx)
     await detail_screen(cb, ctx, uid)
 

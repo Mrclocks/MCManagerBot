@@ -615,6 +615,12 @@ MIGRATIONS: list[str] = [
     ALTER TABLE ai_log ADD COLUMN rounds INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE ai_log ADD COLUMN cache_read INTEGER NOT NULL DEFAULT 0;
     """,
+    # ---- 23: "مادر" (mother) is an everyday word that version 11 put into every group's blocklist: taken out again.
+    #          The cards of a conversation are looked up by (kind, ticket_id) ----
+    """
+    DELETE FROM group_blocklist WHERE word='مادر';
+    CREATE INDEX idx_tracked_ticket ON tracked(kind, ticket_id);
+    """,
 ]
 
 # Schema for the separate rebuildable AI documentation/code search cache (`ai_index.db`), kept outside the main bot DB

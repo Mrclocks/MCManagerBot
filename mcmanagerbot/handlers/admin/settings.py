@@ -4,7 +4,7 @@ from __future__ import annotations
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import F, Router
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
@@ -42,10 +42,6 @@ async def cb_toggle(cb: CallbackQuery, ctx: AppContext, role: str | None) -> Non
     spec = SETTINGS.get(key)
     if spec and spec[1] == "toggle":
         await history.set_bot(ctx, key, not ctx.settings.get(key))
-    elif spec and spec[1] == "cycle":
-        opts = list(spec[3])
-        cur = ctx.settings.get(key)
-        await history.set_bot(ctx, key, opts[(opts.index(cur) + 1) % len(opts)] if cur in opts else opts[0])
     else:
         return
     await ctx.audit(cb.from_user.id, "setting", f"{key}={ctx.settings.get(key)}")
@@ -64,7 +60,6 @@ async def cb_num(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
 
 @on_input("st_num")
 async def in_num(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    role = await ctx.role_of(msg.from_user.id)
     _, _, _, (lo, hi) = SETTINGS[d["key"]]
     t = ascii_digits((msg.text or "").strip())
     if t.isdecimal() and lo <= int(t) <= hi:
@@ -87,7 +82,8 @@ async def in_tz(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> No
     try:
         ZoneInfo(name)
         await history.set_bot(ctx, "timezone", name)
-    except (ZoneInfoNotFoundError, ValueError):
+        await ctx.audit(msg.from_user.id, "setting", f"timezone={name}")
+    except (ZoneInfoNotFoundError, ValueError, OSError):        # (OSError: a folder such as "Asia")
         await flash(msg, "⚠️ منطقه‌ی زمانی نامعتبر است (مثال: Asia/Tehran).")
     await cat_screen(msg, ctx, await ctx.role_of(msg.from_user.id), "sys")
 
@@ -135,6 +131,6 @@ async def in_bp(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> No
                 await bot.set_my_short_description(val)
             else:
                 await bot.set_my_description(val)
-        except TelegramBadRequest as e:
+        except TelegramAPIError as e:
             await flash(msg, f"⚠️ تلگرام نپذیرفت: {esc(e.message)}")
     await profile_screen(msg, ctx)

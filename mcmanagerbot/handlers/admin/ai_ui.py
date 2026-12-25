@@ -18,13 +18,13 @@ from ...ai.providers import MODEL_ID_RE, PROVIDERS, ProviderError, normalize_bas
 from ...context import AppContext
 from ...core.htmlutil import cut_text, esc, join_fit, preview
 from ...core.perms import can
-from ...core.utils import ascii_digits
+from ...core.utils import ascii_digits, parse_number
 from ...group.ai import bot_username, build_answer_content
 from ...group.common import groups
 from ...group.render import deliver
 from ...services import history
 from ...services.tickets import ago
-from ...ui import ab, flash, kb, send, show
+from ...ui import ab, flash, kb, paged, send, show
 from .github_ui import parse_repo
 from .guards import guard
 from .inputs import Input, ask, on_input
@@ -526,10 +526,7 @@ async def in_ai_url(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -
 
 @keys_router.callback_query(F.data == "adm:ai:cn:nokey")
 async def cb_conn_nokey(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
-    # Note: ClearState middleware cleared FSM state; retrieve wasn't possible if cleared —
-    # wait: ClearState clears state BEFORE calling handler! So we pass provider/url via callback or flash if missing.
-    # Let's handle gracefully by reading pending? No, ClearState runs first. We'll encode nothing in state and
-    # instead pass conn creation via a temporary store or skip if empty.
+    # (a pressed button clears the typed-value state first, see guards.ClearState: the address is kept apart from it)
     pending = _PENDING_CUSTOM.pop(cb.from_user.id, None)
     if not pending:
         return await conns_screen(cb, ctx)
@@ -699,6 +696,9 @@ async def in_ai_rekey(msg: Message, ctx: AppContext, d: dict, state: FSMContext)
     if not key:
         await flash(msg, "⚠️ کلیدی دریافت نشد.")
         return await conn_detail_screen(msg, ctx, conn_id)
+    if not await ctx.db.scalar("SELECT 1 FROM ai_conns WHERE id=?", (conn_id,)):      # deleted while it was asked for
+        await flash(msg, "⚠️ این اتصال دیگر وجود ندارد.")
+        return await conns_screen(msg, ctx)
     enc = crypto.encrypt(ctx.config, key)
     await ctx.db.execute(
         "UPDATE ai_conns SET key_enc=?, key_hint=?, opts='{}' WHERE id=?",
@@ -897,6 +897,7 @@ async def cb_docs_repo(cb: CallbackQuery, ctx: AppContext) -> None:
     src = _kb_src(cb.data)
     gh_repos = await ctx.db.fetchall("SELECT id, full_name FROM gh_repos ORDER BY full_name")
     rows = [[ab(f"📦 {r['full_name']}", _kb_cb(src, f"rp:{r['id']}"))] for r in gh_repos]
+    rows = paged(rows, _kb_cb(src, "repo"))
     rows.append([ab("✍️ تایپ owner/repo", _kb_cb(src, "rtype"))])
     rows.append([ab("🔙 بازگشت", _kb_cb(src))])
     await show(cb, "📦 <b>انتخاب ریپوی داکیومنت</b>\nیکی از ریپوهای ثبت‌شده در گیت‌هاب را بزنید یا نامش را تایپ کنید:", kb(*rows))
@@ -1186,6 +1187,7 @@ async def ai_groups_screen(event, ctx: AppContext) -> None:
         own = docs.get_state(ctx, docs.group_source(g["chat_id"])).get("sections")
         rows.append([ab(f"{dot} {g['title'] or g['chat_id']}"[:40], f"adm:g:{g['chat_id']}:ai"),
                      ab(f"📚 {'✅' if own else 'داکیومنت'}", f"adm:ai:kbg:{g['chat_id']}")])
+    rows = paged(rows, "adm:ai:gr")
     rows.append([ab("🔙 بازگشت", "adm:ai")])
     lines = ["👥 <b>هوش مصنوعی در گروه‌ها</b>", ""]
     lines.append("برای تنظیم هر گروه رویش بزنید. 🟢 روشن · ⚪️ خاموش\n"
@@ -1265,12 +1267,8 @@ async def cb_money_edit(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -
 
 
 def _parse_float(raw: str) -> float | None:
-    s = ascii_digits((raw or "").strip()).replace("٫", ".").replace(",", ".")
-    try:
-        v = float(s)
-        return v if v >= 0 and v <= 100000 else None
-    except ValueError:
-        return None
+    v = parse_number(raw)
+    return v if v is not None and v <= 100000 else None
 
 
 @on_input("ai_cap_day", perm="ai_keys")
@@ -1692,6 +1690,7 @@ async def evals_screen(event, ctx: AppContext) -> None:
     if id(ctx) in _EVAL_RUNNING:
         lines += ["", "⏳ <b>در حال اجرا…</b>"]
     rows = [[ab(f"🗑 {preview(e['question'], 46)}"[:60], f"adm:ai:evd:{e['id']}")] for e in evals]
+    rows = paged(rows, "adm:ai:ev", stay=True)
     rows.append([ab("➕ سؤال جدید", "adm:ai:ev:add"), ab("▶️ اجرا", "adm:ai:ev:run")])
     rows.append([ab("🔙 بازگشت", "adm:ai")])
     await show(event, join_fit(lines, 4000), kb(*rows))

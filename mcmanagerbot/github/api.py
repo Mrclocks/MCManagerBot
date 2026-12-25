@@ -50,22 +50,6 @@ class Response:
 Transport = Callable[[str, str, dict[str, str]], Awaitable[Response]]
 
 
-async def aiohttp_transport(method: str, url: str, headers: dict[str, str]) -> Response:
-    import aiohttp
-    try:
-        # trust_env: a server that reaches the internet through HTTPS_PROXY (set in the configuration) uses it here too
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT), trust_env=True) as session:
-            async with session.request(method, url, headers=headers, allow_redirects=True) as resp:
-                raw = await resp.read()
-                try:
-                    body = json.loads(raw) if raw else None
-                except ValueError:
-                    body = None
-                return Response(resp.status, {k.lower(): v for k, v in resp.headers.items()}, body)
-    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
-        raise GitHubError("network", type(e).__name__) from e
-
-
 @dataclass
 class Quota:
     limit: int = 0
@@ -77,7 +61,7 @@ class Quota:
 @dataclass
 class Client:
     token: str = ""
-    transport: Transport = aiohttp_transport
+    transport: Transport | None = None          # replaces the HTTP session (tests)
     quota: Quota = field(default_factory=Quota)
     token_expires: str = ""          # "2026-12-31 00:00:00 UTC" from the response header (fine-grained / expiring)
     _etags: dict[str, tuple[str, Any]] = field(default_factory=dict)
@@ -99,7 +83,7 @@ class Client:
         self._session = None
 
     async def _send(self, method: str, url: str, headers: dict[str, str]) -> Response:
-        if self.transport is not aiohttp_transport:
+        if self.transport is not None:
             return await self.transport(method, url, headers)
         import aiohttp
         if self._session is None or self._session.closed:
@@ -172,7 +156,7 @@ class Client:
         if s == 401:
             return GitHubError("auth", msg, s)
         if s in (403, 429) and (self.quota.remaining == 0 or "rate limit" in msg.lower() or "retry-after" in resp.headers):
-            if not self.quota.paused_until and self.quota.remaining != 0:
+            if self.quota.paused_until <= int(time.time()) and self.quota.remaining != 0:
                 self.quota.paused_until = int(time.time()) + 60      # a secondary limit without Retry-After
             return GitHubError("rate", msg, s, retry_at=max(self.quota.paused_until, self.quota.reset))
         if s == 403:

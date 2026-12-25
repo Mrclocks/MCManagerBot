@@ -585,7 +585,7 @@ async def test_old_notes_and_filters_become_quick_replies(tmp_path):
         await db.migrate()
         rows = await db.fetchall("SELECT triggers, match, html FROM group_replies WHERE chat_id=-5 ORDER BY id")
         assert [tuple(r) for r in rows] == [("#link", "start", "L"), ("hi", "contains", "H")]
-        assert await db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=-5") == 16
+        assert await db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=-5") == 15
         assert await db.scalar("SELECT COUNT(*) FROM group_replies WHERE chat_id IS NULL") == 4
     finally:
         import mcmanagerbot.db as dbmod

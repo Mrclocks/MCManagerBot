@@ -377,7 +377,7 @@ async def fetch_models(conn_row, *, api_key: str = "", db=None) -> tuple[list[Mo
             # Only fall back when the gateway lacks a models endpoint (4xx bad_request / 404);
             # auth, network, server, rate, and quota errors must fail loudly.
             if err.kind != "bad_request":
-                raise err
+                raise err from e
             opts["models_api"] = False
             await _save_opts(db, conn_id, opts)
             return _fallback_claude_models(is_gw=is_gw), True
@@ -442,7 +442,7 @@ async def _probe_anthropic(row_copy: dict, api_key: str, opts: dict[str, Any]) -
             if err.status == 404:
                 last_err = err
                 continue
-            raise err
+            raise err from e
     if last_err is not None:
         raise last_err
 
@@ -672,7 +672,7 @@ async def chat(
                         await _remember(db, conn_id, opts, tools=False)
                     if special:
                         raise ProviderError(special, str(e)[:200], 400) from e
-                raise err
+                raise err from e
 
         assert resp is not None
         u = getattr(resp, "usage", None)

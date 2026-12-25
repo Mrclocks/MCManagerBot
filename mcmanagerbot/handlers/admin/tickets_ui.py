@@ -29,16 +29,15 @@ from ...core.htmlutil import admin_html, esc, join_fit, plain
 from ...core.perms import can
 from ...services import payreq, tickets
 from ...services.tickets import CAT_NAME, KIND_ICON, KIND_NAME, STATUS_NAMES, ago, num
-from ...ui import ab, flash, kb, send, show
+from ...ui import ab, flash, kb, paged, send, show
 from . import origins
-from .inbox_ui import KIND_CODE, back_cb as inbox_back, inbox_cb, parse_token, ticket_ids
+from .inbox_ui import KIND_CODE, back_cb as inbox_back, inbox_cb, neighbours, parse_token
 from .guards import guard
 from .inputs import ask, on_input
 
 router = guard(Router(name="admin-tickets"), "support")
 
 IDLE_SECONDS = 15 * 60
-FILE_BUTTONS = 8
 _OLD_LIST = re.compile(r"^L([fbp])[bmtga]([oac])[hc]\d+$")
 _KIND_OF = {"f": "feature", "b": "bug", "p": "pm"}
 
@@ -110,7 +109,7 @@ async def render(ctx: AppContext, row, viewer: int, role: str | None, origin: st
     text = join_fit(head + [rule, body, rule] + foot) if foot else join_fit(head + [rule, body])
 
     rows = []
-    file_buttons = [ab(f"{icon} {num(n)}", origins.fit(f"tka:f:{rid}", origin)) for n, rid, icon in files[-FILE_BUTTONS:]]
+    file_buttons = [ab(f"{icon} {num(n)}", origins.fit(f"tka:f:{rid}", origin)) for n, rid, icon in files]
     rows += [file_buttons[i:i + 4] for i in range(0, len(file_buttons), 4)]
     if pages > 1:
         pg = []
@@ -131,14 +130,7 @@ async def render(ctx: AppContext, row, viewer: int, role: str | None, origin: st
         rows.append([ab("🔓 بازگشایی", origins.fit(f"tka:o:{tid}", origin)), ab("⋯ بیشتر", origins.fit(f"tka:mo:{tid}", origin))])
     lst = list_of(origin)
     if lst:
-        ids = await ticket_ids(ctx, *lst)
-        prev_id = next_id = None
-        if tid in ids:
-            i = ids.index(tid)
-            prev_id = ids[i - 1] if i > 0 else None
-            next_id = ids[i + 1] if i + 1 < len(ids) else None
-        else:
-            next_id = ids[0] if ids else None
+        prev_id, next_id = await neighbours(ctx, *lst, row)
         nav = []
         if prev_id:
             nav.append(ab("◀️ قبلی", view_cb(prev_id, origin)))
@@ -165,7 +157,7 @@ async def open_screen(event, ctx: AppContext, state: FSMContext | None, tid: int
     if state is not None:
         if sending:
             await state.set_state(Focus.on)
-            await state.set_data({"tid": tid, "origin": origin, "page": page, "at": time.time()})
+            await state.set_data({"tid": tid, "origin": origin, "at": time.time()})
         else:
             await state.clear()
     if sending and sent is not None:
@@ -232,7 +224,7 @@ async def cb_file(cb: CallbackQuery, ctx: AppContext, role: str | None, state: F
     row = await tickets.get(ctx, r["ticket_id"])
     if row and row["status"] != "closed":                   # the button press paused sending: switch it back on
         await state.set_state(Focus.on)
-        await state.set_data({"tid": row["id"], "origin": origins.of(cb.data), "page": 0, "at": time.time()})
+        await state.set_data({"tid": row["id"], "origin": origins.of(cb.data), "at": time.time()})
         if w and w[0] == row["id"]:
             ctx.cleaner.watch[cb.from_user.id] = (*w[:4], time.time())
 
@@ -403,6 +395,7 @@ async def cb_ready(cb: CallbackQuery, ctx: AppContext) -> None:
     if not items:
         lines.append("\n<i>هنوز پاسخ آماده‌ای ثبت نشده.</i>")
     rows = [[ab(c["title"], origins.fit(f"tka:qs:{tid}:{c['id']}", origin))] for c in items]
+    rows = paged(rows, cb.data)
     rows.append([ab("✏️ ویرایش پاسخ‌های آماده", "adm:cn")])
     rows.append([ab("🔙 بازگشت", view_cb(tid, origin))])
     await show(cb, join_fit(lines), kb(*rows))

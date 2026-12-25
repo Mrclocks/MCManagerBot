@@ -77,13 +77,6 @@ def gh_time(ts: str | None) -> int:
         return 0
 
 
-def next_mark(stars: int) -> int:
-    for m in STAR_MARKS:
-        if m > stars:
-            return m
-    return (stars // 10000 + 1) * 10000
-
-
 def reached_mark(stars: int) -> int:
     """The highest milestone at or below `stars` (0 below the first one)."""
     best = 0
@@ -100,7 +93,6 @@ class GitHubService:
         self.ctx = ctx
         self.client = Client()
         self._box: Box | None = None
-        self._token_loaded = False
         self.last_loop = 0
         self.running: set[int] = set()          # repositories being polled right now
 
@@ -206,9 +198,12 @@ class GitHubService:
         if not self.client.token or self.ctx.settings.get("gh_paused"):
             return
         for row in await self.due(now):
-            if self.client.waiting(now):
+            if self.client.waiting(now) or self.ctx.settings.get("gh_paused"):
                 break
-            await self.poll(bot, row["id"])
+            try:
+                await self.poll(bot, row["id"])
+            except Exception:                       # one broken repository must not hold up the others
+                log.exception("github %s: poll failed", row["full_name"])
         await self.prune(now)
 
     async def run(self, bot: Bot) -> None:
@@ -344,6 +339,9 @@ class GitHubService:
             raise
         except Exception:
             self.client.forget_cache(f"{API}/repos/{repo['full'] if repo else row['full_name']}/")
+            # (its turn is over: the next try comes after the normal interval, not on every loop)
+            await self.ctx.db.execute("UPDATE gh_repos SET last_poll=?, last_error=? WHERE id=?",
+                                      (now, "خطای داخلی هنگام بررسی (جزئیات در لاگ سرور)", rid))
             raise
         await self.ctx.db.execute("UPDATE gh_repos SET state=?, last_poll=?, last_error='' WHERE id=?",
                                   (json.dumps(state), now, rid))
@@ -480,7 +478,7 @@ class GitHubService:
         return Event(key, repo["id"], repo["full"], repo["url"], pr.get("html_url", ""), values,
                      item=f"pr:{pr['number']}", when=iso(when), branch=values["base"], labels=labels,
                      people=tuple(p for p in people if p), bot=is_bot(author), draft=bool(pr.get("draft")),
-                     ready=key == "pr_ready", links={"files_url": f"{pr.get('html_url', '')}/files"})
+                     links={"files_url": f"{pr.get('html_url', '')}/files"})
 
     # ---- issues ----------------------------------------------------------------------------------------------------
     async def issues(self, repo: dict, state: dict) -> list[Event]:

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile, CallbackQuery
 
 from ...context import AppContext
+from ...core.htmlutil import esc
 from ...services.backup import TOO_LARGE, make_backup_bytes
 from ...ui import ab, flash, kb, show
 from .guards import guard
@@ -39,5 +41,9 @@ async def cb_now(cb: CallbackQuery, ctx: AppContext) -> None:
     data, name = await make_backup_bytes(ctx)
     if data is None:
         return await flash(cb.message, TOO_LARGE, seconds=30) if cb.message else None
-    await cb.bot.send_document(cb.from_user.id, BufferedInputFile(data, name), caption="💾 بکاپ دیتابیس")
+    try:
+        await cb.bot.send_document(cb.from_user.id, BufferedInputFile(data, name), caption="💾 بکاپ دیتابیس")
+    except TelegramAPIError as e:
+        return await flash(cb.message, f"❌ بکاپ فرستاده نشد: <code>{esc(str(e)[:200])}</code>\nدوباره امتحان کنید یا روی "
+                           "سرور <code>sudo mcmanagerbot backup</code> بزنید.", seconds=30) if cb.message else None
     await ctx.audit(cb.from_user.id, "backup_download")

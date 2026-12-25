@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
 from ...core.htmlutil import esc, normalize_vars, plain, var_lines
-from ...ui import ab, flash, kb, show
+from ...ui import ab, flash, kb, paged, show
 from .guards import guard
 from .inputs import ask, on_input
 
@@ -20,6 +20,7 @@ VARS = {"name": "نام کاربر", "ticket_id": "شماره‌ی گفتگو"}
 async def list_screen(event, ctx: AppContext) -> None:
     items = await ctx.db.fetchall("SELECT * FROM canned ORDER BY sort, id")
     rows = [[ab(c["title"], f"adm:cn:{c['id']}")] for c in items]
+    rows = paged(rows, "adm:cn")
     rows += [[ab("➕ پاسخ آماده‌ی جدید", "adm:cn:new")], [ab("🔙 بازگشت", "adm:set")]]
     await show(event, "⚡️ <b>پاسخ‌های آماده</b>\n"
                       "متن‌هایی که در صفحه‌ی هر گفتگو با یک کلیک برای کاربر ارسال می‌شوند.\n\n"

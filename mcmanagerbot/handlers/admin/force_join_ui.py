@@ -1,12 +1,15 @@
 """Forced channel membership: the channel list (add, switch on/off, link, title, delete) and an access check."""
 from __future__ import annotations
 
+import re
+
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
+from ...core.utils import tag
 from ...core.htmlutil import esc
 from ...services import force_join
 from ...ui import ab, flash, kb, show
@@ -41,7 +44,7 @@ async def list_screen(event, ctx: AppContext) -> None:
             lines.append(f"\n❌ <b>{esc(c.get('title') or c['chat'])}</b>: عضویت قابل بررسی نیست و کاربران بدون "
                          f"بررسی وارد می‌شوند.\n<code>{esc(err[:150])}</code>")
     rows = [[ab(f"{'' if c.get('enabled', True) else '🚫 '}{'❌ ' if c['chat'] in force_join.errors else ''}"
-                f"{c.get('title') or c['chat']}", f"adm:fj:{i}")]
+                f"{c.get('title') or c['chat']}", f"adm:fj:{i}:open:{tag(c['chat'])}")]
             for i, c in enumerate(chans)]
     rows.append([ab("⚪️ خاموش کردن عضویت اجباری" if on else "🟢 روشن کردن عضویت اجباری", "adm:fj:onoff")])
     if chans:
@@ -72,7 +75,7 @@ async def in_try(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> N
     origin = getattr(msg, "forward_origin", None)
     uid = getattr(getattr(origin, "sender_user", None), "id", None)
     text = (msg.text or "").strip()
-    if uid is None and text.lstrip("-").isdecimal() and len(text) <= 20:
+    if uid is None and re.fullmatch(r"-?\d{1,19}", text):
         uid = int(text)
     if uid is None:
         await flash(msg, "⚠️ یک آیدی عددی بفرستید.")
@@ -114,13 +117,14 @@ async def item_screen(event, ctx: AppContext, i: int) -> None:
         return await list_screen(event, ctx)
     c = chans[i]
     enabled = c.get("enabled", True)
+    t = tag(c["chat"])
     text = (f"📣 <b>{esc(c.get('title') or c['chat'])}</b>\n\nشناسه: <code>{esc(c['chat'])}</code>\n"
             f"لینک عضویت: {esc(c.get('url') or '—')}\nوضعیت: {'✅ فعال' if enabled else '🚫 غیرفعال'}")
     await show(event, text, kb(
-        [ab("✏️ نام", f"adm:fj:{i}:title"), ab("🔗 لینک", f"adm:fj:{i}:url")],
-        [ab("🩺 بررسی دسترسی ربات", f"adm:fj:{i}:test")],
-        [ab("🚫 غیرفعال کن" if enabled else "✅ فعال کن", f"adm:fj:{i}:toggle")],
-        [ab("🗑 حذف", f"adm:fj:{i}:del")], [ab("🔙 بازگشت", "adm:fj")]))
+        [ab("✏️ نام", f"adm:fj:{i}:title:{t}"), ab("🔗 لینک", f"adm:fj:{i}:url:{t}")],
+        [ab("🩺 بررسی دسترسی ربات", f"adm:fj:{i}:test:{t}")],
+        [ab("🚫 غیرفعال کن" if enabled else "✅ فعال کن", f"adm:fj:{i}:toggle:{t}")],
+        [ab("🗑 حذف", f"adm:fj:{i}:del:{t}")], [ab("🔙 بازگشت", "adm:fj")]))
 
 
 async def access_report(event, ctx: AppContext, chat: str) -> str:
@@ -138,14 +142,15 @@ async def access_report(event, ctx: AppContext, chat: str) -> str:
     return "⚠️ ربات ادمین این کانال نیست؛ عضویت قابل بررسی نیست. ربات را ادمین کانال کنید."
 
 
-@router.callback_query(F.data.regexp(r"^adm:fj:\d+(:\w+)?$"))
+@router.callback_query(F.data.regexp(r"^adm:fj:\d+(:\w+){0,2}$"))
 async def cb_item(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     parts = cb.data.split(":")
     i, action = int(parts[2]), (parts[3] if len(parts) > 3 else "")
     chans = force_join.channels(ctx, only_enabled=False)
-    if not 0 <= i < len(chans):
-        return await list_screen(cb, ctx)
-    back = f"adm:fj:{i}"
+    if not 0 <= i < len(chans) or (len(parts) > 4 and parts[4] != tag(chans[i]["chat"])):
+        return await list_screen(cb, ctx)       # (the list changed meanwhile: another channel has this place now)
+    t = tag(chans[i]["chat"])
+    back = f"adm:fj:{i}:open:{t}"
     if action == "toggle":
         chans[i]["enabled"] = not chans[i].get("enabled", True)
         await save(ctx, chans, cb.from_user.id, f"toggle {chans[i]['chat']}")
@@ -154,13 +159,13 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
         return await show(cb, report, kb([ab("🔙 بازگشت", back)]))
     elif action == "title":
         return await ask(cb, state, "fj_title", "✏️ نام کانال را بفرستید (روی دکمه‌ی عضویت نمایش داده می‌شود).",
-                         back, i=i)
+                         back, i=i, chat=chans[i]["chat"])
     elif action == "url":
         return await ask(cb, state, "fj_url", "🔗 لینک عضویت را بفرستید (مثلاً <code>https://t.me/MrClockHub</code> "
-                         "یا لینک دعوت کانال خصوصی).", back, i=i)
+                         "یا لینک دعوت کانال خصوصی).", back, i=i, chat=chans[i]["chat"])
     elif action == "del":
         return await show(cb, f"🗑 کانال «{esc(chans[i].get('title') or chans[i]['chat'])}» از عضویت اجباری حذف شود؟",
-                          kb([ab("✅ بله، حذف شود", f"adm:fj:{i}:delok"), ab("↩️ نه", back)]))
+                          kb([ab("✅ بله، حذف شود", f"adm:fj:{i}:delok:{t}"), ab("↩️ نه", back)]))
     elif action == "delok":
         removed = chans.pop(i)
         await save(ctx, chans, cb.from_user.id, f"delete {removed['chat']}")
@@ -168,9 +173,10 @@ async def cb_item(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
     await item_screen(cb, ctx, i)
 
 
-async def _update(msg: Message, ctx: AppContext, i: int, field: str, value: str) -> None:
+async def _update(msg: Message, ctx: AppContext, d: dict, field: str, value: str) -> None:
     chans = force_join.channels(ctx, only_enabled=False)
-    if 0 <= i < len(chans):
+    i = next((n for n, c in enumerate(chans) if c["chat"] == d.get("chat")), -1)
+    if i >= 0:
         chans[i][field] = value
         await save(ctx, chans, msg.from_user.id, f"{field} {chans[i]['chat']}")
     await item_screen(msg, ctx, i)
@@ -182,7 +188,7 @@ async def in_title(msg: Message, ctx: AppContext, d: dict, state: FSMContext) ->
     if not title:
         await flash(msg, "⚠️ نام خالی است.")
         return await item_screen(msg, ctx, d["i"])
-    await _update(msg, ctx, d["i"], "title", title)
+    await _update(msg, ctx, d, "title", title)
 
 
 @on_input("fj_url")
@@ -192,7 +198,7 @@ async def in_url(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> N
     if not force_join.valid_link(url):
         await flash(msg, "⚠️ لینک نامعتبر است (باید با https://t.me/ شروع شود).")
         return await item_screen(msg, ctx, d["i"])
-    await _update(msg, ctx, d["i"], "url", url)
+    await _update(msg, ctx, d, "url", url)
 
 
 # ---------------- adding a channel ----------------
@@ -224,5 +230,5 @@ async def in_add(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> N
     await save(ctx, chans, msg.from_user.id, f"add {chat}")
     i = len(chans) - 1
     if not url:                           # a private channel: the invite link is needed for the join button
-        return await ask(msg, state, "fj_url", "🔗 کانال خصوصی است؛ لینک دعوت آن را بفرستید.", f"adm:fj:{i}", i=i)
+        return await ask(msg, state, "fj_url", "🔗 کانال خصوصی است؛ لینک دعوت آن را بفرستید.", f"adm:fj:{i}", i=i, chat=chat)
     await item_screen(msg, ctx, i)

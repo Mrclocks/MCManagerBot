@@ -102,16 +102,25 @@ class Database:
         lock alone does not cover several statements)."""
         return self._section
 
-    async def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
-        async with self._lock:
+    async def _write(self, sql: str, params: Sequence[Any]) -> aiosqlite.Cursor:
+        """One committed statement (the caller holds the lock). A failed or cancelled one is rolled back, so no open
+        transaction is left behind for the next statement to commit."""
+        try:
             cur = await self.conn.execute(sql, params)
             await self.conn.commit()
+            return cur
+        except BaseException:
+            await self.conn.rollback()
+            raise
+
+    async def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
+        async with self._lock:
+            cur = await self._write(sql, params)
             return cur.lastrowid or 0
 
     async def rowcount(self, sql: str, params: Sequence[Any] = ()) -> int:
         async with self._lock:
-            cur = await self.conn.execute(sql, params)
-            await self.conn.commit()
+            cur = await self._write(sql, params)
             return cur.rowcount
 
     async def batch(self, statements: Iterable[tuple[str, Sequence[Any]]]) -> list[int]:
@@ -124,7 +133,7 @@ class Database:
                     ids.append(cur.lastrowid or 0)
                 await self.conn.commit()
                 return ids
-            except Exception:
+            except BaseException:                  # (a cancelled batch too: half of it must not be committed later)
                 await self.conn.rollback()
                 raise
 

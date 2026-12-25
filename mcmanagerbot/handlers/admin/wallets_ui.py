@@ -7,7 +7,7 @@ from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
 from ...core.htmlutil import admin_html, as_html, esc, plain
-from ...ui import ab, flash, kb, show
+from ...ui import ab, flash, kb, paged, show
 from .guards import guard
 from .inputs import ask, on_input
 
@@ -35,6 +35,7 @@ async def screen(event, ctx: AppContext) -> None:
         lines.append("\n⚠️ <i>هیچ ولت فعالی نیست؛ تا ولت اضافه نکنید دونیت ممکن نیست.</i>")
     buttons = [[ab(f"{'' if w['enabled'] else '🚫 '}{plain(as_html(w['network']))} — {short(w['address'])}", f"adm:wl:{w['id']}")]
                for w in rows]
+    buttons = paged(buttons, "adm:wl")
     buttons += [[ab("➕ افزودن ولت", "adm:wlnew")], [ab("🔙 بازگشت", "adm:c:pay")]]
     await show(event, "\n".join(lines), kb(*buttons))
 

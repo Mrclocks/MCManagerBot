@@ -88,8 +88,6 @@ DEFAULTS: dict[str, dict[str, str]] = {
     },
 }
 
-KIND_TITLE = {"feature": "درخواست فیچر", "bug": "گزارش باگ", "pm": "پیام شخصی"}
-
 COMMON_TEXTS = [
     TextDef("ticket_wait", "tickets", "پیام‌های زیاد بدون پاسخ",
             "⏳ پیام‌های قبلی شما هنوز پاسخ داده نشده‌اند؛ لطفاً تا پاسخ مدیریت صبر کنید."),

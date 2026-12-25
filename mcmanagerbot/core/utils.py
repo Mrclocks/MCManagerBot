@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import re
+import zlib
 
 _DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩٫٬،", "01234567890123456789.,,")
 
@@ -25,6 +26,17 @@ def parse_number(s: str | None) -> float | None:
     except ValueError:
         return None
     return v if v >= 0 and math.isfinite(v) else None
+
+
+def tag(text: str) -> str:
+    """A short fingerprint of a list item for its "remove" button: the button of a list that has changed meanwhile (a
+    double tap, another admin) must not remove whatever took the item's place."""
+    return f"{zlib.crc32(text.encode()):08x}"
+
+
+def like(text: str) -> str:
+    """A LIKE pattern for "contains this text" (with ESCAPE '\\'): % and _ typed by a person mean themselves."""
+    return "%" + re.sub(r"([\\%_])", r"\\\1", text) + "%"
 
 
 def fmt_num(x: float) -> str:

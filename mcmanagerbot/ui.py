@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from contextvars import ContextVar
 from typing import Any
 
 from aiogram import Bot
@@ -52,6 +54,40 @@ def auto_style(text: str) -> str | None:
 def ab(text: str, cb: str, style: str | None = None) -> InlineKeyboardButton:
     """Admin-panel button; without an explicit style it is coloured by its role (see `auto_style`)."""
     return InlineKeyboardButton(text=text, callback_data=cb, style=style or auto_style(text))
+
+
+# ---- long lists: pages --------------------------------------------------------------------------------------------
+# Telegram refuses a keyboard of more than 100 buttons. A page button carries the list's own callback with "~<page>" at
+# its end; the middleware takes that off before any handler sees it (split_page), so a list needs no route of its own.
+PER_PAGE = 20
+_PAGE: ContextVar[int] = ContextVar("page", default=0)
+_PAGE_TAG = re.compile(r"~(\d{1,4})$")
+
+
+def split_page(data: str) -> str:
+    """The callback data without its page, which is remembered for `paged` (0 when there is none)."""
+    m = _PAGE_TAG.search(data or "")
+    _PAGE.set(int(m[1]) if m else 0)
+    return data[:m.start()] if m else data
+
+
+def paged(rows: list[list[InlineKeyboardButton]], cb: str, *, stay: bool = False,
+          size: int = PER_PAGE) -> list[list[InlineKeyboardButton]]:
+    """The rows of the current page, then ◀️ / ▶️ when there are more. `cb`: the callback that shows the list. `stay`:
+    the buttons act on the list itself (e.g. "remove"), so it comes back on the same page."""
+    pages = max(1, -(-len(rows) // size))
+    page = min(_PAGE.get(), pages - 1)
+    if pages == 1:
+        return rows
+    out = rows[page * size:(page + 1) * size]
+    if stay and page:
+        out = [[b.model_copy(update={"callback_data": f"{b.callback_data}~{page}"}) if b.callback_data else b
+                for b in row] for row in out]
+    nav = [ab("◀️", f"{cb}~{page - 1}")] if page else []
+    nav.append(ab(f"{page + 1} / {pages}", f"{cb}~{page}"))
+    if page + 1 < pages:
+        nav.append(ab("▶️", f"{cb}~{page + 1}"))
+    return [*out, nav]
 
 
 async def _with_fallback(call, text: str | None, markup: InlineKeyboardMarkup | None, **kw: Any):

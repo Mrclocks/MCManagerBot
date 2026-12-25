@@ -2,8 +2,13 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+DEFAULT_TZ = "Asia/Tehran"
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
@@ -20,6 +25,23 @@ def parse_env_file(path: Path) -> dict[str, str]:
             v = v[1:-1]
         out[k.strip()] = v
     return out
+
+
+def _timezone(name: str) -> str:
+    """A mistyped time zone must not stop the bot (it is used for almost every date shown)."""
+    try:
+        ZoneInfo(name)
+        return name
+    except (KeyError, ValueError, OSError):
+        print(f"TZ_NAME={name!r} is not a time zone; using {DEFAULT_TZ}", file=sys.stderr)
+        return DEFAULT_TZ
+
+
+def _log_level(name: str) -> str:
+    if name in LOG_LEVELS:
+        return name
+    print(f"LOG_LEVEL={name!r} is not one of {', '.join(LOG_LEVELS)}; using INFO", file=sys.stderr)
+    return "INFO"
 
 
 @dataclass(frozen=True)
@@ -50,7 +72,7 @@ def load_config(env_file: str | Path | None = None) -> Config:
         claim_code=os.environ.get("CLAIM_CODE", "").strip() or None,
         db_path=Path(os.environ.get("DB_PATH", str(data_dir / "mcmanagerbot.db"))),
         backup_dir=Path(os.environ.get("BACKUP_DIR", str(data_dir / "backups"))),
-        timezone=os.environ.get("TZ_NAME", "Asia/Tehran"),
-        log_level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        timezone=_timezone(os.environ.get("TZ_NAME", "").strip() or DEFAULT_TZ),
+        log_level=_log_level(os.environ.get("LOG_LEVEL", "").strip().upper() or "INFO"),
         secret_key=os.environ.get("SECRET_KEY", "").strip() or None,
     )
