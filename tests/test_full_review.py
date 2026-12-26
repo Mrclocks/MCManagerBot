@@ -450,3 +450,32 @@ async def test_a_broadcast_that_crashes_does_not_say_it_is_done(audience, monkey
     assert "نیمه‌کاره" in h.screen()[0] and "✅" not in h.screen()[0] and "bc:res" in callbacks(h)
     await h.press("bc:drop", uid=OWNER)
     assert h.ctx.settings.get("bc_running") is None and 5 in deleted(h)
+
+
+async def test_a_new_broadcast_does_not_lose_an_unfinished_one(audience):
+    h = audience
+    old = {"admin": OWNER, "p": {"mid": 5, "btn": ["b", "https://t.me/x"], "aud": "all"}, "last_id": 18, "ok": 8,
+           "blocked": 0, "failed": 0}
+    await h.ctx.settings.set("bc_running", old)
+    broadcast_ui.start(h.bot, h.ctx, OWNER, {"mid": 6, "btn": None, "aud": "all"}, None)
+    await finished()
+    assert h.ctx.settings.get("bc_running") == old and "bc:res" in callbacks(h)
+    h.session.calls.clear()
+    await h.press("bc:res", uid=OWNER)
+    await finished()
+    sent = [d for d in calls(h, "CopyMessage")]
+    assert [d["chat_id"] for d in sent if d["chat_id"] in range(11, 21)] == [19, 20] and {d["message_id"] for d in sent} == {5}
+    assert h.ctx.settings.get("bc_running") is None
+
+
+async def test_purge_in_a_forum_says_when_old_messages_had_to_stay(h):
+    await setup_group(h)
+    protect.TOPIC_OF.clear()
+    first = gmsg(MEMBER, "old")
+    for _ in range(20):
+        gmsg(MEMBER, "sent while the bot did not listen")
+    cmd = gmsg(ADMIN, "/purge", first)
+    cmd = cmd.model_copy(update={"chat": Chat(id=GROUP, type="supergroup", title="g", is_forum=True)})
+    await h.dp.feed_update(h.bot, Update(update_id=next(_ids), message=cmd))
+    assert calls(h, "DeleteMessages")[-1]["message_ids"] == [first.message_id, cmd.message_id]
+    assert "کدام تاپیک" in public(h)[-1]

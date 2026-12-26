@@ -391,9 +391,11 @@ async def cmd_purge(msg: Message, ctx: AppContext) -> None:
         await notice(msg, "⚠️ حداکثر ۱۰۰۰ پیام را می‌توان یک‌جا پاک کرد.")
         return
     ids = list(range(first, last + 1))
+    unknown = 0
     if msg.chat.is_forum:                            # the other topics' messages lie between them: they must stay
         from .protect import TOPIC_OF, topic_of
         here = topic_of(msg)
+        unknown = sum((msg.chat.id, i) not in TOPIC_OF for i in ids[1:-1])     # sent before the bot's last start
         ids = [i for i in ids if i in (first, last) or TOPIC_OF.get((msg.chat.id, i)) == here]
     done = 0
     for i in range(0, len(ids), 100):
@@ -406,7 +408,10 @@ async def cmd_purge(msg: Message, ctx: AppContext) -> None:
             return
     await modlog(msg.bot, ctx, msg.chat.id, "purge", by=by_of(msg), extra=f"🗑 {max(done - 1, 0)} پیام")
     try:
-        sent = await msg.bot.send_message(msg.chat.id, text("g_purged", count=max(done - 1, 0)),
+        # (a few numbers are always unknown: deleted messages and the bot's own ones)
+        note = ("\n<i>پیام‌هایی که پیش از آخرین روشن شدن ربات فرستاده شده‌اند ماندند، چون معلوم نیست مال کدام تاپیک‌اند.</i>"
+                if unknown > 5 and unknown >= len(ids) else "")
+        sent = await msg.bot.send_message(msg.chat.id, text("g_purged", count=max(done - 1, 0)) + note,
                                           message_thread_id=msg.message_thread_id if msg.is_topic_message else None)
         await ctx.cleaner.track(msg.chat.id, sent.message_id, "notice", 30)
     except TelegramAPIError:
