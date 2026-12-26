@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from ..core.htmlutil import TEXT_LIMIT
 from ..core.textnorm import norm
-from . import brief as project_brief, budget, crypto, docs, providers, repo as local_repo
+from . import brief as project_brief, budget, docs, models, providers, repo as local_repo
 from .providers import ProviderError, ToolCall, Usage
 
 if TYPE_CHECKING:
@@ -221,37 +221,11 @@ async def _source_ids(ctx: AppContext, raw_ids: list[int], shown_ids: set[int]) 
 
 
 # ---- models --------------------------------------------------------------------------------------------------------
-async def _load_model(ctx: AppContext, model_id: int | None):
-    if not model_id:
-        return None, None
-    m = await ctx.db.fetchone("SELECT * FROM ai_models WHERE id=?", (model_id,))
-    if m is None:
-        return None, None
-    c = await ctx.db.fetchone("SELECT * FROM ai_conns WHERE id=?", (m["conn_id"],))
-    if c is None:
-        return None, None
-    return m, c
-
-
-async def _resolve_key(ctx: AppContext, conn_row) -> str | None:
-    """Decrypted API key ('' if none needed), or None if it can't be used (marked for re-entry)."""
-    if conn_row["status"] == "rekey":
-        return None
-    if not conn_row["key_enc"]:
-        return ""
-    plain = crypto.decrypt(ctx.config, conn_row["key_enc"])
-    if plain is None:
-        await ctx.db.execute(
-            "UPDATE ai_conns SET status='rekey', last_error=? WHERE id=?",
-            ("کلید قابل خواندن نیست؛ دوباره وارد کنید.", conn_row["id"]),
-        )
-    return plain
-
-
 def _add_usage(a: Usage, b: Usage) -> None:
     a.tok_in += b.tok_in
     a.tok_out += b.tok_out
     a.cache_write += b.cache_write
+    a.cache_write_1h += b.cache_write_1h
     a.cache_read += b.cache_read
 
 
@@ -361,8 +335,10 @@ async def _converse(ctx: AppContext, c_row, m_row, api_key: str, admin_rules: st
 
 
 # ---- cache & log -----------------------------------------------------------------------------------------------
-def _cache_key(question: str, source: str, model_id: int) -> str:
-    return hashlib.sha256(f"{norm(question)}|{source}|{model_id}".encode()).hexdigest()
+def _cache_key(question: str, source: str, model_id: int, *how: Any) -> str:
+    """`how`: everything else the answer depends on (the admin's rules, thinking effort, strong model...): after a
+    change the old answers are no longer given."""
+    return hashlib.sha256("\x1f".join(map(str, (norm(question), source, model_id, *how))).encode()).hexdigest()
 
 
 async def _cache_get(ctx: AppContext, key: str) -> dict[str, Any] | None:
@@ -377,8 +353,11 @@ async def _cache_get(ctx: AppContext, key: str) -> dict[str, Any] | None:
 
 async def _cache_put(ctx: AppContext, key: str, source: str, res: AnswerResult) -> None:
     payload = {"text": res.text, "section_ids": res.section_ids, "model_label": res.model_label}
-    await ctx.ai_db.execute("INSERT OR REPLACE INTO ai_cache(key, source, ts, payload) VALUES(?,?,?,?)",
-                            (key, source, int(time.time()), json.dumps(payload, ensure_ascii=False)))
+    now = int(time.time())
+    await ctx.ai_db.batch([
+        ("DELETE FROM ai_cache WHERE ts<?", (now - CACHE_TTL,)),
+        ("INSERT OR REPLACE INTO ai_cache(key, source, ts, payload) VALUES(?,?,?,?)",
+         (key, source, now, json.dumps(payload, ensure_ascii=False)))])
 
 
 LOG_KEEP_DAYS = 90
@@ -438,25 +417,26 @@ async def answer(
     ids = model_ids if model_ids is not None else [ctx.settings.get("ai_main"), ctx.settings.get("ai_backup")]
     seen_models: set[int] = set()
     for i, mid in enumerate(ids):
-        m, c = await _load_model(ctx, mid)
+        m, c = await models.load(ctx, mid)
         if m and c and m["id"] not in seen_models:
             seen_models.add(m["id"])
             queue.append(("main" if i == 0 else "backup", m, c))
     if not queue:
         return await _finish(AnswerResult(error="مدل هوش مصنوعی انتخاب نشده است."))
-    strong_m, strong_c = (None, None) if model_ids is not None else await _load_model(ctx, ctx.settings.get("ai_strong"))
+    strong_m, strong_c = (None, None) if model_ids is not None else await models.load(ctx, ctx.settings.get("ai_strong"))
 
-    cache_key = _cache_key(question, source, queue[0][1]["id"])
+    admin_rules = (ctx.settings.get("ai_rules") or "").strip() or DEFAULT_RULES
+    cache_key = _cache_key(question, source, queue[0][1]["id"], admin_rules, _effort_for(ctx, "main"),
+                           strong_m["id"] if strong_m is not None else 0, _effort_for(ctx, "strong"))
     if use_cache and not context and not images:
         hit = await _cache_get(ctx, cache_key)
         if hit:
             res = AnswerResult(text=hit.get("text", ""), section_ids=list(hit.get("section_ids") or []), found=True,
                                model_label=hit.get("model_label", ""), cached=True, source=source)
-            await budget.record_usage(bot, ctx, chat_id=chat_id, user_id=user_id, model_id=queue[0][1]["id"],
+            await budget.record_usage(bot, ctx, chat_id=chat_id, user_id=user_id, model_id=budget.CACHED,
                                       usage=Usage(0, 0), cost_usd=0.0)
             return await _finish(res)
 
-    admin_rules = (ctx.settings.get("ai_rules") or "").strip() or DEFAULT_RULES
     repo_map = local_repo.load_repo_map(ctx.config, source).strip()
     brief_text = (await project_brief.get(ctx, source)).strip()
     whole_limit = project_brief.FULL_CODE_TOKENS if queue[0][2]["provider"] in _CLAUDE_PROVIDERS \
@@ -493,7 +473,7 @@ async def answer(
     while queue:
         role, m_row, c_row = queue.pop(0)
         label = m_row["label"] or m_row["model"]
-        api_key = await _resolve_key(ctx, c_row)
+        api_key = await models.key_of(ctx, c_row)
         if api_key is None:
             last_err = "کلید اتصال نیاز به ورود دوباره دارد."
             main_err = main_err or (last_err if role == "main" else None)
@@ -545,6 +525,8 @@ async def answer(
             await budget.notify_fallback(bot, ctx, main_label, label, main_err)
 
         found, ans_text, raw_ids = (False, "", []) if reply.refused else parse_answer(reply.text)
+        if found and reply.truncated:                 # cut at the length limit: say so instead of ending mid-sentence
+            ans_text = ans_text.rstrip() + " …"
         res = AnswerResult(
             text=_fit_answer(ans_text) if found else "",
             section_ids=await _source_ids(ctx, raw_ids, run.shown) if found else [],
@@ -558,7 +540,7 @@ async def answer(
             not_found = res
             queue = [("strong", strong_m, strong_c)]      # one more try with the strong model, then stop
             continue
-        if res.found and use_cache and not context and not images:
+        if res.found and use_cache and not context and not images and not reply.truncated:
             await _cache_put(ctx, cache_key, source, res)
         return await _finish(res)
 

@@ -87,12 +87,10 @@ CATEGORIES: dict[str, tuple] = {
 
 
 def value_label(ctx: AppContext, key: str) -> str:
-    _, kind, _, opt = SETTINGS[key]
+    kind = SETTINGS[key][1]
     v = ctx.settings.get(key)
     if kind == "toggle":
         return "🟢 روشن" if v else "⚪️ خاموش"
-    if kind == "cycle":
-        return opt.get(v, str(v))
     return str(v)
 
 

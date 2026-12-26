@@ -338,6 +338,40 @@ async def user_message(bot: Bot, ctx: AppContext, tid: int, msg: Message) -> int
     return n
 
 
+async def message_edited(bot: Bot, ctx: AppContext, msg: Message) -> bool:
+    """Someone edited a message that is part of a conversation (possible while typed messages are not tidied away): the
+    stored text follows, and so do the cards / notifications and the screens that show it. Nobody is notified again."""
+    if not content_type(msg):
+        return False
+    r = await ctx.db.fetchone("SELECT m.id, m.sender, m.ticket_id FROM ticket_msgs m JOIN tickets t ON t.id=m.ticket_id "
+                              "WHERE m.chat_id=? AND m.message_id=? AND m.sender IN ('user','admin') AND t.status<>'closed' "
+                              "ORDER BY m.id DESC LIMIT 1", (msg.chat.id, msg.message_id))
+    if r is None:
+        return False
+    html = cut_html(msg.html_text, STORE_HTML) if (msg.text or msg.caption) else ""
+    await ctx.db.execute("UPDATE ticket_msgs SET preview=?, body=?, html=?, ctype=?, file_id=? WHERE id=?",
+                         (preview_of(msg), body_of(msg), html, content_type(msg), file_of(msg), r["id"]))
+    row = await get(ctx, r["ticket_id"])
+    if r["sender"] == "admin":
+        if row["user_notif"] and await _still_notif(ctx, row["user_id"], row["user_notif"]):
+            await notify_user(bot, ctx, row["id"], silent=True)
+        elif USER_LIVE is not None:
+            await USER_LIVE(bot, ctx, row["id"], row["user_id"])
+        return True
+    text = await card_text(ctx, row)
+    for admin_id in await ctx.admin_ids("support"):
+        if LIVE is not None and await LIVE(bot, ctx, row["id"], admin_id):
+            continue
+        card = await ctx.db.scalar("SELECT message_id FROM ticket_notifs WHERE ticket_id=? AND admin_id=?",
+                                   (row["id"], admin_id))
+        if card:
+            try:
+                await bot.edit_message_text(text, chat_id=admin_id, message_id=card, reply_markup=admin_markup(row))
+            except TelegramAPIError as e:
+                log.debug("card of ticket #%s in %s not updated: %s", row["id"], admin_id, e)
+    return True
+
+
 # set by the user's conversation screen: (bot, ctx, ticket id, user id) -> True when the user has that conversation open
 # right now and their screen was updated in place (no notification is needed then)
 USER_LIVE = None
@@ -567,11 +601,12 @@ def stamp(ts: int, tz, now: int | None = None) -> str:
 
 
 async def _names(ctx: AppContext, rows) -> dict[int, str]:
-    out: dict[int, str] = {}
-    for aid in {r["admin_id"] for r in rows if r["admin_id"]}:
-        u = await ctx.db.fetchone("SELECT first_name FROM users WHERE id=?", (aid,))
-        out[aid] = esc(u["first_name"]) if u and u["first_name"] else "مدیریت"
-    return out
+    ids = sorted({r["admin_id"] for r in rows if r["admin_id"]})
+    if not ids:
+        return {}
+    known = {u["id"]: u["first_name"] for u in await ctx.db.fetchall(
+        f"SELECT id, first_name FROM users WHERE id IN ({','.join('?' * len(ids))})", ids)}
+    return {aid: esc(known[aid]) if known.get(aid) else "مدیریت" for aid in ids}
 
 
 def pay_line(p) -> str:
@@ -800,8 +835,10 @@ async def autoclose(bot: Bot, ctx: AppContext, now: int | None = None) -> None:
     now = now or int(time.time())
     rows = await ctx.db.fetchall(
         "SELECT * FROM tickets WHERE status='answered' AND updated_at<? "
-        "AND NOT (kind='bug' AND COALESCE(stage, '') IN ('confirmed','fixing')) ORDER BY id LIMIT 100",
-        (now - days * 86400,))
+        "AND NOT (kind='bug' AND COALESCE(stage, '') IN ('confirmed','fixing')) "
+        # (the ones reminded less than a day ago wait: they must not take the place of the others in the 100)
+        "AND (reminded_at IS NULL OR reminded_at<=?) ORDER BY id LIMIT 100",
+        (now - days * 86400, now - REMIND_GRACE))
     for row in rows:
         if row["reminded_at"] is None:
             ok = await _user_notice(bot, ctx, row, ctx.texts.get("ticket_remind", ticket_id=row["id"]),

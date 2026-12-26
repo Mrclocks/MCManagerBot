@@ -15,6 +15,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from ...context import AppContext
 from ...core import jdate
+from ...core.htmlutil import esc
 from ...core.utils import ascii_digits
 from ...ui import ab, flash, kb, send, show
 from .guards import guard
@@ -110,7 +111,7 @@ async def preview(event, ctx: AppContext) -> None:
         await ctx.cleaner.track(admin, prev.message_id, "notice", 3600)
     except TelegramAPIError as e:
         p["btn"] = None
-        await send(event.bot, admin, f"⚠️ پیش‌نمایش ساخته نشد (لینک یا پیام نامعتبر است): <code>{str(e)[:180]}</code>",
+        await send(event.bot, admin, f"⚠️ پیش‌نمایش ساخته نشد (لینک یا پیام نامعتبر است): <code>{esc(str(e)[:180])}</code>",
                    kind="notice", ttl=30)
         return
     await send(event.bot, admin, *await confirm_view(ctx, p), kind="screen")
@@ -157,8 +158,8 @@ async def cb_btn(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
 async def in_btn(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     t = (msg.text or "").strip()
     p = PENDING.get(msg.from_user.id)
-    if p is None:
-        return
+    if p is None:                                    # (the bot was restarted while it was being prepared)
+        return await flash(msg, "⚠️ پیام همگانی دیگر در حافظه نیست؛ از «📢 پیام همگانی» دوباره شروع کنید.")
     if t == ".":
         p["btn"] = None
     else:
@@ -249,21 +250,69 @@ async def run_scheduled(bot, ctx: AppContext, now: int) -> bool:
 
 
 # ---- sending -------------------------------------------------------------------------------------------------------
-def start(bot, ctx: AppContext, admin: int, p: dict, status_id: int | None) -> None:
+def start(bot, ctx: AppContext, admin: int, p: dict, status_id: int | None, done: dict | None = None) -> None:
     RUNNING["on"] = True
     RUNNING["cancel"] = False
-    task = asyncio.create_task(run_broadcast(bot, ctx, admin, p, status_id), name="broadcast")
+    task = asyncio.create_task(run_broadcast(bot, ctx, admin, p, status_id, done), name="broadcast")
     TASKS.add(task)
     task.add_done_callback(TASKS.discard)
 
 
+async def stop() -> None:
+    """Shutdown: a running broadcast notes where it was (see offer_resume) before the database closes."""
+    tasks = list(TASKS)
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def resume_kb() -> InlineKeyboardMarkup:
+    return kb([ab("▶️ ادامه‌ی ارسال", "bc:res", "success"), ab("🗑 رها شود", "bc:drop")])
+
+
+async def offer_resume(bot, ctx: AppContext) -> None:
+    """Tell the admin about a broadcast that was interrupted (at start, or after another one was sent meanwhile); it
+    goes on only when they say so."""
+    run = ctx.settings.get("bc_running")
+    if not run or RUNNING["on"]:
+        return
+    await ctx.cleaner.hold(run["admin"], run["p"]["mid"], 24 * 3600)
+    await send(bot, run["admin"], f"⚠️ <b>یک ارسال همگانی نیمه‌کاره مانده است.</b>\n"
+                                  f"تا آن لحظه: موفق {run['ok']} · بلاک‌کرده {run['blocked']} · ناموفق {run['failed']}\n"
+                                  "می‌توانید از همان‌جا ادامه دهید (شاید چند نفر آخر پیام را دوباره بگیرند).",
+               resume_kb(), kind="keep")
+
+
+@router.callback_query(F.data.in_({"bc:res", "bc:drop"}))
+async def cb_resume(cb: CallbackQuery, ctx: AppContext) -> None:
+    run = ctx.settings.get("bc_running")
+    if RUNNING["on"]:
+        return await cb.answer("یک ارسال همگانی در حال انجام است.", show_alert=True)
+    if run and cb.data == "bc:res":
+        RUNNING["on"] = True                         # (before anything is awaited: a double tap starts it once)
+    if cb.message:
+        await ctx.cleaner.delete_now(cb.bot, cb.message.chat.id, [cb.message.message_id])
+    if not run:
+        return await cb.answer("ارسال نیمه‌کاره‌ای نمانده است.", show_alert=True)
+    if cb.data == "bc:drop":
+        await ctx.settings.set("bc_running", run.get("prior"))
+        await ctx.cleaner.delete_now(cb.bot, run["admin"], [run["p"]["mid"]])
+        await ctx.audit(cb.from_user.id, "broadcast_drop", f"mid={run['p']['mid']}")
+        await cb.answer("🗑 ارسال نیمه‌کاره رها شد.")
+        return await offer_resume(cb.bot, ctx)       # (an older one that is still unfinished)
+    status = await send(cb.bot, run["admin"], "🚀 ارسال همگانی ادامه پیدا کرد...",
+                        kb([ab("⛔️ توقف ارسال", "bc:stop")]), kind="keep")
+    await ctx.audit(cb.from_user.id, "broadcast_resume", f"mid={run['p']['mid']} after={run['last_id']}")
+    start(cb.bot, ctx, run["admin"], run["p"], status.message_id if status else None, run)
+
+
 @router.callback_query(F.data == "bc:go")
 async def cb_go(cb: CallbackQuery, ctx: AppContext) -> None:
+    if RUNNING["on"]:                                # (the prepared message stays: it can be sent afterwards)
+        return await cb.answer("یک ارسال همگانی در حال انجام است.", show_alert=True)
     p = PENDING.pop(cb.from_user.id, None)
     if not p:
         return await cb.answer("پیامی برای ارسال نیست.", show_alert=True)
-    if RUNNING["on"]:
-        return await cb.answer("یک ارسال همگانی در حال انجام است.", show_alert=True)
     shown = await show(cb, "🚀 ارسال شروع شد... پیشرفت و گزارش پایان همین‌جا می‌آید.",
                        kb([ab("⛔️ توقف ارسال", "bc:stop")]))
     await ctx.audit(cb.from_user.id, "broadcast", f"mid={p['mid']} aud={p.get('aud', 'all')}")
@@ -293,14 +342,26 @@ async def _progress(bot, admin: int, status_id: int | None, done: int, total: in
         pass                                     # the screen was replaced: the final report still comes
 
 
-async def run_broadcast(bot, ctx: AppContext, admin: int, p: dict, status_id: int | None = None) -> None:
-    ok = blocked = failed = 0
-    stopped = False
+async def run_broadcast(bot, ctx: AppContext, admin: int, p: dict, status_id: int | None = None,
+                        done: dict | None = None) -> None:
+    """Send to the whole audience. `done`: the saved progress of an interrupted broadcast that goes on. An unfinished
+    one that another broadcast overtakes (e.g. a scheduled one) is kept as its `prior` and offered again afterwards."""
+    prior = done.get("prior") if done else ctx.settings.get("bc_running")
+    done = done or {}
+    ok, blocked, failed = (done.get(k, 0) for k in ("ok", "blocked", "failed"))
+    last_id = done.get("last_id", 0)
+    stopped = crashed = False
+
+    async def save() -> None:
+        await ctx.settings.set("bc_running", {"admin": admin, "p": p, "last_id": last_id, "ok": ok, "blocked": blocked,
+                                              "failed": failed, "prior": prior})
     try:
+        await save()
         markup = user_markup(p["btn"])
         where, args = audience_sql(p.get("aud", "all"))
-        total = await ctx.db.scalar(f"SELECT COUNT(*) FROM users WHERE {where}", args, default=0)
-        last_id, shown_at = 0, time.monotonic()
+        total = ok + blocked + failed + await ctx.db.scalar(
+            f"SELECT COUNT(*) FROM users WHERE {where} AND id>?", (*args, last_id), default=0)
+        shown_at = time.monotonic()
         while True:
             users = await ctx.db.fetchall(
                 f"SELECT id FROM users WHERE {where} AND id>? ORDER BY id LIMIT ?", (*args, last_id, BATCH_SIZE))
@@ -310,7 +371,6 @@ async def run_broadcast(bot, ctx: AppContext, admin: int, p: dict, status_id: in
                 if RUNNING["cancel"]:
                     stopped = True
                     break
-                last_id = u["id"]
                 for attempt in range(3):
                     try:
                         await bot.copy_message(u["id"], admin, p["mid"], reply_markup=markup)
@@ -329,27 +389,40 @@ async def run_broadcast(bot, ctx: AppContext, admin: int, p: dict, status_id: in
                     except TelegramAPIError:
                         failed += 1
                         break
+                last_id = u["id"]
                 if time.monotonic() - shown_at >= PROGRESS_EVERY:
                     shown_at = time.monotonic()
+                    await save()
                     await _progress(bot, admin, status_id, ok + blocked + failed, max(total, ok + blocked + failed),
                                     ok, blocked, failed)
                 await asyncio.sleep(SEND_DELAY)
             if stopped:
                 break
+    except asyncio.CancelledError:                       # shutting down: continued after the restart
+        await save()
+        raise
     except Exception:
         log.exception("broadcast crashed")
+        crashed = True
+        await save()
     finally:
         RUNNING["on"] = False
         RUNNING["cancel"] = False
-    await ctx.cleaner.delete_now(bot, admin, [p["mid"]])
+    if not crashed:
+        await ctx.settings.set("bc_running", prior)
+        await ctx.cleaner.delete_now(bot, admin, [p["mid"]])
     note = "\n⚠️ پیام اصلی دیگر در دسترس نبود (پاک شده؟)." if not ok and failed else ""
-    head = "⛔️ ارسال همگانی متوقف شد." if stopped else "✅ ارسال همگانی تمام شد."
+    head = ("❌ ارسال همگانی با یک خطا نیمه‌کاره ماند (جزئیات در لاگ سرور)." if crashed else
+            "⛔️ ارسال همگانی متوقف شد." if stopped else "✅ ارسال همگانی تمام شد.")
+    markup = resume_kb() if crashed else None
     report = f"{head}\nموفق: <b>{ok}</b>\nبلاک‌کرده: {blocked}\nناموفق: {failed}{note}"
     if status_id is not None:
         try:
-            await bot.edit_message_text(report, chat_id=admin, message_id=status_id, reply_markup=None)
+            await bot.edit_message_text(report, chat_id=admin, message_id=status_id, reply_markup=markup)
             await ctx.cleaner.track(admin, status_id, "keep")   # the report stays (no longer a screen to clean up)
-            return
         except TelegramAPIError:
-            pass
-    await send(bot, admin, report, kind="keep")
+            status_id = None
+    if status_id is None:
+        await send(bot, admin, report, markup, kind="keep")
+    if prior and not crashed:
+        await offer_resume(bot, ctx)

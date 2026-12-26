@@ -153,7 +153,7 @@ async def test_bot_added_by_owner_registers_group_with_default_blocklist(h):
     assert any("مدیریت این گروه با من است" in t for t in sent_texts(h))
     assert not calls(h, "LeaveChat")
     words = {r["word"] for r in await h.ctx.db.fetchall("SELECT word FROM group_blocklist WHERE chat_id=?", (GROUP,))}
-    assert {"کیر", "کس کش", "تبلیغ", "مادرجنده"} <= words and "مادر" not in words and len(words) == 15
+    assert {"کیر", "کس کش", "مادرجنده"} <= words and not {"مادر", "تبلیغ"} & words and len(words) == 14
 
 
 async def test_bot_added_by_stranger_leaves(h):
@@ -308,8 +308,8 @@ async def test_locks_delete_member_messages_but_not_admin_ones(h):
 
 async def test_default_blocklist_deletes_tells_by_username_and_warns_the_third_time(h):
     await setup_group(h)
-    hits = [await say(h, MEMBER, "اینجا تبلیغ نکن"), await say(h, MEMBER, "ای كس‌كش")]
-    ok = [await say(h, MEMBER, "مادرم سلام رساند"), await say(h, MEMBER, "کونکشی"), await say(h, ADMIN, "تبلیغ مجاز")]
+    hits = [await say(h, MEMBER, "اینجا حرومی نکن"), await say(h, MEMBER, "ای كس‌كش")]
+    ok = [await say(h, MEMBER, "مادرم سلام رساند"), await say(h, MEMBER, "کونکشی"), await say(h, ADMIN, "حرومی مجاز")]
     deleted = [d["message_id"] for d in calls(h, "DeleteMessage")]
     assert all(m.message_id in deleted for m in hits)
     assert all(m.message_id not in deleted for m in ok)
@@ -320,7 +320,7 @@ async def test_default_blocklist_deletes_tells_by_username_and_warns_the_third_t
     # the previous notice of the same person is replaced, not stacked
     first_notice = [d for n, d in h.session.calls if n == "SendMessage"][0]
     assert len(calls(h, "DeleteMessage")) == 3          # 2 messages + the first notice
-    await say(h, MEMBER, "تبلیغ")
+    await say(h, MEMBER, "حرومی")
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_warns WHERE user_id=?", (MEMBER,)) == 1
     assert "اخطار" in public(h)[-1] and "3 بار" in public(h)[-1]
     assert not await h.ctx.db.scalar("SELECT COUNT(*) FROM group_strikes"), "the count starts again"
@@ -340,18 +340,18 @@ async def test_blocklist_only_delete_and_mute_modes(h):
     from mcmanagerbot.group.common import groups
     await setup_group(h)
     await say(h, ADMIN, "/blocklistmode delete")
-    await say(h, MEMBER, "تبلیغ")
+    await say(h, MEMBER, "حرومی")
     assert "دفعه" not in public(h)[-1] and "کلمه‌ی ممنوع" in public(h)[-1]
     await groups(h.ctx).set(GROUP, bl_notice=False)
     n = len(public(h))
-    await say(h, MEMBER, "تبلیغ")
+    await say(h, MEMBER, "حرومی")
     assert len(public(h)) == n, "no notice when it is switched off"
     await say(h, ADMIN, "/blocklistmode mute 2 1h")
     conf = await groups(h.ctx).conf(GROUP)
     assert (conf["blocklist_mode"], conf["bl_strikes"], conf["bl_time"]) == ("mute", 2, 3600)
-    await say(h, MEMBER, "تبلیغ")
+    await say(h, MEMBER, "حرومی")
     assert not calls(h, "RestrictChatMember")
-    await say(h, MEMBER, "تبلیغ")
+    await say(h, MEMBER, "حرومی")
     r = calls(h, "RestrictChatMember")[-1]
     assert r["user_id"] == MEMBER and r["permissions"]["can_send_messages"] is False and r.get("until_date")
     assert "بی‌صدا" in public(h)[-1] and "@user4004" in public(h)[-1]
@@ -585,7 +585,7 @@ async def test_old_notes_and_filters_become_quick_replies(tmp_path):
         await db.migrate()
         rows = await db.fetchall("SELECT triggers, match, html FROM group_replies WHERE chat_id=-5 ORDER BY id")
         assert [tuple(r) for r in rows] == [("#link", "start", "L"), ("hi", "contains", "H")]
-        assert await db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=-5") == 16
+        assert await db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=-5") == 15
         assert await db.scalar("SELECT COUNT(*) FROM group_replies WHERE chat_id IS NULL") == 4
     finally:
         import mcmanagerbot.db as dbmod
@@ -671,11 +671,11 @@ async def test_blocklist_from_the_panel(h):
     words = {r["word"] for r in await h.ctx.db.fetchall("SELECT word FROM group_blocklist WHERE chat_id=?", (GROUP,))}
     assert {"قمار", "شرط بندی"} <= words
     await h.press(f"adm:gb:{GROUP}:rm", uid=OWNER)
-    await h.say("تبلیغ", uid=OWNER)
-    m = await say(h, MEMBER, "تبلیغ")
+    await h.say("حرومی", uid=OWNER)
+    m = await say(h, MEMBER, "حرومی")
     assert m.message_id not in [d["message_id"] for d in calls(h, "DeleteMessage")]
     await h.press(f"adm:gb:{GROUP}:resetok", uid=OWNER)
-    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=?", (GROUP,)) == 15
+    assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_blocklist WHERE chat_id=?", (GROUP,)) == 14
 
 
 async def test_create_a_quick_reply_with_a_coloured_button(h):
@@ -730,7 +730,7 @@ async def test_commands_and_at_admin_cannot_carry_what_is_locked_or_blocked(h):
     await setup_group(h)
     await say(h, ADMIN, "/lock link")
     bad = [await say(h, MEMBER, "/rules https://spam.example"), await say(h, MEMBER, "@admin https://spam.example"),
-           await say(h, MEMBER, "/id تبلیغ"), await say(h, MEMBER, "!notes کیر")]
+           await say(h, MEMBER, "/id حرومی"), await say(h, MEMBER, "!notes کیر")]
     deleted = [d["message_id"] for d in calls(h, "DeleteMessage")]
     assert all(m.message_id in deleted for m in bad)
     assert not any("گزارش شد" in t for t in public(h)), "a removed message is not reported"
@@ -743,7 +743,7 @@ async def test_edited_message_is_checked(h):
     await setup_group(h)
     m = gmsg(MEMBER, "سلام")
     await feed(h, m)
-    edited = m.model_copy(update={"text": "تبلیغ کانال من", "edit_date": int(time.time())})
+    edited = m.model_copy(update={"text": "حرومی کانال من", "edit_date": int(time.time())})
     await h.dp.feed_update(h.bot, Update(update_id=next(_ids), edited_message=edited))
     assert m.message_id in [d["message_id"] for d in calls(h, "DeleteMessage")]
     n = len(sent_texts(h))
@@ -1186,12 +1186,12 @@ async def test_trusted_members_skip_the_checks(h):
     await say(h, ADMIN, "/approve", reply_to=target)
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_approved WHERE user_id=?", (MEMBER,)) == 1
     assert "مورد اعتماد" in public(h)[-1]
-    m = await say(h, MEMBER, "تبلیغ")
+    m = await say(h, MEMBER, "حرومی")
     assert m.message_id not in [d["message_id"] for d in calls(h, "DeleteMessage")]
     await say(h, ADMIN, "/approve", reply_to=gmsg(ADMIN, "x"))
     assert await h.ctx.db.scalar("SELECT COUNT(*) FROM group_approved") == 1, "admins need no approval"
     await say(h, ADMIN, "/unapprove", reply_to=target)
-    m = await say(h, MEMBER, "تبلیغ")
+    m = await say(h, MEMBER, "حرومی")
     assert m.message_id in [d["message_id"] for d in calls(h, "DeleteMessage")]
 
 

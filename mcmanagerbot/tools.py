@@ -27,6 +27,30 @@ def backup(dest_dir: Path, db_path: Path, keep: int = 14) -> Path:
     return out
 
 
+def _keep_current(db_path: Path, before: Path) -> None:
+    """A complete copy of the database about to be replaced: what is still only in its -wal file is included."""
+    before.unlink(missing_ok=True)
+    os.close(os.open(before, os.O_WRONLY | os.O_CREAT, 0o600))
+    src = dst = None
+    try:
+        src, dst = sqlite3.connect(db_path), sqlite3.connect(before)
+        with dst:
+            src.backup(dst)
+    except sqlite3.DatabaseError:                       # damaged (perhaps why it is being restored): keep it as it is
+        if dst is not None:
+            dst.close()
+            dst = None
+        shutil.copy2(db_path, before)
+        wal = Path(str(db_path) + "-wal")
+        if wal.exists():
+            shutil.copy2(wal, str(before) + "-wal")
+    finally:
+        for con in (src, dst):
+            if con is not None:
+                con.close()
+    os.chmod(before, 0o600)
+
+
 def restore(src: Path, db_path: Path) -> None:
     if src.suffix == ".gz":                     # a backup the bot compressed to fit Telegram's file limit
         import gzip
@@ -36,8 +60,8 @@ def restore(src: Path, db_path: Path) -> None:
             try:
                 with gzip.open(src, "rb") as f, open(plain, "wb") as out:
                     shutil.copyfileobj(f, out)
-            except (OSError, EOFError):
-                raise SystemExit("backup file is not a valid MCManagerBot database")
+            except (OSError, EOFError) as e:
+                raise SystemExit("backup file is not a valid MCManagerBot database") from e
             return restore(plain, db_path)
     try:
         con = sqlite3.connect(src)
@@ -49,13 +73,17 @@ def restore(src: Path, db_path: Path) -> None:
     if ok != "ok" or not has_schema:
         raise SystemExit("backup file is not a valid MCManagerBot database")
     if db_path.exists():
-        before = db_path.with_suffix(".db.before-restore")
-        shutil.copy2(db_path, before)
-        os.chmod(before, 0o600)
+        _keep_current(db_path, db_path.with_suffix(".db.before-restore"))
+    staged = Path(str(db_path) + ".restoring")          # (copied first, then put in place: a full disk loses nothing)
+    try:
+        shutil.copy2(src, staged)
+        os.chmod(staged, 0o600)
+    except OSError:
+        staged.unlink(missing_ok=True)
+        raise
     for ext in ("-wal", "-shm"):
         Path(str(db_path) + ext).unlink(missing_ok=True)
-    shutil.copy2(src, db_path)
-    os.chmod(db_path, 0o600)
+    os.replace(staged, db_path)
 
 
 def schema_version(path: Path) -> int:

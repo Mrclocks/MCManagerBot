@@ -39,6 +39,8 @@ async def main() -> None:
             await commands.set_for_admin(bot, admin_id)
     except Exception:
         log.exception("could not set the command menu")
+    from .handlers.admin import broadcast_ui
+    await broadcast_ui.offer_resume(bot, ctx)         # a broadcast the last shutdown interrupted
     sched = asyncio.create_task(scheduler.run(bot, ctx), name="scheduler")
     gh = asyncio.create_task(ctx.github.run(bot), name="github")
     try:
@@ -47,6 +49,8 @@ async def main() -> None:
         sched.cancel()
         gh.cancel()
         await asyncio.gather(sched, gh, return_exceptions=True)
+        await scheduler.stop()
+        await broadcast_ui.stop()
         if ctx.github is not None:
             await ctx.github.close()
         from .ai import docs as ai_docs, providers as ai_providers
@@ -61,7 +65,7 @@ async def main() -> None:
 def run() -> None:
     try:
         asyncio.run(main())
-    except (KeyboardInterrupt, SystemExit):
+    except KeyboardInterrupt:               # (a SystemExit carries a configuration error: it must be seen)
         pass
 
 

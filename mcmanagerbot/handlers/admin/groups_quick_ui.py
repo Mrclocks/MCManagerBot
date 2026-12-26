@@ -16,7 +16,7 @@ from ...group.common import groups, human_duration
 from ...group.render import (ALIGN_FA, ALIGNS, DEFAULT_ALIGN, KIND_FA, KINDS, NO_CAPTION, STYLE_FA, STYLES, Btn, deliver,
                               length_problem, rich_on)
 from ...group.replies import MATCH_FA, MEDIA, VARS, buttons_of, clean_triggers, content_of, triggers_of
-from ...ui import ab, flash, kb, show
+from ...ui import ab, flash, kb, paged, show
 from .guards import guard
 from .inputs import ask, on_input
 
@@ -68,6 +68,8 @@ async def list_screen(event, ctx: AppContext, scope: int) -> None:
                                     () if scope == 0 else (scope,))
     rows = [[ab(f"{ONOFF[bool(r['enabled'])]} {' / '.join(triggers_of(r))[:40]}"
                 f"{' ✨' if r['rich'] else ''}", f"adm:gqi:{r['id']}")] for r in rows_db]
+    # (the shared ones of a group are paged by the same page number: a long list of each stays far below 100 buttons)
+    rows = paged(rows, f"adm:gq:{scope}")
     rows.append([ab("➕ پاسخ سریع جدید", f"adm:gq:{scope}:new")])
     if rows_db:
         rows.append([ab("✨ همه ریچ", f"adm:gqa:{scope}:1"), ab("📄 همه ساده", f"adm:gqa:{scope}:0")])
@@ -78,8 +80,8 @@ async def list_screen(event, ctx: AppContext, scope: int) -> None:
                                        "ORDER BY sort, id")
         if shared:
             rows.append([ab("🌐 پاسخ‌های مشترک در این گروه:", "adm:noop")])
-            rows += [[ab(f"{'⚪️' if r['id'] in off else '🟢'} 🌐 {' / '.join(triggers_of(r))[:40]}",
-                         f"adm:gqo:{scope}:{r['id']}")] for r in shared]
+            rows += paged([[ab(f"{'⚪️' if r['id'] in off else '🟢'} 🌐 {' / '.join(triggers_of(r))[:40]}",
+                               f"adm:gqo:{scope}:{r['id']}")] for r in shared], f"adm:gq:{scope}", stay=True)
         rows.append([ab("🌐 ویرایش پاسخ‌های مشترک همه‌ی گروه‌ها", "adm:gq:0")])
     rows.append([ab("🔙 بازگشت", back_of_scope(scope))])
     lines = [f"⚡️ <b>پاسخ‌های سریع — {esc(title)}</b>", "",

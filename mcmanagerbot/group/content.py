@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from aiogram import Router
@@ -11,7 +12,7 @@ from aiogram.types import Message
 from ..core.htmlutil import esc
 from ..core.utils import ascii_digits
 from .common import (MODE_FA, PREFIX, contains_word, groups, human_duration, normalize, notice, parse_duration, reply,
-                     require)
+                     reply_list, require)
 
 if TYPE_CHECKING:
     from ..context import AppContext
@@ -73,8 +74,9 @@ async def cmd_bl(msg: Message, ctx: "AppContext") -> None:
     if not rows:
         await reply(msg, "ℹ️ فهرست کلمات ممنوع خالی است. <code>/addblocklist کلمه</code>")
         return
-    await reply(msg, f"🚫 <b>کلمات ممنوع</b> ({len(rows)}) — برخورد: {describe_mode(await groups(ctx).conf(msg.chat.id))}\n"
-                + "، ".join(f"<tg-spoiler>{esc(r['word'])}</tg-spoiler>" for r in rows))
+    await reply_list(msg, f"🚫 <b>کلمات ممنوع</b> ({len(rows)}) — برخورد: "
+                          f"{describe_mode(await groups(ctx).conf(msg.chat.id))}",
+                     [f"<tg-spoiler>{esc(r['word'])}</tg-spoiler>" for r in rows], sep="، ")
 
 
 def describe_mode(conf: dict) -> str:
@@ -139,20 +141,34 @@ def squeeze(text: str, collapse: bool = True) -> str:
     return " ".join(out)
 
 
-def blocked_in(words: list[str], text: str) -> str | None:
-    """The first blocklisted word in `text`, matched as a whole word; spelling tricks don't help."""
-    norm = normalize(text)
-    tight, loose = squeeze(norm), squeeze(norm, collapse=False)
+@lru_cache(maxsize=256)
+def _prepared(words: tuple[str, ...]) -> tuple[list, list]:
+    """(each word with its forms, one pattern of all forms per spelling of the text): a group's list is prepared once,
+    not again for every message."""
+    out: list[tuple[str, list[tuple[int, str]]]] = []
+    every: list[set[str]] = [set(), set(), set()]         # as written, squeezed, squeezed without collapsing letters
     for word in words:
         w = normalize(word)
-        if contains_word(w, norm):
-            return word
         # a word that itself has a doubled letter is only matched without collapsing letters (so "ass" ≠ "as")
         collapse = _REPEAT.search(w) is None
         f = squeeze(w, collapse)
-        target = tight if collapse else loose
-        forms = {f, f.replace(" ", "")}                   # کس کش also catches کسکش
-        if any(x and contains_word(x, target) for x in forms):
+        kind = 1 if collapse else 2
+        forms = [(k, x) for k, x in ((0, w), (kind, f), (kind, f.replace(" ", ""))) if x]     # کس کش: also کسکش
+        for k, x in forms:
+            every[k].add(x)
+        out.append((word, forms))
+    return out, [re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, sorted(xs)))})(?!\w)") if xs else None for xs in every]
+
+
+def blocked_in(words: list[str], text: str) -> str | None:
+    """The first blocklisted word in `text`, matched as a whole word; spelling tricks don't help."""
+    prepared, patterns = _prepared(tuple(words))
+    norm = normalize(text)
+    seen = (norm, squeeze(norm), squeeze(norm, collapse=False))
+    if not any(p is not None and p.search(s) for p, s in zip(patterns, seen)):
+        return None                                       # nearly every message ends here
+    for word, forms in prepared:
+        if any(contains_word(x, seen[k]) for k, x in forms):
             return word
     return None
 

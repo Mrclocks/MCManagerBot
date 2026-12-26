@@ -138,7 +138,9 @@ printf 'REPO=%s\nBRANCH=%s\n' "$REPO" "$BRANCH" >"$ETC/install.conf"
 REMOTE="https://github.com/$REPO.git"
 
 auth=()
-[[ -n $GH_TOKEN ]] && auth=(-c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)")
+# the token is read from its file by a credential helper: it never appears on a command line (visible in `ps`)
+export GIT_TERMINAL_PROMPT=0
+[[ -n $GH_TOKEN ]] && auth=(-c credential.helper= -c "credential.https://github.com.helper=!f() { test \"\$1\" = get && printf 'username=x-access-token\npassword=%s\n' \"\$(cat '$ETC/git-token')\"; }; f")
 git_root() { git -c safe.directory="$APP" -c core.hooksPath=/dev/null -c core.fsmonitor=false "${auth[@]+"${auth[@]}"}" "$@"; }
 
 say "Downloading code from GitHub ($REPO @ $BRANCH)..."

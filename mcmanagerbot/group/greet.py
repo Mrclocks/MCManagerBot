@@ -17,9 +17,8 @@ from ..services.cleaner import Recent
 from .common import (ANON_ADMIN, Target, MUTED, PREFIX, anonymous_admin, bind, command_html, delete, fill, forget_admins, group_permissions,
                      groups,
                      human_duration, is_admin,
-                     log, notice, parse_duration, punish, reply, require, rtl, text, user_mention)
+                     log, notice, parse_duration, punish, reply, require, rtl, text)
 from .render import Content, deliver, length_problem
-from .texts import html
 
 router = Router(name="group-greet")
 
@@ -264,11 +263,11 @@ async def member_left(bot: Bot, ctx: AppContext, chat: Chat, user, thread: int |
         await delete(bot, chat.id, row["message_id"])
     conf = await groups(ctx).conf(chat.id)
     if conf["goodbye_on"] and not user.is_bot and not removed:
-        try:
-            await bot.send_message(chat.id, rtl(fill(conf["goodbye"], user, chat.title or "")),
-                                   message_thread_id=thread)
-        except TelegramAPIError:
-            pass
+        errors: list[str] = []
+        await deliver(bot, ctx, chat.id, Content(html=rtl(fill(conf["goodbye"], user, chat.title or ""))),
+                      thread_id=thread, errors=errors)
+        if errors:                                       # e.g. a broken text: the panel shows why nothing came
+            await remember_error(ctx, chat.id, errors)
 
 
 @router.message(F.new_chat_members)
@@ -360,7 +359,7 @@ async def native_action(event: ChatMemberUpdated, ctx: AppContext) -> None:
     until_date = getattr(new, "until_date", None)
     if action in ("ban", "mute") and until_date:
         stamp = until_date.timestamp() if hasattr(until_date, "timestamp") else int(until_date)
-        seconds = max(round((stamp - time.time()) / 60), 0) * 60      # to the minute: "2 ساعت", not "7193 ثانیه"
+        seconds = max(int((stamp - time.time() + 29) // 60), 0) * 60      # to the minute: "2 ساعت", not "7193 ثانیه"
         if seconds > 366 * 86400:                        # Telegram's "forever"
             seconds = 0
     by = "مدیر ناشناس" if actor.id == ANON_ADMIN else Target.of(actor).handle
@@ -437,7 +436,7 @@ async def cb_captcha(cb: CallbackQuery, ctx: AppContext) -> None:
     if cb.from_user.id != uid:
         await cb.answer("این دکمه برای عضو جدید است، نه شما. 🙂", show_alert=True)
         return
-    row = await ctx.db.fetchone("SELECT message_id, answer FROM group_captcha WHERE chat_id=? AND user_id=?", (chat.id, uid))
+    row = await ctx.db.fetchone("SELECT * FROM group_captcha WHERE chat_id=? AND user_id=?", (chat.id, uid))
     n = await ctx.db.rowcount("DELETE FROM group_captcha WHERE chat_id=? AND user_id=?", (chat.id, uid))
     if not n:
         await cb.answer("قبلاً تایید شده‌اید.")
@@ -453,6 +452,9 @@ async def cb_captcha(cb: CallbackQuery, ctx: AppContext) -> None:
             await modlog(cb.bot, ctx, chat.id, "captcha", Target.of(cb.from_user), by="ربات", reason="جواب نادرست کپچا")
         except TelegramAPIError as e:
             log.info("captcha kick failed in %s: %s", chat.id, e)
+            forget_recent(chat.id, uid, "leave")
+            await _restore_captcha(ctx, row)              # still in the group and muted: the question stays open
+            return
         await delete(cb.bot, chat.id, row["message_id"] or cb.message.message_id)
         return
     try:
@@ -460,15 +462,33 @@ async def cb_captcha(cb: CallbackQuery, ctx: AppContext) -> None:
                                           use_independent_chat_permissions=True)
     except TelegramAPIError as e:
         log.warning("captcha release failed in %s: %s", chat.id, e)
+        if row is not None:                               # still muted: "welcome" would be a lie, and the button stays
+            await _restore_captcha(ctx, row, extra=CAPTCHA_RETRY)
+        await cb.answer("⚠️ جواب درست بود ولی تلگرام فعلاً اجازه‌ی باز کردن محدودیت شما را نداد. چند لحظه‌ی دیگر دوباره "
+                        "بزنید یا به مدیر گروه خبر دهید.", show_alert=True)
+        return
     await cb.answer("✅ خوش آمدید! حالا می‌توانید پیام بدهید.")
     await delete(cb.bot, chat.id, (row["message_id"] if row else None) or cb.message.message_id)
     thread = cb.message.message_thread_id if cb.message.is_topic_message else None
     await send_welcome(cb.bot, ctx, chat, cb.from_user, thread)
 
 
+CAPTCHA_RETRY = 300                  # seconds until removing someone Telegram refused to remove is tried again
+CAPTCHA_TRIES = 12                   # and how many times
+_captcha_tries: dict[tuple[int, int], int] = Recent(5000)
+
+
+async def _restore_captcha(ctx: AppContext, row, extra: int = 0) -> None:
+    """The action after a captcha failed: the question is open again (it is taken out first, so that two updates can't
+    act on it twice)."""
+    await ctx.db.execute("INSERT OR IGNORE INTO group_captcha(chat_id, user_id, message_id, deadline, answer) "
+                         "VALUES(?,?,?,?,?)", (row["chat_id"], row["user_id"], row["message_id"],
+                                               max(row["deadline"], int(time.time()) + extra), row["answer"]))
+
+
 async def expire_captchas(bot: Bot, ctx: AppContext, now: int) -> None:
     """New members who never pressed the captcha button are removed (they can join again)."""
-    for r in await ctx.db.fetchall("SELECT chat_id, user_id, message_id FROM group_captcha WHERE deadline<? LIMIT 100",
+    for r in await ctx.db.fetchall("SELECT * FROM group_captcha WHERE deadline<? LIMIT 100",
                                    (now,)):
         await ctx.db.execute("DELETE FROM group_captcha WHERE chat_id=? AND user_id=?", (r["chat_id"], r["user_id"]))
         forget_recent(r["chat_id"], r["user_id"], "join")  # rejoining right away must face a fresh captcha
@@ -481,6 +501,13 @@ async def expire_captchas(bot: Bot, ctx: AppContext, now: int) -> None:
                          reason="کپچا در مهلت زده نشد")
         except TelegramAPIError as e:
             log.info("captcha kick failed in %s: %s", r["chat_id"], e)
+            key = (r["chat_id"], r["user_id"])
+            _captcha_tries[key] = _captcha_tries.get(key, 0) + 1
+            if _captcha_tries[key] < CAPTCHA_TRIES:        # e.g. the bot lost its rights for a while: tried again later
+                forget_recent(*key, "leave")
+                await _restore_captcha(ctx, r, extra=CAPTCHA_RETRY)
+                continue
+        _captcha_tries.pop((r["chat_id"], r["user_id"]), None)
         await delete(bot, r["chat_id"], r["message_id"])
 
 
@@ -598,7 +625,7 @@ async def cmd_captcha(msg: Message, ctx: AppContext, command: CommandObject) -> 
     if not parts:
         conf = await groups(ctx).conf(msg.chat.id)
         await reply(msg, f"🤖 کپچای ورود: <b>{'روشن' if conf['captcha_on'] else 'خاموش'}</b> · مهلت: "
-                         f"<b>{human_duration(conf['captcha_time'])}</b>\nعضو جدید تا دکمه‌ی «من ربات نیستم» را نزند "
+                         f"<b>{human_duration(conf['captcha_time'])}</b>\nعضو جدید تا جواب یک جمع ساده را نزند "
                          "نمی‌تواند پیام بدهد و بعد از مهلت حذف می‌شود.\n"
                          "<code>/captcha on|off</code> · مهلت: <code>/captcha 5m</code>")
         return

@@ -220,6 +220,12 @@ async def got_message(msg: Message, ctx: AppContext, state: FSMContext, role: st
         await conversation_screen(msg, ctx, row, banner=banner, state=state)
 
 
+@router.edited_message()
+async def on_edit(msg: Message, ctx: AppContext) -> None:
+    """A message of a conversation was edited in the chat with the bot (by the user, or an admin's answer)."""
+    await tickets.message_edited(msg.bot, ctx, msg)
+
+
 # ---- "my messages": every conversation in one list (unread answers first) -> its screen ---------------------------
 PAGE = 8
 USER_IDLE = 900                   # an open screen is redrawn (instead of a notification) this long after the last activity
@@ -294,7 +300,7 @@ async def render(ctx: AppContext, row, page: int = 0, seen: int | None = None, b
     if row["status"] != "closed":
         lines.append(ctx.texts.get("ticket_type_hint"))
     buttons = [InlineKeyboardButton(text=f"{icon} {tickets.num(n)}", callback_data=f"tk:f:{rid}")
-               for n, rid, icon in files[-8:]]
+               for n, rid, icon in files]
     rows = [buttons[i:i + 4] for i in range(0, len(buttons), 4)]
     pg = []
     if page < pages - 1:

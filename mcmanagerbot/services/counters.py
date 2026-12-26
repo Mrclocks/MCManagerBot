@@ -32,12 +32,6 @@ async def open_by_kind(ctx) -> dict[str, int]:
     return {k: found.get(k, 0) for k in KINDS}
 
 
-async def open_by_category(ctx, kind: str) -> dict[str, int]:
-    rows = await ctx.db.fetchall("SELECT category, COUNT(*) AS n FROM tickets WHERE status='open' AND kind=? "
-                                 "GROUP BY category", (kind,))
-    return {r["category"]: r["n"] for r in rows}
-
-
 async def pending(ctx, role: str | None) -> Pending:
     """What this admin can act on (an approver sees no conversations, a support admin sees them)."""
     tickets = await open_by_kind(ctx) if can(role, "support") else {}

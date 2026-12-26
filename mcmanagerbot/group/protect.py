@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import time
 from collections import deque
-
+from functools import lru_cache
 from typing import Any, Awaitable, Callable
 
 from aiogram import BaseMiddleware, Router
@@ -17,8 +17,8 @@ from ..core.htmlutil import esc
 from ..core.utils import ascii_digits
 from ..services import bans
 from ..services.cleaner import Recent
-from .common import (MODE_FA, PREFIX, Target, delete, groups, human_duration, is_admin, log, notice, punish,
-                     reply, require, rough_duration, sender_is_admin, target, text)
+from .common import (MODE_FA, PREFIX, Target, delete, groups, human_duration, is_admin, log, member, notice, punish,
+                     reply, reply_list, require, rough_duration, sender_is_admin, target, text)
 from .content import blocked_word
 from .replies import run as run_replies
 from .texts import ACTION, NEXT
@@ -49,6 +49,10 @@ LOCKS: dict[str, str] = {
     "english": "متن انگلیسی",
     "emoji": "ایموجی پریمیوم",
     "channel": "هویت کانال",
+    "story": "استوری",
+    "dice": "تاس و ایموجی بازی",
+    "paid": "رسانه‌ی پولی",
+    "checklist": "چک‌لیست",
 }
 # how a lock is named in "sending … is not allowed here"
 NOTICE_NAME = {"all": "پیام", "inline": "پیام ربات‌های اینلاین", "channel": "پیام با هویت کانال", "mention": "منشن",
@@ -59,18 +63,19 @@ ALIASES = {"url": "link", "links": "link", "fwd": "forward", "forwards": "forwar
            "لینک": "link", "فوروارد": "forward", "عکس": "photo", "ویدیو": "video", "گیف": "gif",
            "استیکر": "sticker", "ویس": "voice", "فایل": "document", "ربات": "bots", "همه": "all",
            "کانال": "channel", "channels": "channel"}
-MEDIA_LOCKS = ("photo", "video", "gif", "sticker", "voice", "videonote", "audio", "document")
+MEDIA_LOCKS = ("photo", "video", "gif", "sticker", "voice", "videonote", "audio", "document", "story", "paid")
 _TLDS = "com|ir|org|net|me|io|xyz|info|ru|cc|gg|shop|site|online|app|dev|co|ly|vip|top|pro|tv|ai|uk|de|fr"
-_LINK = re.compile(rf"(https?://|www\.|t\.me/|telegram\.me/|telegram\.dog/|\b[\w-]+\.(?:{_TLDS})\b)", re.I)
+# (no "one or more word characters" before the dot: on a long word without a link that takes quadratic time)
+_LINK = re.compile(rf"https?://|www\.|t\.me/|telegram\.me/|telegram\.dog/|\w-*\.(?:{_TLDS})\b", re.I)
 _LATIN = re.compile(r"[A-Za-z]{3,}")
-_URL_TOKEN = re.compile(rf"\S*(?:https?://|www\.|t\.me/|telegram\.me/|telegram\.dog/|\b[\w-]+\.(?:{_TLDS})\b)\S*",
-                        re.I)
+_TOKEN = re.compile(r"\S+")
 _AT_ADMIN = re.compile(r"^@admins?\b", re.I)
 # what a newcomer may not send while newbie_time lasts (plain text only)
-NEWBIE_LOCKS = ("link", "forward", "inline", "contact", "location", "poll", "game") + MEDIA_LOCKS
+NEWBIE_LOCKS = ("link", "forward", "inline", "contact", "location", "poll", "game", "dice", "checklist") + MEDIA_LOCKS
 
 
 # ---- allowed links (a link lock lets these through) ------------------------------------------------------------------
+@lru_cache(maxsize=4096)
 def link_key(link: str) -> tuple[str, str]:
     """(host, first path part) of a link, an @username or a t.me link: t.me/s/x and telegram.me/x are t.me/x."""
     s = (link or "").strip().strip("()[]<>«»\"'.,،!؟?:;").lower()
@@ -121,7 +126,7 @@ def _entities(msg: Message):
 
 def links_in(msg: Message) -> list[str]:
     body = msg.text or msg.caption or ""
-    out = [m.group(0) for m in _URL_TOKEN.finditer(body)]
+    out = [w for w in body.split() if _LINK.search(w)]
     for e, src in _entities(msg):
         if e.type == "text_link" and e.url:
             out.append(e.url)
@@ -258,9 +263,9 @@ async def cmd_rmallowlink(msg: Message, ctx: AppContext, command: CommandObject)
 @router.message(Command("allowlinks", "allowlist", prefix=PREFIX))
 async def cmd_allowlinks(msg: Message, ctx: AppContext) -> None:
     allowed = await groups(ctx).get(msg.chat.id, "allowed_links")
-    await reply(msg, "🔗 <b>لینک‌های مجاز</b>\n" + ("\n".join(f"• <code>{esc(e)}</code>" for e in allowed) or
-                                                   "<i>(خالی)</i>") +
-                "\n\nافزودن: <code>/allowlink @کانال یا دامنه</code> · حذف: <code>/rmallowlink …</code>")
+    await reply_list(msg, "🔗 <b>لینک‌های مجاز</b>\nافزودن: <code>/allowlink @کانال یا دامنه</code> · "
+                          "حذف: <code>/rmallowlink …</code>\n",
+                     [f"• <code>{esc(e)}</code>" for e in allowed] or ["<i>(خالی)</i>"])
 
 
 # ---- trusted members ---------------------------------------------------------------------------------------
@@ -300,8 +305,8 @@ async def cmd_approved(msg: Message, ctx: AppContext) -> None:
         await reply(msg, "ℹ️ هنوز کسی مورد اعتماد نشده. روی پیام کاربر ریپلای کنید: <code>/approve</code>")
         return
     from .common import mention
-    await reply(msg, "✅ <b>کاربران مورد اعتماد</b> (معاف از قفل‌ها، کلمات ممنوع، فلود و محدودیت عضو جدید)\n" +
-                "\n".join(f"• {mention(r['user_id'], r['name'] or r['user_id'])}" for r in rows[:100]))
+    await reply_list(msg, "✅ <b>کاربران مورد اعتماد</b> (معاف از قفل‌ها، کلمات ممنوع، فلود و محدودیت عضو جدید)",
+                     [f"• {mention(r['user_id'], r['name'] or r['user_id'])}" for r in rows])
 
 
 # ---- the watcher -------------------------------------------------------------------------------------------
@@ -309,6 +314,14 @@ FLOOD_WINDOW = 10                               # seconds
 FLOOD_MIN = 3                                   # the smallest flood limit (fewer would punish normal chatting)
 _flood: dict[tuple[int, int], deque] = Recent(20000)
 _media_groups: dict[tuple[int, str], float] = Recent(10000)
+
+
+# message numbers run through all topics of a forum, and Telegram has no way to ask which topic a message is in
+TOPIC_OF: dict[tuple[int, int], int] = Recent(50000)         # (chat, message) -> its topic (0 = General)
+
+
+def topic_of(msg: Message) -> int:
+    return (msg.message_thread_id or 0) if msg.is_topic_message else 0
 
 
 def _new_album(chat_id: int, mgid: str | None) -> bool:
@@ -380,12 +393,21 @@ def broken_lock(msg: Message, locks, allowed: list[str] = (), linked: int | None
             return k
         elif k == "game" and msg.game is not None:
             return k
+        elif k == "story" and msg.story is not None:
+            return k
+        elif k == "dice" and msg.dice is not None:
+            return k
+        elif k == "paid" and msg.paid_media is not None:
+            return k
+        elif k == "checklist" and msg.checklist is not None:
+            return k
         elif k == "inline" and msg.via_bot is not None:
             return k
         elif k == "english":
             stripped = re.sub(r"(https?://\S+|@\w+|[/!]\w+)", "", text)
             if allowed:
-                stripped = _URL_TOKEN.sub(lambda m: "" if link_allowed(m.group(0), allowed) else m.group(0), stripped)
+                stripped = _TOKEN.sub(lambda m: "" if _LINK.search(m.group(0)) and link_allowed(m.group(0), allowed)
+                                      else m.group(0), stripped)
             if _LATIN.search(stripped):
                 return k
         elif k == "link":
@@ -520,6 +542,8 @@ SERVICE = ("new_chat_members", "left_chat_member", "migrate_to_chat_id", "migrat
 async def guard(msg: Message, ctx: AppContext, edited: bool = False) -> bool:
     """Locks, newcomer limits, blocklist and flood for one message (new or edited), before any command sees it.
     Returns True when the message was removed (nothing else should handle it)."""
+    if msg.chat.is_forum and not edited:                 # which topic each message is in (for /purge)
+        TOPIC_OF[(msg.chat.id, msg.message_id)] = topic_of(msg)
     if any(getattr(msg, k, None) for k in SERVICE) or msg.is_automatic_forward:
         return False
     g = groups(ctx)
@@ -537,6 +561,8 @@ async def guard(msg: Message, ctx: AppContext, edited: bool = False) -> bool:
         return False                                     # nothing to check: no admin lookup either
     if await sender_is_admin(msg):
         return False
+    if msg.from_user and msg.sender_chat is None and await member(msg.bot, chat_id, msg.from_user.id) is None:
+        return False                                     # Telegram can't say who this is now: it may be an admin
     uid = msg.from_user.id if msg.from_user and msg.sender_chat is None else None
     if uid is not None and uid in await g.approved_ids(chat_id):
         return False                                     # a trusted member
@@ -609,12 +635,12 @@ async def _flood_hit(msg: Message, conf: dict, ctx: AppContext | None = None) ->
     user = msg.from_user
     mode = conf["flood_mode"]
     seconds = conf["flood_time"] if mode != "kick" else 0
+    await delete(msg.bot, msg.chat.id, msg.message_id)       # goes even where the member can't be restricted
     try:
         await punish(msg.bot, msg.chat.id, user.id, mode, seconds)
     except TelegramAPIError as e:
         log.info("flood action failed in %s: %s", msg.chat.id, e)
         return
-    await delete(msg.bot, msg.chat.id, msg.message_id)
     if ctx is not None:
         from .modlog import modlog
         await modlog(msg.bot, ctx, msg.chat.id, "flood", Target.of(user), by="ربات", seconds=seconds,

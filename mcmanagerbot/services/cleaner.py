@@ -33,7 +33,7 @@ from ..db import Database
 
 log = logging.getLogger("mcmanagerbot.cleaner")
 
-MAX_ATTEMPTS = 5
+MAX_ATTEMPTS = 10
 DELETE_WINDOW = 47 * 3600          # a little under Telegram's 48h limit for private chats
 KINDS = ("screen", "notice", "action", "card", "keep", "hold", "peek", "notif")
 
@@ -197,7 +197,9 @@ class Cleaner:
                 await bot.delete_messages(chat_id, chunk)       # missing/old messages are skipped by Telegram
             except (TelegramRetryAfter, TelegramNetworkError):
                 ok = False
-                continue                                         # keep rows; the sweeper retries
+                if tracked:
+                    await self._later(chat_id, chunk)             # keep rows; the sweeper retries
+                continue
             except TelegramAPIError as e:
                 log.debug("delete in %s failed (%s) - giving up on %s", chat_id, e, chunk)
             if tracked:
@@ -205,15 +207,25 @@ class Cleaner:
         return ok
 
     async def _strip(self, bot: Bot, chat_id: int, ids: list[int]) -> None:
-        """Too old to delete: remove the buttons so nothing stale can be pressed, then forget them."""
-        for mid in ids:
+        """Too old to delete: remove the buttons so nothing stale can be pressed, then forget them. Once Telegram asks
+        to wait (or can't be reached) the rest is left for the sweeper."""
+        for i, mid in enumerate(ids):
             try:
                 await bot.edit_message_reply_markup(chat_id=chat_id, message_id=mid, reply_markup=None)
             except (TelegramRetryAfter, TelegramNetworkError):
-                continue
+                return await self._later(chat_id, ids[i:])
             except TelegramAPIError:
                 pass
             await self._forget(chat_id, [mid])
+
+    async def _later(self, chat_id: int, ids: list[int]) -> None:
+        """Try these again after a growing pause (1, 2, 4... minutes, at most an hour): a short outage must not make
+        the bot forget messages it still has to remove."""
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            await self.db.execute(f"UPDATE tracked SET delete_after=?+MIN(3600, 60 << attempts), attempts=attempts+1 "
+                                  f"WHERE chat_id=? AND message_id IN ({marks})", (int(time.time()), chat_id, *chunk))
 
     async def _forget(self, chat_id: int, ids: list[int]) -> None:
         marks = ",".join("?" * len(ids))
@@ -239,10 +251,7 @@ class Cleaner:
             target = stale if self._too_old(r["chat_id"], r["created_at"], now) else fresh
             target.setdefault(r["chat_id"], []).append(r["message_id"])
         for chat_id, ids in fresh.items():
-            if not await self._delete(bot, chat_id, ids):
-                marks = ",".join("?" * len(ids))
-                await self.db.execute(f"UPDATE tracked SET attempts=attempts+1 WHERE chat_id=? AND message_id IN ({marks})",
-                                      (chat_id, *ids))
+            await self._delete(bot, chat_id, ids)
         for chat_id, ids in stale.items():
             await self._strip(bot, chat_id, ids)
         await self.db.execute("DELETE FROM tracked WHERE attempts>=?", (MAX_ATTEMPTS,))

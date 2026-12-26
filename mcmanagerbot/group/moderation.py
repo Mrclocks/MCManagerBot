@@ -9,7 +9,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from ..context import AppContext
 from ..core.htmlutil import esc, plain
 from .common import (ANON_ADMIN, BASIC_HINT, MODE_FA, PREFIX, delete, is_basic, group_permissions, groups, human_duration, is_admin, notice,
-                     parse_duration, protected, punish, reply, require, target, telegram_error, text, Target)
+                     parse_duration, protected, punish, reply, reply_list, require, target, telegram_error, text, Target)
 from .modlog import by_of, modlog
 from .texts import ACTION, html
 
@@ -156,8 +156,9 @@ async def cmd_gban(msg: Message, ctx: AppContext, command: CommandObject) -> Non
         if t.id == msg.bot.id or t.id == uid or t.id == ANON_ADMIN or await ctx.role_of(t.id):
             await notice(msg, "🛡 ادمین‌های ربات و خود ربات را نمی‌توان مسدود کرد.")
             return
-        if msg.reply_to_message:
-            await delete(msg.bot, msg.chat.id, msg.reply_to_message.message_id)
+        r = msg.reply_to_message                         # their message goes (not a report someone else wrote)
+        if r is not None and r.from_user is not None and r.from_user.id == t.id and not r.forum_topic_created:
+            await delete(msg.bot, msg.chat.id, r.message_id)
     changed, n = await bans.set_level(msg.bot, ctx, t.id, bans.NONE if lift else bans.GLOBAL, uid)
     if not changed:
         await notice(msg, f"ℹ️ کاربر {t.handle} از قبل مسدود سراسری است.")
@@ -307,7 +308,7 @@ async def cmd_resetwarns(msg: Message, ctx: AppContext, command: CommandObject) 
 
 @router.message(Command("warns", prefix=PREFIX))
 async def cmd_warns(msg: Message, ctx: AppContext, command: CommandObject) -> None:
-    if command.args or msg.reply_to_message:
+    if command.args or (msg.reply_to_message and not msg.reply_to_message.forum_topic_created):
         t, _ = await target(msg, ctx, command.args)
         if t is None:
             return
@@ -323,7 +324,7 @@ async def cmd_warns(msg: Message, ctx: AppContext, command: CommandObject) -> No
         return
     lines = [f"⚠️ اخطارهای کاربر {t.handle}: {len(rows)}/{limit}"]
     lines += [f"{i}. {esc(r['reason']) or '<i>بدون دلیل</i>'}" for i, r in enumerate(rows, 1)]
-    await reply(msg, "\n".join(lines))
+    await reply_list(msg, lines[0], lines[1:])
 
 
 @router.message(Command("setwarnlimit", "warnlimit", prefix=PREFIX))
@@ -390,6 +391,12 @@ async def cmd_purge(msg: Message, ctx: AppContext) -> None:
         await notice(msg, "⚠️ حداکثر ۱۰۰۰ پیام را می‌توان یک‌جا پاک کرد.")
         return
     ids = list(range(first, last + 1))
+    unknown = 0
+    if msg.chat.is_forum:                            # the other topics' messages lie between them: they must stay
+        from .protect import TOPIC_OF, topic_of
+        here = topic_of(msg)
+        unknown = sum((msg.chat.id, i) not in TOPIC_OF for i in ids[1:-1])     # sent before the bot's last start
+        ids = [i for i in ids if i in (first, last) or TOPIC_OF.get((msg.chat.id, i)) == here]
     done = 0
     for i in range(0, len(ids), 100):
         chunk = ids[i:i + 100]
@@ -401,7 +408,10 @@ async def cmd_purge(msg: Message, ctx: AppContext) -> None:
             return
     await modlog(msg.bot, ctx, msg.chat.id, "purge", by=by_of(msg), extra=f"🗑 {max(done - 1, 0)} پیام")
     try:
-        sent = await msg.bot.send_message(msg.chat.id, text("g_purged", count=max(done - 1, 0)),
+        # (a few numbers are always unknown: deleted messages and the bot's own ones)
+        note = ("\n<i>پیام‌هایی که پیش از آخرین روشن شدن ربات فرستاده شده‌اند ماندند، چون معلوم نیست مال کدام تاپیک‌اند.</i>"
+                if unknown > 5 and unknown >= len(ids) else "")
+        sent = await msg.bot.send_message(msg.chat.id, text("g_purged", count=max(done - 1, 0)) + note,
                                           message_thread_id=msg.message_thread_id if msg.is_topic_message else None)
         await ctx.cleaner.track(msg.chat.id, sent.message_id, "notice", 30)
     except TelegramAPIError:
@@ -420,6 +430,8 @@ async def cmd_pin(msg: Message, ctx: AppContext, command: CommandObject) -> None
         await msg.bot.pin_chat_message(msg.chat.id, msg.reply_to_message.message_id, disable_notification=not loud)
     except TelegramAPIError as e:
         await notice(msg, telegram_error(e))
+        return
+    await modlog(msg.bot, ctx, msg.chat.id, "pin", by=by_of(msg))
 
 
 @router.message(Command("unpin", prefix=PREFIX))
@@ -427,7 +439,7 @@ async def cmd_unpin(msg: Message, ctx: AppContext) -> None:
     if not await require(msg, "can_pin_messages"):
         return
     try:
-        if msg.reply_to_message:
+        if msg.reply_to_message and not msg.reply_to_message.forum_topic_created:
             await msg.bot.unpin_chat_message(msg.chat.id, message_id=msg.reply_to_message.message_id)
         else:
             await msg.bot.unpin_chat_message(msg.chat.id)

@@ -19,7 +19,7 @@ from aiogram.types import CallbackQuery, Message
 from ...context import AppContext
 from ...core.htmlutil import esc
 from ...core.perms import can
-from ...core.utils import fmt_usd
+from ...core.utils import fmt_usd, like
 from ...services import payreq, tickets
 from ...services.counters import badge
 from ...services.tickets import CAT_NAME, KIND_ICON, STAGES, ago
@@ -68,25 +68,34 @@ def _where(g: str, k: str) -> tuple[str, tuple]:
     return sql, params
 
 
-async def ticket_ids(ctx: AppContext, g: str, k: str) -> list[int]:
-    """The conversations of one list, in the list's order (used by ◀️ / ▶️ of the conversation screen)."""
+async def neighbours(ctx: AppContext, g: str, k: str, row) -> tuple[int | None, int | None]:
+    """(previous, next) conversation around `row` in one list, for ◀️ / ▶️ of the conversation screen. A conversation
+    that isn't in the list (any more) is followed by the list's first one."""
     where, params = _where(g, k)
-    order = "ASC" if g == "o" else "DESC"
-    rows = await ctx.db.fetchall(f"SELECT t.id FROM tickets t WHERE {where} ORDER BY t.updated_at {order}, t.id {order}",
-                                 params)
-    return [r["id"] for r in rows]
+    sql = f"SELECT t.id FROM tickets t WHERE {where}"
+    fwd, back = ("ASC", "DESC") if g == "o" else ("DESC", "ASC")
+    if row["status"] != STATUSES[g][1] or KINDS[k][1] not in (None, row["kind"]):
+        return None, await ctx.db.scalar(f"{sql} ORDER BY t.updated_at {fwd}, t.id {fwd} LIMIT 1", params)
+    here = (row["updated_at"], row["id"])
+    after, before = (">", "<") if g == "o" else ("<", ">")
+    return (await ctx.db.scalar(f"{sql} AND (t.updated_at, t.id) {before} (?, ?) ORDER BY t.updated_at {back}, t.id {back} "
+                                "LIMIT 1", (*params, *here)),
+            await ctx.db.scalar(f"{sql} AND (t.updated_at, t.id) {after} (?, ?) ORDER BY t.updated_at {fwd}, t.id {fwd} "
+                                "LIMIT 1", (*params, *here)))
 
 
 async def items(ctx: AppContext, role: str | None, g: str = "o", k: str = "a",
-                uid: int | None = None) -> list[tuple[str, str]]:
-    """(label, callback without origin) of one list, in order. With `uid`, a conversation that admin put off with a
+                uid: int | None = None, limit: int = -1) -> list[tuple[str, str]]:
+    """(label, callback without origin) of one list, in order (the first `limit`). With `uid`, a conversation that admin put off with a
     reminder shows ⏰ and the time."""
     out: list[tuple[int, str, str]] = []
+    order = "ASC" if g == "o" else "DESC"
     if can(role, "support"):
         later = await tickets.snoozed(ctx, uid) if uid else {}
         where, params = _where(g, k)
         rows = await ctx.db.fetchall(f"SELECT t.*, u.first_name FROM tickets t LEFT JOIN users u ON u.id=t.user_id "
-                                     f"WHERE {where}", params)
+                                     f"WHERE {where} ORDER BY t.updated_at {order}, t.id {order} LIMIT ?",
+                                     (*params, limit))
         for r in rows:
             cat = "" if r["kind"] == "pm" else " · " + CAT_NAME[r["category"]].split(" ", 1)[0]
             if r["stage"]:
@@ -98,15 +107,12 @@ async def items(ctx: AppContext, role: str | None, g: str = "o", k: str = "a",
     if can(role, "payments") and g == "o" and k == "a":
         rows = await ctx.db.fetchall("SELECT p.id, p.kind, p.amount, p.updated_at, u.first_name, p.user_id "
                                      "FROM pay_requests p LEFT JOIN users u ON u.id=p.user_id "
-                                     "WHERE p.status='pending_review'")
+                                     f"WHERE p.status='pending_review' ORDER BY p.updated_at {order}, p.id {order} LIMIT ?",
+                                     (limit,))
         out += [(r["updated_at"], f"{payreq.KIND_ICON[r['kind']]} #{r['id']} · {(r['first_name'] or str(r['user_id']))[:18]} · "
                                   f"{fmt_usd(r['amount'])} · {ago(r['updated_at'])}", f"prq:v:{r['id']}") for r in rows]
     out.sort(key=lambda x: x[0], reverse=(g != "o"))
-    return [(label, cb) for _, label, cb in out]
-
-
-async def count(ctx: AppContext, role: str | None) -> int:
-    return len(await items(ctx, role))
+    return [(label, cb) for _, label, cb in (out if limit < 0 else out[:limit])]
 
 
 async def _count(ctx: AppContext, role: str | None, g: str, k: str) -> int:
@@ -123,9 +129,10 @@ async def inbox_screen(event, ctx: AppContext, role: str | None, g: str = "o", k
     support = can(role, "support")
     if not support:                                   # an approver: only payments wait for them
         g, k = "o", "a"
-    found = await items(ctx, role, g, k, uid=event.from_user.id)
-    pages = max(1, -(-len(found) // PAGE))
+    total = await _count(ctx, role, g, k)
+    pages = max(1, -(-total // PAGE))
     page = min(max(page, 0), pages - 1)
+    found = await items(ctx, role, g, k, uid=event.from_user.id, limit=(page + 1) * PAGE)
     here = origin(g, k, page)
     rows = []
     if support:
@@ -133,7 +140,7 @@ async def inbox_screen(event, ctx: AppContext, role: str | None, g: str = "o", k
                      for x, (label, _) in STATUSES.items()])
         rows.append([ab(("• " if x == k else "") + label + badge(await _count(ctx, role, g, x)), inbox_cb(g, x))
                      for x, (label, _) in KINDS.items()])
-    rows += [[ab(label, f"{cb}:{here}")] for label, cb in found[page * PAGE:(page + 1) * PAGE]]
+    rows += [[ab(label, f"{cb}:{here}")] for label, cb in found[page * PAGE:]]
     nav = []
     if page > 0:
         nav.append(ab("◀️", inbox_cb(g, k, page - 1)))
@@ -143,8 +150,8 @@ async def inbox_screen(event, ctx: AppContext, role: str | None, g: str = "o", k
         rows.append(nav)
     rows.append([ab("🔙 بازگشت", "adm:home")])
     title = STATUSES[g][0] + ("" if k == "a" else " · " + KINDS[k][0])
-    text = f"📥 <b>صندوق</b> — {title}: {len(found)}\n"
-    if not found:
+    text = f"📥 <b>صندوق</b> — {title}: {total}\n"
+    if not total:
         text += "\n✅ چیزی منتظر شما نیست." if g == "o" else "\n<i>موردی نیست.</i>"
     elif g == "o":
         text += "<i>هر کس بیشتر منتظر مانده، بالاتر است.</i>"
@@ -201,10 +208,11 @@ async def search(ctx: AppContext, query: str) -> list:
         add(await ctx.db.fetchall(base + "WHERE lower(u.username)=lower(?) ORDER BY t.updated_at DESC LIMIT ?",
                                   (q[1:], SEARCH_LIMIT)))
     if not found and q and not q.startswith("@"):
-        like = f"%{q}%"
-        add(await ctx.db.fetchall(base + "WHERE u.first_name LIKE ? OR t.subject LIKE ? OR t.id IN "
-                                  "(SELECT ticket_id FROM ticket_msgs WHERE preview LIKE ? OR html LIKE ?) "
-                                  "ORDER BY t.updated_at DESC LIMIT ?", (like, like, like, like, SEARCH_LIMIT)))
+        pattern = like(q)
+        add(await ctx.db.fetchall(base + "WHERE u.first_name LIKE ? ESCAPE '\\' OR t.subject LIKE ? ESCAPE '\\' OR t.id IN "
+                                  "(SELECT ticket_id FROM ticket_msgs WHERE preview LIKE ? ESCAPE '\\' "
+                                  "OR html LIKE ? ESCAPE '\\') "
+                                  "ORDER BY t.updated_at DESC LIMIT ?", (*[pattern] * 4, SEARCH_LIMIT)))
     return sorted(found.values(), key=lambda r: (r["updated_at"], r["id"]), reverse=True)[:SEARCH_LIMIT]
 
 

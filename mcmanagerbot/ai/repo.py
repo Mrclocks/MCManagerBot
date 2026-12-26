@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import base64
 import fnmatch
 import hashlib
 import logging
@@ -34,6 +33,8 @@ DEFAULT_EXCLUDES = (
 # Never handed to the model by READ_FILE, whatever the repo contains
 DENY_READ = ("*.env", ".env*", "*/.env*", "*secret*", "*credential*", "*.pem", "*.key", "*id_rsa*", "*.p12", "*.pfx",
              "*passwords*", "*password*.txt", "*.token", "*token*.json", "*token*.txt", "*.sqlite*", "*.db")
+# (a template without values explains the configuration, so it may be read)
+ENV_TEMPLATES = {".env.example", ".env.sample", ".env.template"}
 SPECIAL_NAMES = {"dockerfile", "makefile", ".env.example"}
 
 SKIP_DIRS = {
@@ -50,7 +51,8 @@ MAX_AVG_LINE_CHARS = 400                 # skip minified / single-line data bund
 MAX_REPO_MAP_CHARS = 12000               # ~3-4K tokens max for the cached repo map
 MAX_CODE_CHUNK_LINES = 80
 MAX_SLICE_LINES = 120
-GIT_TIMEOUT = 60.0
+GIT_TIMEOUT = 120.0
+CLONE_TIMEOUT = 600.0                    # the first copy of a big repository takes a while
 
 _JS_GO_SYM_RE = re.compile(
     r"^(?:export\s+)?(?:async\s+)?(?:function|class|interface|type|const|def|func|struct|fn)\s+([A-Za-z_][A-Za-z0-9_]*)",
@@ -86,7 +88,7 @@ def is_doc_file(rel_path: str) -> bool:
 
 def is_code_path(rel_path: str) -> bool:
     p = (rel_path or "").lower()
-    if p.startswith(("http://", "https://", "note:", "gh:")):
+    if p.startswith(("http://", "https://", "note:", "gh:", "sum:")):
         return False
     name = p.rsplit("/", 1)[-1]
     return name in SPECIAL_NAMES or name.endswith(CODE_EXTS)
@@ -106,6 +108,11 @@ def matches_any(rel_path: str, patterns: Iterable[str]) -> bool:
         if not any(ch in folder for ch in "*?[") and (p.startswith(folder + "/") or f"/{folder}/" in f"/{p}"):
             return True
     return False
+
+
+def is_secret(rel_path: str) -> bool:
+    """A file that may hold keys or passwords: never indexed, never read, never sent to a model."""
+    return (rel_path or "").rsplit("/", 1)[-1].lower() not in ENV_TEMPLATES and matches_any(rel_path, DENY_READ)
 
 
 def excludes_of(cfg_docs: dict) -> tuple[str, ...]:
@@ -130,16 +137,19 @@ def is_indexable_file(rel_path: str, *, include_code: bool = True) -> bool:
     return name_low.endswith(CODE_EXTS)
 
 
-def _git_auth_args(token: str) -> list[str]:
-    if not token:
-        return []
-    b64 = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
-    return ["-c", f"http.extraHeader=Authorization: Basic {b64}"]
+# git asks this helper only when the server wants a login. The token itself is in the environment of that one process:
+# on the command line every user of the server could read it with `ps`.
+_TOKEN_VAR = "MCMANAGERBOT_GIT_TOKEN"
+_GIT_LOGIN = ["-c", "credential.helper=", "-c",
+              f"credential.helper=!f() {{ echo username=x-access-token; echo \"password=${_TOKEN_VAR}\"; }}; f"]
 
 
-async def _run_git(args: list[str], *, cwd: Path | None = None, token: str = "") -> tuple[int, str, str]:
-    cmd = ["git", *_git_auth_args(token), *args]
+async def _run_git(args: list[str], *, cwd: Path | None = None, token: str = "",
+                   timeout: float = GIT_TIMEOUT) -> tuple[int, str, str]:
+    cmd = ["git", *(_GIT_LOGIN if token else []), *args]
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if token:
+        env[_TOKEN_VAR] = token
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=str(cwd) if cwd else None,
@@ -148,11 +158,14 @@ async def _run_git(args: list[str], *, cwd: Path | None = None, token: str = "")
         env=env,
     )
     try:
-        out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=GIT_TIMEOUT)
+        out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
         proc.kill()
         await proc.communicate()
         return 124, "", "git timeout"
+    except asyncio.CancelledError:                    # the bot is stopping: git must not go on by itself
+        proc.kill()
+        raise
     return proc.returncode or 0, out_b.decode("utf-8", errors="replace"), err_b.decode("utf-8", errors="replace")
 
 
@@ -168,53 +181,39 @@ def remove_repo_map(cfg: Any, source: str = "") -> None:
 def clear_local_clone(cfg: Any, source: str = "") -> None:
     """Remove the local shallow clone directory and repo map file from disk."""
     target = repo_dir(cfg, source)
-    if target.exists():
-        shutil.rmtree(target, ignore_errors=True)
+    for d in (target, target.with_name(target.name + ".new")):
+        shutil.rmtree(d, ignore_errors=True)
     remove_repo_map(cfg, source)
 
 
-async def sync_local_clone(cfg: Any, repo: str, branch: str = "", token: str = "",
-                           source: str = "") -> tuple[str, str] | None:
-    """Shallow-clone or fast-update `repo` into `<data_dir>/ai_repo`.
+def move_local_clone(cfg: Any, old: str, new: str) -> None:
+    """A source got another name (a group that became a supergroup)."""
+    for a, b in ((repo_dir(cfg, old), repo_dir(cfg, new)), (repo_map_path(cfg, old), repo_map_path(cfg, new))):
+        try:
+            if a.exists() and not b.exists():
+                a.rename(b)
+        except OSError as e:
+            log.warning("moving %s failed: %s", a.name, e)       # read again on the next sync
 
-    Returns `(head_sha, resolved_branch)` on success, or `None` if git is unavailable or failed.
-    Never writes the token to `.git/config` or logs.
-    """
+
+def _meta_file(target: Path) -> Path:
+    return target / ".ai_repo_meta"
+
+
+def _is_clone_of(target: Path, repo: str, branch: str) -> bool:
+    if not (target / ".git").is_dir():
+        return False
+    try:
+        return _meta_file(target).read_text(encoding="utf-8", errors="ignore").strip() == f"{repo}|{branch}"
+    except OSError:
+        return False
+
+
+async def current_head(cfg: Any, repo: str, branch: str = "", source: str = "") -> tuple[str, str] | None:
+    """`(head_sha, branch)` of the copy already on disk, or None when there is none of this repository and branch."""
     target = repo_dir(cfg, source)
-    url = f"https://github.com/{repo}.git"
-    meta_file = target / ".ai_repo_meta"
-
-    need_clone = not (target / ".git").is_dir()
-    if not need_clone and meta_file.is_file():
-        old_meta = meta_file.read_text(encoding="utf-8", errors="ignore").strip()
-        if old_meta != f"{repo}|{branch}":
-            need_clone = True
-
-    if not need_clone:
-        fetch_target = branch or "HEAD"
-        rc, _, err = await _run_git(["fetch", "--depth=1", "origin", fetch_target], cwd=target, token=token)
-        if rc == 0:
-            rc2, _, _ = await _run_git(["reset", "--hard", "FETCH_HEAD"], cwd=target)
-            if rc2 != 0:
-                need_clone = True
-        else:
-            log.info("git fetch %s failed (rc=%s), retrying fresh clone: %s", repo, rc, err[:120])
-            need_clone = True
-
-    if need_clone:
-        if target.exists():
-            shutil.rmtree(target, ignore_errors=True)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        clone_args = ["clone", "--depth=1", "--single-branch"]
-        if branch:
-            clone_args += ["--branch", branch]
-        clone_args += [url, str(target)]
-        rc, _, err = await _run_git(clone_args, token=token)
-        if rc != 0:
-            log.info("git clone %s failed (rc=%s): %s", repo, rc, err[:160])
-            return None
-        meta_file.write_text(f"{repo}|{branch}", encoding="utf-8")
-
+    if not _is_clone_of(target, repo, branch):
+        return None
     rc_sha, sha_out, _ = await _run_git(["rev-parse", "HEAD"], cwd=target)
     if rc_sha != 0 or not sha_out.strip():
         return None
@@ -223,6 +222,49 @@ async def sync_local_clone(cfg: Any, repo: str, branch: str = "", token: str = "
         rc_br, br_out, _ = await _run_git(["symbolic-ref", "--short", "HEAD"], cwd=target)
         resolved_branch = br_out.strip() if rc_br == 0 and br_out.strip() else "main"
     return sha_out.strip(), resolved_branch
+
+
+async def sync_local_clone(cfg: Any, repo: str, branch: str = "", token: str = "",
+                           source: str = "") -> tuple[str, str] | None:
+    """Shallow-clone or fast-update `repo` into `<data_dir>/ai_repo`.
+
+    Returns `(head_sha, resolved_branch)` on success, or `None` if git is unavailable or failed; then the copy that was
+    there stays as it is (see `current_head`). Never writes the token to `.git/config`, the command line or logs.
+    """
+    target = repo_dir(cfg, source)
+    if _is_clone_of(target, repo, branch):
+        rc, _, err = await _run_git(["fetch", "--depth=1", "origin", branch or "HEAD"], cwd=target, token=token)
+        if rc == 0:
+            rc, _, err = await _run_git(["reset", "--hard", "FETCH_HEAD"], cwd=target)
+        if rc == 0:
+            return await current_head(cfg, repo, branch, source)
+        log.info("git fetch %s failed (rc=%s), trying a fresh clone: %s", repo, rc, err[:120])
+    elif target.exists():                             # another repository's files: useless whatever happens next
+        await asyncio.to_thread(shutil.rmtree, target, True)
+
+    # cloned next to the old copy, which is replaced only by a complete new one
+    fresh = target.with_name(target.name + ".new")
+    await asyncio.to_thread(shutil.rmtree, fresh, True)
+    fresh.parent.mkdir(parents=True, exist_ok=True)
+    args = ["clone", "--depth=1", "--single-branch"]
+    if branch:
+        args += ["--branch", branch]
+    try:
+        rc, _, err = await _run_git([*args, f"https://github.com/{repo}.git", str(fresh)], token=token,
+                                    timeout=CLONE_TIMEOUT)
+        if rc != 0:
+            log.info("git clone %s failed (rc=%s): %s", repo, rc, err[:160])
+            return None
+        _meta_file(fresh).write_text(f"{repo}|{branch}", encoding="utf-8")
+        await asyncio.to_thread(shutil.rmtree, target, True)
+        fresh.rename(target)
+    except OSError as e:
+        log.warning("saving the clone of %s failed: %s", repo, e)
+        return None
+    finally:
+        if fresh.exists():
+            shutil.rmtree(fresh, ignore_errors=True)
+    return await current_head(cfg, repo, branch, source)
 
 
 def scan_local_files(cfg: Any, *, docs_path: str = "", include_code: bool = True, source: str = "",
@@ -245,7 +287,7 @@ def scan_local_files(cfg: Any, *, docs_path: str = "", include_code: bool = True
                 continue
             full = Path(dirpath) / fname
             rel = full.relative_to(root).as_posix()
-            if not is_indexable_file(rel, include_code=include_code) or matches_any(rel, excludes):
+            if not is_indexable_file(rel, include_code=include_code) or matches_any(rel, excludes) or is_secret(rel):
                 continue
             if is_doc_file(rel) and prefix and "/" in rel and not (rel == prefix or rel.startswith(prefix + "/")):
                 continue
@@ -388,7 +430,7 @@ def readable(rel_path: str, excludes: Iterable[str] = DEFAULT_EXCLUDES) -> bool:
     if not clean or ".." in PurePosixPath(clean).parts:
         return False
     return (is_indexable_file(clean, include_code=True) and not matches_any(clean, excludes)
-            and not matches_any(clean, DENY_READ))
+            and not is_secret(clean))
 
 
 def read_local_slice(cfg: Any, rel_path: str, start_line: int = 1, end_line: int = 100, *, source: str = "",

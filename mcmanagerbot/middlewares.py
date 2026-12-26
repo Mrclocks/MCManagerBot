@@ -13,7 +13,7 @@ from aiogram.types import CallbackQuery, Message, TelegramObject
 from .context import AppContext
 from .core import htmlutil
 from .services import force_join, history
-from .ui import send, show
+from .ui import send, show, split_page
 
 
 DENY_GAP = 60                                    # a banned user hears "you are banned" at most once a minute
@@ -37,6 +37,10 @@ class CoreMiddleware(BaseMiddleware):
 
     async def __call__(self, handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
                        event: TelegramObject, data: dict[str, Any]) -> Any:
+        if isinstance(event, CallbackQuery) and (event.data or "").startswith(("adm:", "tka:")):
+            bare = split_page(event.data)            # the page of a long list (see ui.paged)
+            if bare != event.data:
+                event = event.model_copy(update={"data": bare})
         user = data.get("event_from_user")
         if user is None or user.is_bot:
             return await handler(event, data)

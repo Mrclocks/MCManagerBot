@@ -14,7 +14,8 @@ from aiogram.types import CallbackQuery, Message
 
 from ..core.htmlutil import esc, plain
 from ..services.cleaner import Recent
-from .common import (PREFIX, command_html, contains_word, delete, fill, groups, normalize, notice, reply, require,
+from .common import (PREFIX, command_html, contains_word, delete, fill, groups, normalize, notice, reply, reply_list,
+                     require,
                      sender_is_admin)
 from .render import DEFAULT_ALIGN, Btn, Content, deliver
 
@@ -234,9 +235,8 @@ async def cmd_notes(msg: Message, ctx: "AppContext") -> None:
     if not rows:
         await reply(msg, "ℹ️ پاسخ سریعی تعریف نشده.")
         return
-    lines = ["⚡️ <b>پاسخ‌های سریع</b>"]
-    lines += [f"• {' / '.join(f'<code>{esc(t)}</code>' for t in triggers_of(r))}" for r in rows]
-    await reply(msg, "\n".join(lines))
+    await reply_list(msg, "⚡️ <b>پاسخ‌های سریع</b>",
+                     [f"• {' / '.join(f'<code>{esc(t)}</code>' for t in triggers_of(r))}" for r in rows])
 
 
 @router.message(Command("clear", "stop", "unfilter", prefix=PREFIX))
@@ -255,8 +255,14 @@ async def cmd_clear(msg: Message, ctx: "AppContext", command: CommandObject) -> 
 
 
 @router.message(Command("stopall", "clearall", prefix=PREFIX))
-async def cmd_stopall(msg: Message, ctx: "AppContext") -> None:
+async def cmd_stopall(msg: Message, ctx: "AppContext", command: CommandObject) -> None:
     if not await require(msg, "can_change_info"):
+        return
+    if (command.args or "").strip().lower() not in ("yes", "بله", "تایید"):      # nothing brings them back
+        n = await ctx.db.scalar("SELECT COUNT(*) FROM group_replies WHERE chat_id=?", (msg.chat.id,), 0)
+        await reply(msg, f"⚠️ همه‌ی پاسخ‌های سریع این گروه ({n}) برای همیشه حذف می‌شود. "
+                         "اگر مطمئنید بنویسید: <code>/stopall yes</code>" if n else
+                    "ℹ️ این گروه پاسخ سریع خودش را ندارد.")
         return
     n = await ctx.db.rowcount("DELETE FROM group_replies WHERE chat_id=?", (msg.chat.id,))
     groups(ctx).changed(msg.chat.id)

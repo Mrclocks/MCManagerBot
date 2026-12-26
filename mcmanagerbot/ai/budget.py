@@ -22,6 +22,9 @@ async def _notify_owners(bot, ctx: AppContext, html_text: str) -> None:
         await send(bot, uid, html_text, kind="notice", ttl=86400)
 
 
+CACHED = 0                           # the "model" of an answer given from the cache: a question, but no model call
+
+
 def utc_day(now: float | None = None) -> int:
     return int((time.time() if now is None else now) // 86400)
 
@@ -37,7 +40,8 @@ def compute_cost_usd(usage: Usage, price_in: float | None, price_out: float | No
         return 0.0
     return (
         usage.tok_in * price_in
-        + usage.cache_write * price_in * 1.25
+        + (usage.cache_write - usage.cache_write_1h) * price_in * 1.25
+        + usage.cache_write_1h * price_in * 2.0          # kept for an hour instead of 5 minutes
         + usage.cache_read * price_in * 0.10
         + usage.tok_out * price_out
     ) / 1_000_000.0
@@ -82,7 +86,7 @@ async def month_by_model(ctx: AppContext, now: float | None = None) -> list[dict
         "COALESCE(SUM(u.tok_in),0) AS ti, COALESCE(SUM(u.tok_out),0) AS to_, "
         "COALESCE(SUM(u.cost_micro),0) AS cm "
         "FROM ai_usage u LEFT JOIN ai_models m ON m.id = u.model_id "
-        "WHERE u.day>=? GROUP BY u.model_id ORDER BY cm DESC, q DESC",
+        "WHERE u.day>=? AND u.model_id IS NOT 0 GROUP BY u.model_id ORDER BY cm DESC, q DESC",
         (start,),
     )
     return [dict(r) for r in rows]
@@ -93,7 +97,7 @@ async def unpriced_today(ctx: AppContext, now: float | None = None) -> int:
     val = await ctx.db.scalar(
         "SELECT COALESCE(SUM(u.questions),0) FROM ai_usage u "
         "LEFT JOIN ai_models m ON m.id = u.model_id "
-        "WHERE u.day=? AND (m.price_in IS NULL OR m.price_out IS NULL)",
+        "WHERE u.day=? AND u.model_id IS NOT 0 AND (m.price_in IS NULL OR m.price_out IS NULL)",
         (day,),
         0,
     )

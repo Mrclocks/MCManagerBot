@@ -11,8 +11,8 @@ DEFAULTS: dict[str, Any] = {
     "maintenance": False,        # bot closed for non-admins
     "notify_new_user": False,    # tell owner about each new user
     "show_admin_button": True,   # show "🛠 پنل مدیریت" on the admins' main menu
-    "groups_open": False,
-    "group_rich": True,          # rich messages allowed in groups (off: everything is sent as a simple message)        # may anyone add the bot to their group (False: only the bot's owner / admins)
+    "groups_open": False,        # may anyone add the bot to their group (False: only the bot's owner / admins)
+    "group_rich": True,          # rich messages allowed in groups (off: everything is sent as a simple message)
     "throttle_ms": 400,          # min gap between actions of one user
     "msg_rate_limit": 30,        # messages one user may send per minute (admins exempt); more are ignored
     "ticket_new_per_hour": 6,    # new conversations one user may start per hour (closing + reopening can't flood admins)
@@ -20,6 +20,7 @@ DEFAULTS: dict[str, Any] = {
     "last_backup_ts": 0,
     "last_backup_ok": 0,         # when a daily backup last reached an owner (health page)
     "bc_scheduled": None,        # a broadcast waiting for its time: {admin, mid, btn, aud, at}
+    "bc_running": None,          # progress of the broadcast being sent (to continue it after a restart)
     "cleanup_enabled": True,     # automatic chat clean-up (see services/cleaner.py)
     "cleanup_hours": 24,         # decided payment cards are removed from the admins' chat after this (0 = keep)
     "cleanup_inputs": True,      # remove the messages users/admins type once they are handled
@@ -28,7 +29,6 @@ DEFAULTS: dict[str, Any] = {
     "ticket_max_pending": 5,     # user messages allowed in a conversation before an admin answers
     "ticket_max_open": 3,        # open feature requests / bug reports per user (each)
     "ticket_autoclose_days": 3,  # a conversation waiting for the user this long gets a reminder, a day later it closes (0 = off)
-    # forced channel membership: users must join every enabled channel before using the bot
     # GitHub notifications in groups (see github/)
     "gh_token": "",              # the token, encrypted (core/secret.py)
     "gh_token_info": {},         # login, expiry, masked form, when it was checked
@@ -37,6 +37,7 @@ DEFAULTS: dict[str, Any] = {
     "gh_paused": False,          # GitHub refused the token: polling waits for a new one
     "gh_alerts": {},             # alerts the owner was already given (token expiring, repository lost...)
     "gh_pruned": 0,
+    # forced channel membership: users must join every enabled channel before using the bot
     "force_join_enabled": True,
     "force_join_channels": [{"chat": "@MrClockHub", "url": "https://t.me/MrClockHub", "title": "MrClock Hub",
                              "enabled": True}],

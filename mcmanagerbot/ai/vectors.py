@@ -5,13 +5,16 @@ Off until an embedding model is chosen in the AI panel (`ai_embed` = ai_models.i
 from __future__ import annotations
 
 import asyncio
+import heapq
 import logging
 import math
 from array import array
+from operator import mul
 from typing import TYPE_CHECKING, Any
 
-from . import budget, crypto, providers
+from . import budget, models, providers
 from .providers import ProviderError, Usage
+from ..services.cleaner import Recent
 
 if TYPE_CHECKING:
     from ..context import AppContext
@@ -28,19 +31,13 @@ def enabled(ctx: AppContext) -> bool:
 
 
 async def _model(ctx: AppContext) -> tuple[Any, Any, str] | None:
-    mid = ctx.settings.get("ai_embed")
-    if not mid:
-        return None
-    m = await ctx.db.fetchone("SELECT * FROM ai_models WHERE id=?", (mid,))
-    if m is None:
-        return None
-    c = await ctx.db.fetchone("SELECT * FROM ai_conns WHERE id=?", (m["conn_id"],))
-    if c is None or c["status"] == "rekey":
-        return None
-    key = crypto.decrypt(ctx.config, c["key_enc"]) if c["key_enc"] else ""
-    if key is None:
-        return None
-    return m, c, key
+    return await models.usable(ctx, ctx.settings.get("ai_embed"))
+
+
+async def _affordable(ctx: AppContext, m) -> bool:
+    """Within the money caps; a model whose input price is unknown only while the daily cap of such models lasts."""
+    return await budget.check_usd_budget(ctx) and \
+        (m["price_in"] is not None or await budget.check_unpriced_budget(ctx, m))
 
 
 def _pack(vec: list[float]) -> bytes:
@@ -77,7 +74,7 @@ async def refresh(ctx: AppContext, source: str) -> str:
         (source, m["model"], MAX_EMBED_PER_RUN),
     )
     for i in range(0, len(rows), EMBED_BATCH):
-        if not await budget.check_usd_budget(ctx):
+        if not await _affordable(ctx, m):
             return "⚠️ سقف هزینه پر است؛ ساخت بردارهای جستجوی معنایی متوقف شد."
         part = rows[i:i + EMBED_BATCH]
         try:
@@ -94,15 +91,25 @@ async def refresh(ctx: AppContext, source: str) -> str:
     return ""
 
 
-def _top(qvec: list[float], rows: list[tuple[int, bytes]], k: int) -> list[tuple[int, float]]:
+def _slow_dot(a, b) -> float:
+    return sum(map(mul, a, b))
+
+
+_dot = getattr(math, "sumprod", _slow_dot)      # Python 3.12+: several times faster
+
+# the vectors of the latest searched sources, unpacked, so that a question doesn't read them all from disk again
+MAX_CACHED = 6000                    # a bigger index is read for each search (its vectors would fill the memory)
+_CACHE: dict[tuple[int, str, str], tuple[tuple[int, int], list[tuple[int, array]]]] = Recent(2)
+
+
+def _top(qvec: list[float], rows: list[tuple[int, array | bytes]], k: int) -> list[tuple[int, float]]:
     scored = []
-    for sid, blob in rows:
-        v = _unpack(blob)
-        if len(v) != len(qvec):
-            continue
-        scored.append((sid, sum(a * b for a, b in zip(qvec, v))))
-    scored.sort(key=lambda x: x[1], reverse=True)
-    return scored[:k]
+    for sid, v in rows:
+        if isinstance(v, bytes):
+            v = _unpack(v)
+        if len(v) == len(qvec):
+            scored.append((sid, _dot(qvec, v)))
+    return heapq.nlargest(k, scored, key=lambda x: x[1])
 
 
 async def search(ctx: AppContext, query: str, source: str, k: int) -> list[tuple[int, float]]:
@@ -111,7 +118,7 @@ async def search(ctx: AppContext, query: str, source: str, k: int) -> list[tuple
     if loaded is None or not (query or "").strip():
         return []
     m, c, key = loaded
-    if not await budget.check_usd_budget(ctx):
+    if not await _affordable(ctx, m):
         return []
     try:
         vecs, tokens = await providers.embed(c, m["model"], [query[:EMBED_CHARS]], api_key=key)
@@ -120,8 +127,16 @@ async def search(ctx: AppContext, query: str, source: str, k: int) -> list[tuple
         return []
     await _record(ctx, m, tokens)
     flt = "(s.source=? OR (s.source='' AND s.path LIKE 'note:%'))" if source else "s.source=?"
-    rows = await ctx.ai_db.fetchall(
-        f"SELECT v.section_id, v.vec FROM ai_vectors v JOIN ai_sections s ON s.id = v.section_id "
-        f"WHERE {flt} AND v.model=?", (source, m["model"]))
-    pairs = [(r["section_id"], r["vec"]) for r in rows]
+    where = f"FROM ai_vectors v JOIN ai_sections s ON s.id = v.section_id WHERE {flt} AND v.model=?"
+    args = (source, m["model"])
+    state = await ctx.ai_db.fetchone(f"SELECT COUNT(*) AS n, COALESCE(MAX(v.section_id), 0) AS top {where}", args)
+    now, key = (state["n"], state["top"]), (id(ctx.ai_db), *args)       # (ids only grow: any change shows in these)
+    hit = _CACHE.get(key)
+    if hit is not None and hit[0] == now:
+        pairs = hit[1]
+    else:
+        pairs = [(r["section_id"], r["vec"]) for r in await ctx.ai_db.fetchall(f"SELECT v.section_id, v.vec {where}", args)]
+        if len(pairs) <= MAX_CACHED:
+            pairs = [(sid, _unpack(blob)) for sid, blob in pairs]
+            _CACHE[key] = (now, pairs)
     return await asyncio.to_thread(_top, _normalize(vecs[0]), pairs, k)

@@ -14,14 +14,14 @@ from aiogram.types import CallbackQuery, Message
 from ...context import AppContext
 from ...core.htmlutil import esc, normalize_vars, plain, preview, typed_html, unknown_vars, var_lines
 from ...core.perms import can
-from ...core.utils import ascii_digits
+from ...core.utils import ascii_digits, tag
 from ...github.api import GitHubError
 from ...github.events import EVENTS, VARS, render_text, sample, template_of, values_of
 from ...github.store import MODE_FA, MODES, conf_of, create_sub, repo as get_repo, save_conf, sub as get_sub
 from ...group.common import human_duration
 from ...group.render import deliver, length_problem
 from ...services.tickets import ago
-from ...ui import ab, flash, kb, show
+from ...ui import ab, flash, kb, paged, show
 from .guards import guard
 from .inputs import ask, on_input
 
@@ -223,6 +223,7 @@ async def repos_screen(event, ctx: AppContext) -> None:
     rows_db = await ctx.db.fetchall(
         "SELECT r.*, (SELECT COUNT(*) FROM gh_subs s WHERE s.repo_id=r.id) AS n FROM gh_repos r ORDER BY full_name")
     rows = [[ab(f"{repo_icon(r)} {r['full_name']} ({r['n']})", f"adm:ghr:{r['id']}")] for r in rows_db]
+    rows = paged(rows, "adm:ghr")
     rows += [[ab("➕ افزودن ریپو", "adm:ghr:add")], [ab("🔙 بازگشت", "adm:gh")]]
     lines = ["📦 <b>ریپوها</b>", ""]
     lines.append("📦 عمومی · 🔒 خصوصی · ⚠️ آخرین بررسی خطا داشت · عدد = تعداد گروه‌های وصل‌شده" if rows_db else
@@ -292,6 +293,7 @@ async def repo_screen(event, ctx: AppContext, rid: int) -> None:
     lines += ["", f"<b>گروه‌های وصل‌شده ({len(subs)}):</b>" if subs else "<i>به هیچ گروهی وصل نیست (بررسی نمی‌شود).</i>"]
     rows = [[ab(f"{ONOFF[bool(s['enabled']) and bool(s['active'])]} {s['title'] or s['chat_id']}",
                 f"adm:ghs:{s['id']}:r")] for s in subs]
+    rows = paged(rows, f"adm:ghr:{rid}")
     rows += [[ab("➕ اتصال به گروه", f"adm:ghr:{rid}:add"), ab("🔄 بررسی الان", f"adm:ghr:{rid}:poll")],
              [ab("🗑 حذف ریپو", f"adm:ghr:{rid}:del")], [ab("🔙 بازگشت", "adm:ghr")]]
     await show(event, "\n".join(lines), kb(*rows))
@@ -338,6 +340,7 @@ async def pick_group_screen(event, ctx: AppContext, rid: int) -> None:
     groups = [g for g in await ctx.db.fetchall("SELECT chat_id, title FROM groups WHERE active=1 ORDER BY title")
               if g["chat_id"] not in taken]
     rows = [[ab(f"👥 {g['title'] or g['chat_id']}", f"adm:ghn:{g['chat_id']}:{rid}:r")] for g in groups]
+    rows = paged(rows, f"adm:ghr:{rid}:add")
     rows.append([ab("🔙 بازگشت", f"adm:ghr:{rid}")])
     text = (f"➕ <b>{esc(r['full_name'])}</b> به کدام گروه وصل شود؟" if groups else
             "<i>گروه فعالی نمانده که به این ریپو وصل نباشد.</i>\nربات را به گروه اضافه و مدیرش کنید تا اینجا بیاید.")
@@ -363,6 +366,7 @@ async def group_screen(event, ctx: AppContext, cid: int) -> None:
         lines += ["", "⚪️ ربات الان در این گروه نیست؛ اعلان‌ها تا برگشتنش فرستاده نمی‌شوند."]
     rows = [[ab(f"{'⚠️' if s['last_error'] else ONOFF[bool(s['enabled'])]} {s['full_name']}", f"adm:ghs:{s['id']}:g")]
             for s in subs]
+    rows = paged(rows, f"adm:ghg:{cid}")
     rows += [[ab("➕ اتصال ریپو", f"adm:ghg:{cid}:add")], [ab("🔙 بازگشت", f"adm:g:{cid}")]]
     await show(event, "\n".join(lines), kb(*rows))
 
@@ -379,6 +383,7 @@ async def pick_repo_screen(event, ctx: AppContext, cid: int) -> None:
     repos = await ctx.db.fetchall("SELECT id, full_name, private FROM gh_repos WHERE id NOT IN "
                                   "(SELECT repo_id FROM gh_subs WHERE chat_id=?) ORDER BY full_name", (cid,))
     rows = [[ab(f"{'🔒' if r['private'] else '📦'} {r['full_name']}", f"adm:ghn:{cid}:{r['id']}:g")] for r in repos]
+    rows = paged(rows, f"adm:ghg:{cid}:add")
     rows += [[ab("➕ ریپوی جدید", f"adm:ghg:{cid}:new")], [ab("🔙 بازگشت", f"adm:ghg:{cid}")]]
     await show(event, f"➕ <b>کدام ریپو به «{esc(await group_title(ctx, cid))}» وصل شود؟</b>\n"
                       + ("یکی از ریپوهای ثبت‌شده را انتخاب کنید یا ریپوی جدید اضافه کنید." if repos else
@@ -841,7 +846,8 @@ async def in_tpl(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> N
 async def people_screen(event, ctx: AppContext) -> None:
     people = ctx.settings.get("gh_people") or {}
     items = sorted(people.items())
-    rows = [[ab(f"❌ {login} → {tg}", f"adm:ghp:x:{i}")] for i, (login, tg) in enumerate(items[:60])]
+    rows = [[ab(f"❌ {login} → {tg}", f"adm:ghp:x:{i}:{tag(login)}")] for i, (login, tg) in enumerate(items)]
+    rows = paged(rows, "adm:ghp", stay=True)
     rows += [[ab("➕ افزودن", "adm:ghp:add")], [ab("🔙 بازگشت", "adm:gh")]]
     await show(event, "👤 <b>نام‌ها</b>\n"
                       "یوزرنیم گیت‌هاب هر نفر را به یوزرنیم تلگرامش وصل کنید تا در پیام‌ها (سازنده، مرج‌کننده، نویسنده‌ی "
@@ -854,7 +860,7 @@ async def cb_people(cb: CallbackQuery, ctx: AppContext) -> None:
     await people_screen(cb, ctx)
 
 
-@router.callback_query(F.data.regexp(r"^adm:ghp:(add|x:\d+)$"))
+@router.callback_query(F.data.regexp(r"^adm:ghp:(add|x:\d+(:\w+)?)$"))
 async def cb_people_action(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     parts = cb.data.split(":")
     if parts[2] == "add":
@@ -863,7 +869,7 @@ async def cb_people_action(cb: CallbackQuery, ctx: AppContext, state: FSMContext
     people = ctx.settings.get("gh_people") or {}
     items = sorted(people.items())
     i = int(parts[3])
-    if i < len(items):
+    if i < len(items) and (len(parts) < 5 or parts[4] == tag(items[i][0])):
         people.pop(items[i][0], None)
         await ctx.settings.set("gh_people", people)
         await ctx.audit(cb.from_user.id, "github_people", f"-{items[i][0]}")

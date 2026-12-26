@@ -25,10 +25,12 @@ need_root() { [[ $EUID -eq 0 ]] || die "Run this command with sudo."; }
 as_app()    { runuser -u "$RUN_AS" -- "$@"; }
 git_root()  { git -c safe.directory="$APP" -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$APP" "$@"; }
 git_read()  { git_root "$@"; }
+# the token is read from its file by a credential helper: it never appears on a command line (visible in `ps`)
+export GIT_TERMINAL_PROMPT=0
 git_auth() {
   local args=()
   if [[ -s "$ETC/git-token" ]]; then
-    args=(-c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$(cat "$ETC/git-token")" | base64 -w0)")
+    args=(-c credential.helper= -c "credential.https://github.com.helper=!f() { test \"\$1\" = get && printf 'username=x-access-token\npassword=%s\n' \"\$(cat '$ETC/git-token')\"; }; f")
   fi
   git_root "${args[@]+"${args[@]}"}" "$@"
 }
@@ -98,7 +100,12 @@ do_update() {
   fi
   local pre_backup=""
   pre_backup="$(cd "$APP" && py -m mcmanagerbot.tools backup 2>/dev/null | tail -1 || true)"
-  [[ -n "$pre_backup" ]] && echo "  (database backed up: $pre_backup)"
+  if [[ -n "$pre_backup" ]]; then
+    echo "  (database backed up: $pre_backup)"
+  elif [[ -f "$DATA/mcmanagerbot.db" ]]; then
+    echo "⚠ The database could NOT be backed up before this update (disk full?). If the new version fails to start," \
+         "the code is rolled back but the database can't be. Details:  sudo mcmanagerbot backup"
+  fi
   git_auth reset --hard --quiet "origin/$BRANCH" || die "could not switch to the new version"
   git_root clean -ffdxq -e venv
   if ! deps; then

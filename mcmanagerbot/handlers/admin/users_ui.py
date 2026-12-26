@@ -18,7 +18,7 @@ from ...core import jdate
 from ...core.htmlutil import esc
 from ...core.perms import can
 from ...core.ticket_defaults import PM_CATEGORY
-from ...core.utils import ascii_digits, fmt_usd
+from ...core.utils import ascii_digits, fmt_usd, like
 from ...services import bans, tickets
 from ...services.tickets import CAT_NAME, KIND_ICON, STATUS_NAMES
 from ...ui import ab, flash, kb, show
@@ -120,10 +120,9 @@ async def in_search(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -
     if bans.parse_id(q) is not None:
         rows = await ctx.db.fetchall("SELECT * FROM users WHERE id=?", (int(q),))
     else:
-        q = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")      # typed text, not a LIKE pattern
         rows = await ctx.db.fetchall("SELECT * FROM users WHERE username LIKE ? ESCAPE '\\' "
                                      "OR first_name LIKE ? ESCAPE '\\' ORDER BY last_seen DESC LIMIT 10",
-                                     (f"%{q}%", f"%{q}%"))
+                                     (like(q), like(q)))
     if not rows:
         await flash(msg, "چیزی پیدا نشد.")
         return await home(msg, ctx)

@@ -6,11 +6,12 @@ In the group: `/setlog -100123…` or `/setlog @channel` (the bot must be able t
 admin of it too), `/unsetlog`, `/logchannel`. From the panel: 👥 the group ← 📒 کانال گزارش."""
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import TYPE_CHECKING
 
 from aiogram import Bot, Router
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 
@@ -31,6 +32,7 @@ ACTIONS = {
     "gban": "🌐 مسدود سراسری", "pin": "📌 سنجاق",
 }
 FAIL_PAUSE = 600                     # seconds a log chat that refused a message is left alone
+MAX_WAIT = 30                        # the longest pause Telegram may ask for before an entry is given up
 _failed: dict[int, float] = {}       # group -> when its log chat last refused (so a broken one isn't hammered)
 
 
@@ -60,7 +62,16 @@ async def modlog(bot: Bot, ctx: "AppContext", chat_id: int, action: str, who: Ta
         if extra:
             lines.append(extra)
         lines.append(f"#g{abs(chat_id)} #{action}")
-        await bot.send_message(target, "\n".join(lines), disable_notification=True)
+        for last in (False, True):
+            try:
+                await bot.send_message(target, "\n".join(lines), disable_notification=True)
+                break
+            except (TelegramRetryAfter, TelegramNetworkError, TelegramServerError) as e:
+                wait = getattr(e, "retry_after", 1)
+                if last or wait > MAX_WAIT:      # a passing problem: this entry is lost, the next one is tried as usual
+                    log.warning("moderation log of %s: an entry was not written: %s", chat_id, e)
+                    return False
+                await asyncio.sleep(wait)
         _failed.pop(chat_id, None)
         return True
     except TelegramAPIError as e:

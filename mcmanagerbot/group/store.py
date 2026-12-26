@@ -1,7 +1,7 @@
 """Group data: the groups the bot manages, their settings, members seen, warnings, notes, filters, blocklist."""
 from __future__ import annotations
 
-import copy
+import asyncio
 import json
 import time
 from typing import Any
@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 # every group setting and its default
 DEFAULT_BLOCKLIST = ("کیر", "کیری", "تخمی", "کس کش", "کص کش", "حرومزاده", "حرومی", "جنده", "مادرجنده", "جاکش",
-                     "کونکش", "کون", "کسشر", "کسشعر", "تبلیغ")
+                     "کونکش", "کون", "کسشر", "کسشعر")
 
 DEFAULT_CONF: dict[str, Any] = {
     "welcome_on": False,
@@ -37,7 +37,7 @@ DEFAULT_CONF: dict[str, Any] = {
     "flood_time": 3600,           # seconds of the flood mute / ban; 0 = forever
     "locks": [],
     "captcha_on": False,
-    "captcha_time": 180,          # seconds to press the button before being removed
+    "captcha_time": 180,          # seconds to answer the sum before being removed
     "blocklist_mode": "warn",     # what happens at bl_strikes: delete (nothing more) | warn | mute | kick | ban
     "bl_strikes": 3,              # banned words written this many times (within STRIKE_WINDOW) -> blocklist_mode
     "bl_time": 86400,             # seconds of a blocklist mute / ban; 0 = forever
@@ -85,6 +85,7 @@ class Groups:
         self._seen: dict[tuple[int, int], tuple[float, str | None, str]] = Recent(50000)
         self._approved: dict[int, tuple[float, set[int]]] = {}
         self._joined: dict[tuple[int, int], int] = Recent(50000)
+        self._saving = asyncio.Lock()                 # settings are one JSON column: one read-change-write at a time
 
     def changed(self, chat_id: int | None = None) -> None:
         """The blocklist or the quick replies changed (None: for every group, e.g. a shared reply)."""
@@ -164,18 +165,19 @@ class Groups:
         """Give group `dst` the settings of group `src`: every setting (texts, locks, captcha, warnings, flood, allowed
         links...) and the banned-word list. Its log channel, warnings, members and quick replies stay its own.
         Returns how many banned words it has now."""
-        conf = await self.conf(src)
-        mine = await self.conf(dst)
-        new = {k: (mine[k] if k in self.OWN_KEYS else v) for k, v in conf.items()}
-        # a copy, not the same lists (locks, allowed links): changing one group later must not change the other
-        stored = json.loads(json.dumps({k: v for k, v in new.items() if DEFAULT_CONF.get(k, object()) != v}))
-        words = [r["word"] for r in await self.db.fetchall("SELECT word FROM group_blocklist WHERE chat_id=?", (src,))]
-        await self.db.batch([("UPDATE groups SET conf=? WHERE chat_id=?", (json.dumps(stored, ensure_ascii=False), dst)),
-                             ("DELETE FROM group_blocklist WHERE chat_id=?", (dst,))]
-                            + [("INSERT OR IGNORE INTO group_blocklist(chat_id, word) VALUES(?,?)", (dst, w))
-                               for w in words])
-        self._conf[dst] = {**DEFAULT_CONF, **stored}
-        self.changed(dst)
+        async with self._saving:
+            conf = await self.conf(src)
+            mine = await self.conf(dst)
+            new = {k: (mine[k] if k in self.OWN_KEYS else v) for k, v in conf.items()}
+            # a copy, not the same lists (locks, allowed links): changing one group later must not change the other
+            stored = json.loads(json.dumps({k: v for k, v in new.items() if DEFAULT_CONF.get(k, object()) != v}))
+            words = [r["word"] for r in await self.db.fetchall("SELECT word FROM group_blocklist WHERE chat_id=?", (src,))]
+            await self.db.batch([("UPDATE groups SET conf=? WHERE chat_id=?", (json.dumps(stored, ensure_ascii=False), dst)),
+                                 ("DELETE FROM group_blocklist WHERE chat_id=?", (dst,))]
+                                + [("INSERT OR IGNORE INTO group_blocklist(chat_id, word) VALUES(?,?)", (dst, w))
+                                   for w in words])
+            self._conf[dst] = {**DEFAULT_CONF, **stored}
+            self.changed(dst)
         from ..services import history                   # (the settings can be taken back; the word list cannot)
         await history.record(self.ctx, f"g:{dst}", mine, new)
         return len(words)
@@ -184,10 +186,13 @@ class Groups:
         """Remove a group and everything it had, for good."""
         for table in TABLES:
             await self.db.execute(f"DELETE FROM {table} WHERE chat_id=?", (chat_id,))
+        await self.db.execute("DELETE FROM setting_history WHERE scope=?", (f"g:{chat_id}",))
         self._known.discard(chat_id)
         self._conf.pop(chat_id, None)
         self._joined.clear()
         self.changed(chat_id)
+        from ..ai import docs                            # its own AI docs, notes and brief are kept by source
+        await docs.forget_group(self.ctx, chat_id)
 
     async def migrate(self, old: int, new: int) -> None:
         """A group became a supergroup (new id): everything moves with it atomically."""
@@ -196,32 +201,44 @@ class Groups:
         ops.append(("UPDATE group_captcha SET message_id=NULL WHERE chat_id=?", (new,)))   # same reason
         # the old group's "bot left" update may come first: the new supergroup is still managed
         ops.append(("UPDATE groups SET active=1 WHERE chat_id=?", (new,)))
+        ops.append(("UPDATE setting_history SET scope=? WHERE scope=?", (f"g:{new}", f"g:{old}")))
         await self.db.batch(ops)
         self._known.discard(old)
         self._conf.pop(old, None)
+        self._conf.pop(new, None)                    # (defaults may have been remembered for it before the move)
         self._joined.clear()
         self.changed(old)
         self.changed(new)
+        from ..ai import docs
+        await docs.move_group(self.ctx, old, new)
 
-    async def conf(self, chat_id: int) -> dict[str, Any]:
+    async def _load(self, chat_id: int) -> dict[str, Any]:
+        """The remembered settings themselves (never given out: see `conf`)."""
         if chat_id not in self._conf:
             raw = await self.db.scalar("SELECT conf FROM groups WHERE chat_id=?", (chat_id,), "{}")
             self._conf[chat_id] = {**DEFAULT_CONF, **json.loads(raw or "{}")}
-        return copy.deepcopy(self._conf[chat_id])
+        return self._conf[chat_id]
+
+    async def conf(self, chat_id: int) -> dict[str, Any]:
+        """A copy the caller may change (settings are plain values and flat lists: no deep copy for every message)."""
+        return {k: list(v) if isinstance(v, list) else v for k, v in (await self._load(chat_id)).items()}
 
     async def get(self, chat_id: int, key: str) -> Any:
-        return (await self.conf(chat_id))[key]
+        v = (await self._load(chat_id))[key]
+        return list(v) if isinstance(v, list) else v
 
     async def set(self, chat_id: int, **values: Any) -> None:
         unknown = set(values) - set(DEFAULT_CONF)
         if unknown:
             raise KeyError(f"unknown group settings: {sorted(unknown)}")
-        conf = await self.conf(chat_id)
-        before = {k: conf[k] for k in values}
-        conf.update(values)
-        stored = {k: v for k, v in conf.items() if DEFAULT_CONF.get(k, object()) != v}
-        await self.db.execute("UPDATE groups SET conf=? WHERE chat_id=?", (json.dumps(stored, ensure_ascii=False), chat_id))
-        self._conf[chat_id] = conf
+        async with self._saving:                         # two changes at once must not undo each other
+            conf = await self.conf(chat_id)
+            before = {k: conf[k] for k in values}
+            conf.update(values)
+            stored = {k: v for k, v in conf.items() if DEFAULT_CONF.get(k, object()) != v}
+            await self.db.execute("UPDATE groups SET conf=? WHERE chat_id=?",
+                                  (json.dumps(stored, ensure_ascii=False), chat_id))
+            self._conf[chat_id] = conf
         from ..services import history                   # 📜 a person's change can be taken back
         await history.record(self.ctx, f"g:{chat_id}", before, values)
 

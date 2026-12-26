@@ -153,7 +153,6 @@ class Event:
     people: tuple[str, ...] = ()       # logins of the people the event is about (author, actor)
     bot: bool = False                  # made by a bot (dependabot, renovate, github-actions...)
     draft: bool = False
-    ready: bool = False                # a draft became ready for review
     prerelease: bool = False
     from_pr: bool = False              # push: the commits came from merging a pull request
     links: dict[str, str] = field(default_factory=dict)    # extra button links (files_url)
