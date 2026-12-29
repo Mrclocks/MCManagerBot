@@ -752,3 +752,37 @@ async def test_an_old_state_published_again_and_a_failed_send_can_be_sent_by_han
     await h.press(f"adm:ghrl:{sid}:a:2", uid=OWNER)
     assert "v1.1" in group_msgs(h)[0]["text"]
     assert "send:%d" % sid not in h.ctx.settings.get("gh_alerts")
+
+
+async def test_reading_the_lists_elsewhere_does_not_hide_them_from_the_poller(h, fake):
+    from mcmanagerbot.ai import docs
+    await ready(h, fake, events={"release": "on", "issue_opened": "on"})
+    fake.releases = [release(1, "v1.0", 5)]
+    await poll(h)
+    fake.releases = [release(1, "v1.0", 5), release(2, "v1.1", 20)]
+    fake.issues = [{"number": 7, "title": "bug seven", "state": "open", "created_at": t(21), "updated_at": t(21),
+                    "html_url": f"https://github.com/{FULL}/issues/7", "user": {"login": "someone"}}]
+    await docs._index_github_extra(h.ctx, "", FULL, force=False)      # the AI's sync reads them first
+    await h.ctx.github.recent_releases(FULL)                          # and so does "send a release"
+    await poll(h)
+    texts = " ".join(m["text"] for m in group_msgs(h))
+    assert "v1.1" in texts and "bug seven" in texts
+
+
+async def test_a_step_that_fails_is_read_again_and_loses_nothing(h, fake, monkeypatch):
+    await ready(h, fake, events={"release": "on"})
+    fake.releases = [release(1, "v1.0", 5)]
+    await poll(h)
+    fake.releases.append(release(2, "v1.1", 20))
+    remember = h.ctx.github._remember
+
+    async def locked(*args):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(h.ctx.github, "_remember", locked)
+    with pytest.raises(RuntimeError):
+        await poll(h)
+    monkeypatch.setattr(h.ctx.github, "_remember", remember)
+    await poll(h)
+    [m] = group_msgs(h)
+    assert "v1.1" in m["text"]

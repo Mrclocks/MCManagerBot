@@ -304,6 +304,7 @@ class GitHubService:
                     state.pop(key)
         events: list[Event] = []
         repo: dict | None = None
+        finished = json.dumps(state)          # the state as of the last step that finished (and was remembered)
         try:
             meta, _ = await self.client.repo_by_id(rid)
             full = meta.get("full_name") or row["full_name"]
@@ -315,17 +316,23 @@ class GitHubService:
                     "default_branch": meta.get("default_branch") or row["default_branch"]}
             if "star" in kinds:
                 events += self.stars(repo, state, int(meta.get("stargazers_count") or 0))
+                finished = json.dumps(state)
             if "pr" in kinds or "push" in kinds:
                 events += await self.pulls(repo, state, emit="pr" in kinds)
+                finished = json.dumps(state)
             if "issue" in kinds:
                 events += await self.issues(repo, state)
+                finished = json.dumps(state)
             if "release" in kinds:
                 events += await self.releases(repo, state)
+                finished = json.dumps(state)
             if "push" in kinds:
                 branches = {b for _, c in subs if "push" in c["events"] for b in self._branch_patterns(c, repo)}
                 events += await self.pushes(repo, state, branches, now)
+                finished = json.dumps(state)
             if "ci" in kinds:
                 events += await self.runs(repo, state)
+                finished = json.dumps(state)
         except GitHubError as e:
             # a list read before the error may not have been processed: read it in full next time (not "304")
             self.client.forget_cache(f"{API}/repos/{repo['full'] if repo else row['full_name']}/")
@@ -341,7 +348,7 @@ class GitHubService:
             self.client.forget_cache(f"{API}/repos/{repo['full'] if repo else row['full_name']}/")
             # (its turn is over: the next try comes after the normal interval, not on every loop)
             await self.ctx.db.execute("UPDATE gh_repos SET state=?, last_poll=?, last_error=? WHERE id=?",
-                                      (json.dumps(state), now, "خطای داخلی هنگام بررسی (جزئیات در لاگ سرور)", rid))
+                                      (finished, now, "خطای داخلی هنگام بررسی (جزئیات در لاگ سرور)", rid))
             if events and repo is not None:         # already remembered as seen: announced now or never
                 await self.dispatch(bot, row, repo, subs, events)
             raise
@@ -594,7 +601,7 @@ class GitHubService:
     async def recent_releases(self, full: str, limit: int = 5) -> list[dict]:
         """The newest published releases (for sending one by hand)."""
         self.sync_client()
-        body, _ = await self.client.releases(full)
+        body, _ = await self.client.releases(full, cache=False)
         published = [r for r in body or [] if not r.get("draft") and r.get("published_at")]
         return sorted(published, key=lambda r: iso(r.get("published_at")), reverse=True)[:limit]
 
@@ -832,6 +839,7 @@ class GitHubService:
         if first and conf["mode"] == "edit" and not c.rich:
             if await self._edit(bot, chat, first["message_id"], c):
                 await self._sent(srow["id"], ok=True)
+                await self.clear_alert(f"send:{srow['id']}")
                 return True, ""
             replace_first = True                    # the first message is gone (or can't be edited): use the new one
         errors: list[str] = []
@@ -843,7 +851,8 @@ class GitHubService:
                 await self.alert(bot, f"send:{srow['id']}",
                                  f"🐙 <b>اعلان گیت‌هاب در گروه فرستاده نشد</b> ({esc(ev.repo)})\n"
                                  f"پاسخ تلگرام: <code>{esc(errors[0] if errors else '—')}</code>\n"
-                                 "بعد از رفع مشکل، نسخه‌ی جا مانده را از صفحه‌ی اتصال ← «🚀 ارسال Release» بفرستید.")
+                                 + ("بعد از رفع مشکل، نسخه‌ی جا مانده را از صفحه‌ی اتصال ← «🚀 ارسال Release» بفرستید."
+                                    if ev.key == "release" else "دسترسی ربات در گروه و تاپیک را بررسی کنید."))
             return False, errors[0] if errors else ""
         message_id = getattr(sent, "message_id", None)
         if test:

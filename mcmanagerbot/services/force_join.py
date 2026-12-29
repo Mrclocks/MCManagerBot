@@ -14,7 +14,8 @@ import re
 import time
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError, TelegramNetworkError, TelegramRetryAfter, TelegramServerError
+from aiogram.exceptions import (TelegramAPIError, TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter,
+                                TelegramServerError)
 from aiogram.types import InlineKeyboardMarkup
 
 from ..context import AppContext
@@ -29,13 +30,14 @@ ERROR_RETRY = 60                 # seconds to back off a broken channel on ordin
 ALERT_GAP = 3600                 # at most one "cannot check the channel" warning per channel and hour
 CACHE_LIMIT = 50000
 TRANSIENT = (TelegramNetworkError, TelegramServerError, TelegramRetryAfter)
-TRANSIENT_LIMIT = 5              # short-lived failures in a row before the owners hear about them
+TRANSIENT_LIMIT = 5              # short-lived failures in a row before the owners hear about them...
+TRANSIENT_SPAN = 60              # ...and only when they have gone on this long (one blip fails many users at once)
 RETRY_PAUSE = 1                  # seconds before the one retry (a longer flood wait is not waited for)
 
 _members: dict[tuple[int, str], float] = {}
 _alerts: dict[str, float] = {}
 _error_at: dict[str, float] = {}
-_failures: dict[str, int] = {}  # channel -> short-lived failures in a row
+_failures: dict[str, tuple[int, float]] = {}  # channel -> (short-lived failures in a row, when the first one was)
 # channel -> the last error of a membership check (cleared by the next successful check). While a channel has one,
 # its members are NOT checked (users are let in), so the admin panel shows it until it is fixed.
 errors: dict[str, str] = {}
@@ -106,7 +108,17 @@ async def _alert_owners(bot: Bot, ctx: AppContext, chat: str, error: str, *, tra
 
 async def status(bot: Bot, chat: str, user_id: int) -> str:
     """The user's membership status in a channel as Telegram reports it (raises TelegramAPIError)."""
-    member = await bot.get_chat_member(chat, user_id)
+    try:
+        member = await bot.get_chat_member(chat, user_id)
+    except TelegramBadRequest as e:
+        reason = str(e).lower()
+        if "participant_id_invalid" not in reason and "member not found" not in reason:
+            raise
+        # usually "not in the channel" - but only believed when the bot can really check there
+        me = await bot.get_chat_member(chat, bot.id)
+        if me.status not in ("administrator", "creator"):
+            raise
+        return "left"
     if member.status == "restricted":
         return "member" if getattr(member, "is_member", False) else "left"
     return member.status
@@ -130,25 +142,23 @@ async def is_member(bot: Bot, ctx: AppContext, user_id: int, chat: str, *, force
             st = await status(bot, chat, user_id)
     except TRANSIENT as e:                            # the setup is fine: let this one in, don't cry wolf
         log.warning("cannot check membership of %s in %s for now: %s", user_id, chat, e)
-        _failures[chat] = _failures.get(chat, 0) + 1
-        if _failures[chat] >= TRANSIENT_LIMIT:
+        count, first = _failures.get(chat, (0, now))
+        _failures[chat] = (count + 1, first)
+        if count + 1 >= TRANSIENT_LIMIT and now - first >= TRANSIENT_SPAN:
             errors[chat] = str(e)
             _error_at[chat] = now
             await _alert_owners(bot, ctx, chat, str(e), transient=True)
         return True
     except TelegramAPIError as e:
         reason = str(e).lower()
-        if "participant_id_invalid" in reason or "member not found" in reason:
-            st = "left"                               # Telegram's way of saying "not in the channel"
-        elif "user not found" in reason or "user_id_invalid" in reason:
+        if "user not found" in reason or "user_id_invalid" in reason:
             log.info("membership of %s in %s unknown: %s", user_id, chat, e)
             return True                               # about this user only: the channel works
-        else:
-            log.warning("cannot check membership of %s in %s: %s", user_id, chat, e)
-            errors[chat] = str(e)
-            _error_at[chat] = now
-            await _alert_owners(bot, ctx, chat, str(e))
-            return True                               # fail open: a broken setup must not lock every user out
+        log.warning("cannot check membership of %s in %s: %s", user_id, chat, e)
+        errors[chat] = str(e)
+        _error_at[chat] = now
+        await _alert_owners(bot, ctx, chat, str(e))
+        return True                                   # fail open: a broken setup must not lock every user out
     _failures.pop(chat, None)
     errors.pop(chat, None)
     _error_at.pop(chat, None)

@@ -183,14 +183,17 @@ class Client:
     async def pull(self, full: str, number: int) -> dict:
         return (await self.get(f"/repos/{full}/pulls/{int(number)}", cache=False))[0]
 
-    async def issues(self, full: str, page: int = 1) -> tuple[list, bool]:
-        return await self.get(f"/repos/{full}/issues?state=all&sort=updated&direction=desc&per_page=50&page={page}")
+    async def issues(self, full: str, page: int = 1, *, cache: bool = True) -> tuple[list, bool]:
+        """`cache` belongs to the poller alone: a read by anyone else that stored the ETag would make the poller's
+        next read "unchanged", and what is new would never be announced. Other readers pass cache=False."""
+        return await self.get(f"/repos/{full}/issues?state=all&sort=updated&direction=desc&per_page=50&page={page}",
+                              cache=cache)
 
     async def issue(self, full: str, number: int) -> dict:
         return (await self.get(f"/repos/{full}/issues/{int(number)}", cache=False))[0]
 
-    async def releases(self, full: str) -> tuple[list, bool]:
-        return await self.get(f"/repos/{full}/releases?per_page=20")
+    async def releases(self, full: str, *, cache: bool = True) -> tuple[list, bool]:
+        return await self.get(f"/repos/{full}/releases?per_page=20", cache=cache)
 
     async def branch(self, full: str, name: str) -> tuple[dict, bool]:
         return await self.get(f"/repos/{full}/branches/{quote(name, safe='')}")
