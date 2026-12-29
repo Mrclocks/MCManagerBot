@@ -483,7 +483,8 @@ async def sub_screen(event, ctx: AppContext, sid: int, origin: str) -> None:
     lines += ["", "<b>💬 حالت پیام</b> — رویدادهای بعدی یک PR یا Issue (مرج، بسته شدن…): ریپلای روی پیام اولش "
                   "(اعلان می‌دهد و دنبال کردنش آسان است) / ویرایش همان پیام (گروه خلوت می‌ماند، ولی اعلان نمی‌دهد) / پیام جدید.",
               "<b>🌙 ساعت سکوت</b> — پیام‌های این ساعت‌ها بی‌صدا فرستاده می‌شوند.",
-              "<b>🧪 ارسال آزمایشی</b> — یک نمونه در گروه فرستاده و ۱۰ دقیقه بعد پاک می‌شود."]
+              "<b>🧪 ارسال آزمایشی</b> — یک نمونه در گروه فرستاده و ۱۰ دقیقه بعد پاک می‌شود.",
+              "<b>🚀 ارسال Release</b> — نسخه‌ای که در گروه اعلام نشده را دستی بفرستید."]
     b = f"adm:ghs:{sid}:{origin}"
     rows = [[ab(f"📣 رویدادها ({len(conf['events'])})", f"adm:ghe:{sid}:{origin}"),
              ab("🔎 فیلترها", f"adm:ghf:{sid}:{origin}")],
@@ -491,7 +492,8 @@ async def sub_screen(event, ctx: AppContext, sid: int, origin: str) -> None:
             [ab(f"💬 حالت پیام: {MODE_FA[conf['mode']]}", f"{b}:mode")],
             [ab(f"🎨 شکل: {'✨ ریچ' if conf['rich'] else '📄 ساده'}", f"{b}:rich"),
              ab(f"🔘 دکمه‌ها: {ONOFF[conf['buttons']]}", f"{b}:buttons")],
-            [ab(f"📌 سنجاق Release: {ONOFF[conf['pin_release']]}", f"{b}:pin")],
+            [ab(f"📌 سنجاق Release: {ONOFF[conf['pin_release']]}", f"{b}:pin"),
+             ab("🚀 ارسال Release", f"adm:ghrl:{sid}:{origin}")],
             [ab(f"🌙 ساعت سکوت: {quiet_label(conf)}", f"{b}:quiet"),
              ab(f"🧵 تاپیک: {'#' + str(s['thread_id']) if s['thread_id'] else 'کل گروه'}", f"{b}:topic")],
             [ab("🟢 فعال" if s["enabled"] else "⚪️ خاموش", f"{b}:enabled"), ab("🗑 حذف اتصال", f"{b}:del")],
@@ -555,6 +557,37 @@ async def cb_sub_action(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -
                             show_alert=True)
     await ctx.audit(cb.from_user.id, "github_sub", f"{sid} {action}")
     await sub_screen(cb, ctx, sid, origin)
+
+
+# ---- sending a release by hand (one that was missed) -----------------------------------------------------------------
+@router.callback_query(F.data.regexp(r"^adm:ghrl:\d+:[arg](:\d+)?$"))
+async def cb_releases(cb: CallbackQuery, ctx: AppContext) -> None:
+    parts = cb.data.split(":")
+    sid, origin = int(parts[2]), parts[3]
+    s = await get_sub(ctx, sid)
+    if s is None:
+        return await home_screen(cb, ctx, await ctx.role_of(cb.from_user.id))
+    r = await get_repo(ctx, s["repo_id"])
+    back = f"adm:ghs:{sid}:{origin}"
+    try:
+        releases = await gh(ctx).recent_releases(r["full_name"])
+    except GitHubError as e:
+        return await show(cb, f"⚠️ {e.fa}", kb([ab("🔙 بازگشت", back)]))
+    if len(parts) > 4:
+        rel = next((x for x in releases if str(x.get("id")) == parts[4]), None)
+        if rel is None:
+            await cb.answer("این نسخه دیگر در فهرست نیست.", show_alert=True)
+        else:
+            repo = {"id": r["id"], "full": r["full_name"], "url": r["html_url"]}
+            ok, err = await gh(ctx).send_event(cb.bot, s, conf_of(s), gh(ctx).release_event(repo, rel))
+            await ctx.audit(cb.from_user.id, "github_sub", f"{sid} release {rel.get('tag_name')}")
+            await cb.answer("✅ در گروه فرستاده شد." if ok else f"⚠️ فرستاده نشد: {err[:150]}", show_alert=not ok)
+        return await sub_screen(cb, ctx, sid, origin)
+    rows = [[ab(f"{'🧪' if x.get('prerelease') else '🚀'} {x.get('tag_name') or x.get('name')}"[:60],
+                f"adm:ghrl:{sid}:{origin}:{x['id']}")] for x in releases]
+    rows.append([ab("🔙 بازگشت", back)])
+    await show(cb, "🚀 <b>ارسال Release</b>\nنسخه‌ای را که می‌خواهید در گروه اعلام شود انتخاب کنید." if releases else
+               "🚀 این ریپو هنوز Releaseی ندارد.", kb(*rows))
 
 
 @on_input("gh_quiet")

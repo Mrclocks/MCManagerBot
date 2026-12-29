@@ -340,8 +340,10 @@ class GitHubService:
         except Exception:
             self.client.forget_cache(f"{API}/repos/{repo['full'] if repo else row['full_name']}/")
             # (its turn is over: the next try comes after the normal interval, not on every loop)
-            await self.ctx.db.execute("UPDATE gh_repos SET last_poll=?, last_error=? WHERE id=?",
-                                      (now, "خطای داخلی هنگام بررسی (جزئیات در لاگ سرور)", rid))
+            await self.ctx.db.execute("UPDATE gh_repos SET state=?, last_poll=?, last_error=? WHERE id=?",
+                                      (json.dumps(state), now, "خطای داخلی هنگام بررسی (جزئیات در لاگ سرور)", rid))
+            if events and repo is not None:         # already remembered as seen: announced now or never
+                await self.dispatch(bot, row, repo, subs, events)
             raise
         await self.ctx.db.execute("UPDATE gh_repos SET state=?, last_poll=?, last_error='' WHERE id=?",
                                   (json.dumps(state), now, rid))
@@ -569,7 +571,10 @@ class GitHubService:
                 if iso(r.get("published_at")) <= cursor:
                     continue
             else:
-                if prev.count("|") != 2:                  # remembered by an older version: only updated
+                if prev.count("|") != 2:                  # remembered by an older version: only updated,
+                    if iso(r.get("published_at")) <= cursor:  # unless it was published again since then
+                        continue
+                    events.append(self.release_event(repo, r))
                     continue
                 p_pub, p_tag, p_pre = prev.split("|")
                 if p_pub != iso(r.get("published_at")) or p_tag != (r.get("tag_name") or ""):
@@ -585,6 +590,13 @@ class GitHubService:
             state["release:cursor"] = "1970-01-01T00:00:00Z"
         await self._remember(repo["id"], "release", changes)
         return events
+
+    async def recent_releases(self, full: str, limit: int = 5) -> list[dict]:
+        """The newest published releases (for sending one by hand)."""
+        self.sync_client()
+        body, _ = await self.client.releases(full)
+        published = [r for r in body or [] if not r.get("draft") and r.get("published_at")]
+        return sorted(published, key=lambda r: iso(r.get("published_at")), reverse=True)[:limit]
 
     def release_event(self, repo: dict, r: dict, *, promoted: bool = False) -> Event:
         author = r.get("author") or {}
@@ -774,10 +786,13 @@ class GitHubService:
                 order = sorted(range(len(mine)), key=lambda i: (mine[i][0].key == "release", i), reverse=True)
                 keep = set(order[:MAX_BURST - 1])
                 mine = [x for i, x in enumerate(mine) if i in keep]
-            for ev, lvl in mine:
-                await self.send_event(bot, srow, conf, ev, silent=lvl == "silent" or quiet_now(conf, hour))
-            if extra:
-                await self.send_more(bot, srow, conf, repo, extra, silent=True)
+            try:
+                for ev, lvl in mine:
+                    await self.send_event(bot, srow, conf, ev, silent=lvl == "silent" or quiet_now(conf, hour))
+                if extra:
+                    await self.send_more(bot, srow, conf, repo, extra, silent=True)
+            except Exception:                        # one broken connection must not hold up the others
+                log.exception("github %s: sending to %s failed", repo["full"], srow["chat_id"])
 
     def content(self, conf: dict, ev: Event) -> Content:
         key = "pr_opened" if ev.key == "pr_ready" else ev.key
@@ -824,6 +839,11 @@ class GitHubService:
                              thread_id=thread, errors=errors, silent=silent)
         if sent is None:
             await self._sent(srow["id"], ok=False, error=errors[0] if errors else "ارسال نشد")
+            if not test:
+                await self.alert(bot, f"send:{srow['id']}",
+                                 f"🐙 <b>اعلان گیت‌هاب در گروه فرستاده نشد</b> ({esc(ev.repo)})\n"
+                                 f"پاسخ تلگرام: <code>{esc(errors[0] if errors else '—')}</code>\n"
+                                 "بعد از رفع مشکل، نسخه‌ی جا مانده را از صفحه‌ی اتصال ← «🚀 ارسال Release» بفرستید.")
             return False, errors[0] if errors else ""
         message_id = getattr(sent, "message_id", None)
         if test:
@@ -831,6 +851,7 @@ class GitHubService:
                 await self.ctx.cleaner.track(chat, message_id, "notice", 600)
             return True, ""
         await self._sent(srow["id"], ok=True)
+        await self.clear_alert(f"send:{srow['id']}")
         if ev.item and (first is None or replace_first) and message_id:   # later events reply to / edit this one
             await self.ctx.db.execute(
                 "INSERT INTO gh_msgs(sub_id, item, chat_id, message_id, ts) VALUES(?,?,?,?,?) "

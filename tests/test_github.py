@@ -730,3 +730,25 @@ async def test_release_filter_only_prereleases_and_old_states(h, fake):
     assert conf_of(await h.ctx.db.fetchone("SELECT * FROM gh_subs WHERE id=?", (sid,)))["prerelease"] is True
     await h.press(f"adm:ghf:{sid}:a:pre", uid=OWNER)
     assert conf_of(await h.ctx.db.fetchone("SELECT * FROM gh_subs WHERE id=?", (sid,)))["prerelease"] is False
+
+
+async def test_an_old_state_published_again_and_a_failed_send_can_be_sent_by_hand(h, fake):
+    sid = await ready(h, fake, events={"release": "on"})
+    fake.releases = [release(1, "v1.0", 5)]
+    await poll(h)
+    await h.ctx.db.execute("UPDATE gh_items SET state='published' WHERE kind='release'")   # an older version's state
+    fake.releases = [release(1, "v1.0", 20)]
+    await poll(h)
+    assert len(group_msgs(h)) == 1
+
+    h.session.fail_send_to = GROUP
+    fake.releases.append(release(2, "v1.1", 30))
+    await poll(h)
+    assert "send:%d" % sid in h.ctx.settings.get("gh_alerts")
+    h.session.fail_send_to = None
+    await h.press(f"adm:ghrl:{sid}:a", uid=OWNER)
+    assert f"adm:ghrl:{sid}:a:2" in callbacks(h)
+    h.session.calls.clear()
+    await h.press(f"adm:ghrl:{sid}:a:2", uid=OWNER)
+    assert "v1.1" in group_msgs(h)[0]["text"]
+    assert "send:%d" % sid not in h.ctx.settings.get("gh_alerts")

@@ -493,6 +493,24 @@ async def canned_text(ctx: AppContext, cid: int, tid: int) -> str | None:
     return fill(c["body"], name=(u["first_name"] if u and u["first_name"] else ""), ticket_id=tid)
 
 
+# ---- ready reasons for closing -------------------------------------------------------------------------------
+async def close_reasons(ctx: AppContext):
+    return await ctx.db.fetchall("SELECT * FROM close_reasons ORDER BY sort, id")
+
+
+async def close_with_reason(bot: Bot, ctx: AppContext, tid: int, rid: int, by: int) -> bool | None:
+    """Close with a ready reason ({name} / {ticket_id} filled in). None: the reason no longer exists."""
+    c = await ctx.db.fetchone("SELECT * FROM close_reasons WHERE id=?", (rid,))
+    row = await get(ctx, tid)
+    if not c or not row:
+        return None
+    u = await ctx.db.fetchone("SELECT first_name FROM users WHERE id=?", (row["user_id"],))
+    body = fill(c["body"], name=(u["first_name"] if u and u["first_name"] else ""), ticket_id=tid)
+    if c["kind"] == "rejected":
+        return await close(bot, ctx, tid, by, reason=body, reject=True)
+    return await close(bot, ctx, tid, by, note=body)
+
+
 async def admin_message(bot: Bot, ctx: AppContext, user_id: int, category: str, msg: Message) -> int | None:
     """An admin writes to a user first (users panel): it becomes a personal-message conversation the user can answer."""
     tid = await create(ctx, user_id, "pm", category, ADMIN_SUBJECT, status="answered")

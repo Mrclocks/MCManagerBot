@@ -621,6 +621,19 @@ MIGRATIONS: list[str] = [
     DELETE FROM group_blocklist WHERE word='مادر';
     CREATE INDEX idx_tracked_ticket ON tracked(kind, ticket_id);
     """,
+    # ---- 24: ready reasons for closing a conversation with one tap ------------------------------------------------
+    """
+    CREATE TABLE close_reasons (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        title   TEXT NOT NULL,                      -- the button
+        body    TEXT NOT NULL,                      -- what the user is told (HTML)
+        kind    TEXT NOT NULL DEFAULT 'solved',     -- solved | rejected
+        sort    INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO close_reasons(title, body, kind, sort) VALUES
+        ('❌ غیر مرتبط با پروژه های کلاک', 'غیر مرتبط با پروژه های کلاک', 'rejected', 10),
+        ('✅ مشکل حل شد', 'مشکل حل شد', 'solved', 20);
+    """,
 ]
 
 # Schema for the separate rebuildable AI documentation/code search cache (`ai_index.db`), kept outside the main bot DB

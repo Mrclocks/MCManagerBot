@@ -458,20 +458,39 @@ async def cb_stage_set(cb: CallbackQuery, ctx: AppContext, role: str | None, sta
 # ---- closing ----------------------------------------------------------------------------------------------------
 @router.callback_query(F.data.regexp(r"^tka:cl:" + _ACTION))
 async def cb_close_menu(cb: CallbackQuery, ctx: AppContext) -> None:
-    """How to close: solved, a duplicate of another conversation, or rejected with a reason."""
+    """How to close: with a ready reason (one tap), solved, a duplicate of another conversation, or rejected."""
     tid, origin = _tid(cb.data), origins.of(cb.data)
     row = await tickets.get(ctx, tid)
     if not row or row["status"] == "closed":
         return await cb.answer("این گفتگو قبلاً بسته شده است.", show_alert=True)
     text = (f"✅ <b>بستن {KIND_NAME[row['kind']]} #{tid}</b> — چطور بسته شود؟\n\n"
+            "<b>دلیل‌های آماده</b> (دکمه‌های بالا) با یک لمس می‌بندند و همان متن برای کاربر می‌رود.\n"
             "✅ <b>حل شد</b> — به کاربر خبر داده می‌شود که حل و بسته شد (با «✍️» یک توضیح کوتاه هم می‌رود).\n"
             "🔁 <b>تکراری</b> — به کاربر گفته می‌شود در کدام مورد پیگیری می‌شود.\n"
             "🚫 <b>رد</b> — با دلیلی که می‌نویسید.")
-    await show(cb, text, kb([ab("✅ حل شد", origins.fit(f"tka:c:{tid}", origin)),
-                             ab("✍️ حل شد + توضیح", origins.fit(f"tka:cn:{tid}", origin))],
-                            [ab("🔁 تکراری از …", origins.fit(f"tka:d:{tid}", origin)),
-                             ab("🚫 رد با دلیل", origins.fit(f"tka:x:{tid}", origin))],
-                            [ab("🔙 بازگشت", view_cb(tid, origin))]))
+    rows = [[ab(c["title"], origins.fit(f"tka:cr:{tid}:{c['id']}", origin))] for c in await tickets.close_reasons(ctx)]
+    rows = paged(rows, cb.data)
+    rows += [[ab("✅ حل شد", origins.fit(f"tka:c:{tid}", origin)),
+              ab("✍️ حل شد + توضیح", origins.fit(f"tka:cn:{tid}", origin))],
+             [ab("🔁 تکراری از …", origins.fit(f"tka:d:{tid}", origin)),
+              ab("🚫 رد با دلیل دیگر", origins.fit(f"tka:x:{tid}", origin))],
+             [ab("✏️ ویرایش دلیل‌های آماده", "adm:cr")],
+             [ab("🔙 بازگشت", view_cb(tid, origin))]]
+    await show(cb, text, kb(*rows))
+
+
+@router.callback_query(F.data.regexp(r"^tka:cr:\d+:\d+(:\w+)?$"))
+async def cb_close_ready(cb: CallbackQuery, ctx: AppContext, role: str | None, state: FSMContext) -> None:
+    parts = cb.data.split(":")
+    tid, rid, origin = int(parts[2]), int(parts[3]), parts[4] if len(parts) > 4 else "c"
+    done = await tickets.close_with_reason(cb.bot, ctx, tid, rid, cb.from_user.id)
+    if done is None:
+        await cb.answer("این دلیل آماده دیگر وجود ندارد.", show_alert=True)
+    elif done:
+        await cb.answer("✅ بسته شد و به کاربر خبر داده شد.")
+    else:
+        await cb.answer("این گفتگو قبلاً بسته شده است.", show_alert=True)
+    await open_screen(cb, ctx, state, tid, role, origin)
 
 
 @router.callback_query(F.data.regexp(r"^tka:cn:" + _ACTION))

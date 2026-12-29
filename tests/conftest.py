@@ -47,6 +47,9 @@ class FakeSession(BaseSession):
             if "tg-emoji" in blob or "icon_custom_emoji_id" in blob or (
                     getattr(self, "reject_style", False) and "'style'" in blob):
                 raise TelegramBadRequest(method, "Bad Request: DOCUMENT_INVALID")
+        if isinstance(method, SendMessage) and data.get("chat_id") == getattr(self, "fail_send_to", None):
+            from aiogram.exceptions import TelegramBadRequest
+            raise TelegramBadRequest(method, "Bad Request: not enough rights to send text messages")
         if isinstance(method, (SendMessage, EditMessageText)) or type(method).__name__ in (
                 "SendPhoto", "SendDocument", "SendVideo", "SendAnimation", "SendAudio", "SendVoice", "ForwardMessage",
                 "SendRichMessage"):
