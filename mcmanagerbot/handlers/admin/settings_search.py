@@ -82,6 +82,7 @@ def _build() -> list[Entry]:
     add("📜 قوانین هوش مصنوعی", "🧠 هوش مصنوعی", "AI قوانین rules", "adm:ai:rl", "settings")
     add("💰 سقف هزینه‌ی هوش مصنوعی", "🧠 هوش مصنوعی", "AI سقف هزینه بودجه budget قیمت", "adm:ai:$", "settings")
     add("⚡️ پاسخ‌های آماده", "⚙️ تنظیمات", "canned پاسخ آماده", "adm:cn", "support")
+    add("🔒 دلیل‌های آماده‌ی بستن", "⚙️ تنظیمات", "close بستن تیکت دلیل رد حل شد", "adm:cr", "support")
     for key, d in TEXT_DEFS.items():
         add(f"✍️ {d.title}", "🎨 ظاهر › ✍️ متن‌ها", key, f"adm:tx:{key}", "settings")
     for key, d in BTN_DEFS.items():

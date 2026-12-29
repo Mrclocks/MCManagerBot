@@ -730,3 +730,59 @@ async def test_release_filter_only_prereleases_and_old_states(h, fake):
     assert conf_of(await h.ctx.db.fetchone("SELECT * FROM gh_subs WHERE id=?", (sid,)))["prerelease"] is True
     await h.press(f"adm:ghf:{sid}:a:pre", uid=OWNER)
     assert conf_of(await h.ctx.db.fetchone("SELECT * FROM gh_subs WHERE id=?", (sid,)))["prerelease"] is False
+
+
+async def test_an_old_state_published_again_and_a_failed_send_can_be_sent_by_hand(h, fake):
+    sid = await ready(h, fake, events={"release": "on"})
+    fake.releases = [release(1, "v1.0", 5)]
+    await poll(h)
+    await h.ctx.db.execute("UPDATE gh_items SET state='published' WHERE kind='release'")   # an older version's state
+    fake.releases = [release(1, "v1.0", 20)]
+    await poll(h)
+    assert len(group_msgs(h)) == 1
+
+    h.session.fail_send_to = GROUP
+    fake.releases.append(release(2, "v1.1", 30))
+    await poll(h)
+    assert "send:%d" % sid in h.ctx.settings.get("gh_alerts")
+    h.session.fail_send_to = None
+    await h.press(f"adm:ghrl:{sid}:a", uid=OWNER)
+    assert f"adm:ghrl:{sid}:a:2" in callbacks(h)
+    h.session.calls.clear()
+    await h.press(f"adm:ghrl:{sid}:a:2", uid=OWNER)
+    assert "v1.1" in group_msgs(h)[0]["text"]
+    assert "send:%d" % sid not in h.ctx.settings.get("gh_alerts")
+
+
+async def test_reading_the_lists_elsewhere_does_not_hide_them_from_the_poller(h, fake):
+    from mcmanagerbot.ai import docs
+    await ready(h, fake, events={"release": "on", "issue_opened": "on"})
+    fake.releases = [release(1, "v1.0", 5)]
+    await poll(h)
+    fake.releases = [release(1, "v1.0", 5), release(2, "v1.1", 20)]
+    fake.issues = [{"number": 7, "title": "bug seven", "state": "open", "created_at": t(21), "updated_at": t(21),
+                    "html_url": f"https://github.com/{FULL}/issues/7", "user": {"login": "someone"}}]
+    await docs._index_github_extra(h.ctx, "", FULL, force=False)      # the AI's sync reads them first
+    await h.ctx.github.recent_releases(FULL)                          # and so does "send a release"
+    await poll(h)
+    texts = " ".join(m["text"] for m in group_msgs(h))
+    assert "v1.1" in texts and "bug seven" in texts
+
+
+async def test_a_step_that_fails_is_read_again_and_loses_nothing(h, fake, monkeypatch):
+    await ready(h, fake, events={"release": "on"})
+    fake.releases = [release(1, "v1.0", 5)]
+    await poll(h)
+    fake.releases.append(release(2, "v1.1", 20))
+    remember = h.ctx.github._remember
+
+    async def locked(*args):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(h.ctx.github, "_remember", locked)
+    with pytest.raises(RuntimeError):
+        await poll(h)
+    monkeypatch.setattr(h.ctx.github, "_remember", remember)
+    await poll(h)
+    [m] = group_msgs(h)
+    assert "v1.1" in m["text"]

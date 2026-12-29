@@ -171,6 +171,40 @@ async def test_one_close_button_offers_solved_duplicate_and_reject(h):
                                                      for b in r}
 
 
+async def test_a_conversation_is_closed_with_a_ready_reason(h):
+    await send_in(h, text="اول")
+    await send_in(h, text="دوم", uid=3003)
+    ids = {r["title"]: r["id"] for r in await tickets.close_reasons(h.ctx)}
+    off, done = ids["❌ غیر مرتبط با پروژه های کلاک"], ids["✅ مشکل حل شد"]
+    await h.press("tka:cl:1:c", uid=OWNER)
+    assert {f"tka:cr:1:{off}:c", f"tka:cr:1:{done}:c", "adm:cr"} <= set(callbacks(h))
+    await h.press(f"tka:cr:1:{off}:c", uid=OWNER)
+    row = await h.ctx.db.fetchone("SELECT status, close_kind FROM tickets WHERE id=1")
+    assert (row["status"], row["close_kind"]) == ("closed", "rejected")
+    assert any("غیر مرتبط با پروژه های کلاک" in d.get("text", "") for d in sent_to(h, USER))
+    await h.press(f"tka:cr:2:{done}:c", uid=OWNER)
+    row = await h.ctx.db.fetchone("SELECT status, close_kind FROM tickets WHERE id=2")
+    assert (row["status"], row["close_kind"]) == ("closed", "solved")
+    assert any("مشکل حل شد" in d.get("text", "") for d in sent_to(h, 3003))
+
+
+async def test_ready_close_reasons_can_be_edited(h):
+    await h.press("adm:cr", uid=OWNER)
+    await h.press("adm:cr:new", uid=OWNER)
+    await h.say("🕐 بی‌پاسخ", uid=OWNER)
+    await h.say(".", uid=OWNER)
+    rid = await h.ctx.db.scalar("SELECT id FROM close_reasons WHERE title='🕐 بی‌پاسخ'")
+    await h.press(f"adm:cr:{rid}:kind", uid=OWNER)
+    await h.press(f"adm:cr:{rid}:b", uid=OWNER)
+    await h.say("جوابی نیامد", uid=OWNER)
+    await h.press(f"adm:cr:{rid}:up", uid=OWNER)
+    items = await tickets.close_reasons(h.ctx)
+    assert [r["id"] for r in items][1] == rid and items[1]["kind"] == "rejected" and items[1]["body"] == "جوابی نیامد"
+    await h.press(f"adm:cr:{rid}:del", uid=OWNER)
+    await h.press(f"adm:cr:{rid}:delok", uid=OWNER)
+    assert len(await tickets.close_reasons(h.ctx)) == 2
+
+
 async def test_a_ready_answer_is_sent_with_one_tap_and_can_be_taken_back(h):
     await send_in(h)
     await h.press("tka:v:1:c", uid=OWNER)

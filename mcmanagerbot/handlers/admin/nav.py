@@ -38,6 +38,7 @@ _ROUTES: list[tuple[str, str, str | None, str | None]] = [
     ("adm:pq:h", "💳 پرداخت‌ها", "adm:home", "payments"),
     ("adm:stats", "📊 آمار", "adm:home", "stats"),
     ("adm:cn", "⚡️ پاسخ‌های آماده", "adm:set", "support"),
+    ("adm:cr", "🔒 دلیل‌های بستن", "adm:set", "support"),
     ("adm:gr", "👥 گروه‌ها", "adm:set", "settings"),
     ("adm:gh", "🐙 گیت‌هاب", "adm:set", "settings"),
     ("adm:ai", "🧠 هوش مصنوعی", "adm:set", "settings"),

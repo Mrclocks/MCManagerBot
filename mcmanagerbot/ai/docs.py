@@ -1002,7 +1002,7 @@ async def _index_github_extra(ctx: AppContext, source: str, repo: str, *, force:
     ctx.github.token()
     client = ctx.github.client
     items: dict[str, tuple[str, list[tuple[str, str, str, str]]]] = {}
-    releases, _ = await client.releases(repo)
+    releases, _ = await client.releases(repo, cache=False)
     for r in releases or []:
         if not isinstance(r, dict) or r.get("draft"):
             continue
@@ -1014,7 +1014,7 @@ async def _index_github_extra(ctx: AppContext, source: str, repo: str, *, force:
         body = f"نسخه {tag} ({date}) — {name}\n{str(r.get('body') or '')[:4000]}"
         items[f"gh:release:{tag}"] = (_sha(name, body), [("", f"📦 نسخه {name}"[:120], body, str(r.get("html_url") or ""))])
     for page in range(1, GH_ISSUE_PAGES + 1):
-        issues, _ = await client.issues(repo, page)
+        issues, _ = await client.issues(repo, page, cache=False)
         if not issues:
             break
         for it in issues:

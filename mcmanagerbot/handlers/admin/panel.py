@@ -69,6 +69,7 @@ async def settings_home(event, ctx: AppContext, role: str | None) -> None:
     cats = [ab(CATEGORIES[c][0], f"adm:c:{c}") for c in CATEGORIES if visible(role, c)]
     if can(role, "support"):
         cats.append(ab("⚡️ پاسخ‌های آماده", "adm:cn"))
+        cats.append(ab("🔒 دلیل‌های بستن", "adm:cr"))
     if can(role, "settings"):
         cats.append(ab("👥 گروه", "adm:gr"))
         cats.append(ab("🐙 گیت‌هاب", "adm:gh"))
