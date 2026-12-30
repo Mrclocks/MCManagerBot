@@ -69,13 +69,16 @@ _SYNONYMS: tuple[tuple[str, ...], ...] = (
     ("روشن", "فعال"),
     ("خاموش", "غیرفعال"),
     ("نصب", "install"),
-    ("بالا", "باز"),                      # «پنل بالا نمیاد» = «پنل باز نمی‌شود»
 )
 _SYN: dict[str, tuple[str, ...]] = {w: group for group in _SYNONYMS for w in group}
 
 # plural / comparative / possessive / colloquial endings, tried only for a word the documentation doesn't have
 _SUFFIXES = ("هایشان", "هایتان", "هایمان", "هایی", "های", "ها", "ترین", "تر", "شون", "تون", "مون", "شان", "تان", "مان",
              "مو", "تو", "شو", "رو", "ام", "ات", "اش", "م", "ت", "ش", "و", "ه", "ی")
+
+
+# «پنل بالا نمیاد» is what members say; manuals write «پنل باز نمی‌شود»
+_WONT_OPEN_RE = re.compile(r"بالا (?:نمی ?اد|نمی ?آد|نمی ?آید|نمی ?اید|نیومد|نیومده|نیامد|نیامده)(?!\S)")
 
 
 def tokens(text: str) -> list[str]:
@@ -162,7 +165,7 @@ class Guide:
     def query_terms(self, query: str) -> dict[str, float]:
         """{term: weight}. A synonym counts less than the word the member used."""
         out: dict[str, float] = {}
-        words = tokens(query)
+        words = tokens(_WONT_OPEN_RE.sub("باز نمیشه", norm(query)))
         for pair in (a + b for a, b in zip(words, words[1:])):     # «دو مرحله» → «دومرحله»
             if pair in self.idf:
                 out[pair] = 1.0

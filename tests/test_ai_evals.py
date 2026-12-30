@@ -3,7 +3,7 @@ from conftest import OWNER
 from test_ai import _mk_anthropic_err
 from test_ai_features import _ready
 
-from mcmanagerbot.ai import evals, repo as local_repo
+from mcmanagerbot.ai import evals, guide, repo as local_repo
 from mcmanagerbot.ai.answer import parse_answer
 from mcmanagerbot.handlers.admin import ai_ui
 
@@ -112,3 +112,14 @@ async def test_an_english_reply_to_a_persian_question_is_not_an_answer(h, monkey
     res = await evals.answer(h.bot, h.ctx, chat_id=0, user_id=OWNER, question="اکانت تست چطور؟",
                              model_ids=[m["id"]], use_cache=False, record=False)
     assert not res.found and not res.text
+
+
+def test_wont_come_up_is_searched_as_wont_open():
+    rows = [{"id": i, "path": f"docs/guide/{name}.md", "anchor": "", "title": title, "body": body + " متن" * 1600,
+             "url": "", "tokens": 1600}
+            for i, (name, title, body) in enumerate((
+                ("start", "صفحه‌ی پنل باز نمی‌شود", "پنل باز نمی‌شود، پورت ۹۰۰۰ را باز کنید"),
+                ("update", "بعد از آپدیت پنل بالا نیامد", "پنل بالا نیامد")), 1)]
+    g = guide.build(rows)
+    for question in ("پنل بالا نمیاد", "پنل بالا نمی‌آید"):
+        assert g.rank(question)[0][0].endswith("start.md")
