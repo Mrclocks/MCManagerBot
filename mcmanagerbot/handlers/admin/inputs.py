@@ -9,7 +9,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
 from ...context import AppContext
-from ...ui import ab, kb, send, show
+from ...ui import ab, flash, kb, send, show
 from ...core.perms import can
 from .guards import Perm
 
@@ -93,4 +93,10 @@ async def got_input(msg: Message, ctx: AppContext, role: str | None, state: FSMC
         return                                    # never run an input whose permission is unknown
     if perm is not None and not can(role, perm):
         return
-    await handler(msg, ctx, data, state)
+    try:
+        await handler(msg, ctx, data, state)
+    except Exception:
+        # the typed value (it may be a key) must not stay in the chat; the owner is told by the error handler
+        await ctx.cleaner.drop_input(msg.bot, msg.chat.id, msg.message_id)
+        await flash(msg, "⚠️ ذخیره نشد (خطای داخلی). از همان دکمه دوباره امتحان کنید.")
+        raise
