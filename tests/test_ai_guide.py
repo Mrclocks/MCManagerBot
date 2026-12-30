@@ -9,7 +9,7 @@ from test_ai_features import _ready
 from test_groups import GROUP, MEMBER, gmsg, say
 
 from mcmanagerbot.ai import docs, guide
-from mcmanagerbot.handlers.admin.ai_ui import eval_passed
+from mcmanagerbot.ai.evals import passed as eval_passed
 
 FILLER = "این صفحه درباره‌ی کار با پنل فروشگاه است. " * 40
 

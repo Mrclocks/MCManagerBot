@@ -1,0 +1,70 @@
+import anthropic
+from conftest import OWNER
+from test_ai import _mk_anthropic_err
+from test_ai_features import _ready
+
+from mcmanagerbot.ai import evals
+from mcmanagerbot.handlers.admin import ai_ui
+
+
+async def _add(h, *pairs):
+    for q, kw in pairs:
+        await h.ctx.db.execute("INSERT INTO ai_evals(question, keywords) VALUES(?,?)", (q, kw))
+
+
+def _files(h):
+    return [d["document"].data.decode("utf-8-sig") for name, d in h.session.calls if name == "SendDocument"]
+
+
+async def test_no_credit_stops_the_run_and_resume_asks_only_the_rest(h, monkeypatch):
+    hub, _ = await _ready(h, monkeypatch)
+    hub.response_text = "از /backup استفاده کنید."
+    await _add(h, ("یک", "/backup"), ("دو", "/lang"), ("سه", "/backup"))
+    await evals.run(h.bot, h.ctx, OWNER)
+    assert await evals.unfinished(h.ctx) is None                       # a finished run is not "continued"
+
+    hub.create_error = _mk_anthropic_err(anthropic.APIStatusError, 402, "credit balance is too low")
+    before = len(hub.requests)
+    out = await evals.run(h.bot, h.ctx, OWNER)
+    assert out["error"] == "api" and out["answered"] == 0 and len(hub.requests) == before + 1
+    assert out["models"][0]["errors"] == 1 and await evals.unfinished(h.ctx) == (0, 3)
+
+    hub.create_error = None
+    before = len(hub.requests)
+    out = await evals.run(h.bot, h.ctx, OWNER)
+    assert "error" not in out and out["answered"] == 3 and out["models"][0]["passed"] == 2
+    assert len(hub.requests) == before + 3 and await evals.unfinished(h.ctx) is None
+
+
+async def test_repeated_errors_stop_and_answers_are_kept(h, monkeypatch):
+    hub, _ = await _ready(h, monkeypatch)
+    hub.response_text = "جواب"
+    await _add(h, *[(f"سؤال {i}", "") for i in range(6)])
+    real = evals.answer
+    asked = []
+
+    async def flaky(*a, **k):
+        asked.append(k["question"])
+        hub.create_error = _mk_anthropic_err(anthropic.InternalServerError, 500) if len(asked) > 2 else None
+        return await real(*a, **k)
+
+    monkeypatch.setattr(evals, "answer", flaky)
+    out = await evals.run(h.bot, h.ctx, OWNER)
+    assert out["error"] == "api" and out["answered"] == 2 and len(asked) == 2 + evals.STOP_AFTER
+    body = await evals.report(h.ctx)
+    assert "جواب" in body and "⚠️ خطا" in body and "⏸ پرسیده نشده" in body
+
+
+async def test_report_is_sent_and_shows_what_was_missing(h, monkeypatch):
+    hub, _ = await _ready(h, monkeypatch)
+    hub.response_text = "از دستور /backup استفاده کنید."
+    await _add(h, ("چطور زبان را عوض کنم؟", "/lang"))
+    h.session.calls.clear()
+    await h.press("adm:ai:ev:run", uid=OWNER)
+    for task in list(ai_ui._EVAL_TASKS):
+        await task
+    (body,) = _files(h)
+    assert "چطور زبان را عوض کنم؟" in body and "/backup استفاده کنید" in body and "نبود «/lang»" in body
+    assert not ai_ui._EVAL_RUNNING
+    await h.press("adm:ai:ev:report", uid=OWNER)
+    assert len(_files(h)) == 2

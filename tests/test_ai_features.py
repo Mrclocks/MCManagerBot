@@ -11,7 +11,7 @@ from conftest import OWNER
 from test_ai import FakeAnthropicHub, _connect_claude, _seed_doc_section
 from test_groups import ADMIN, GROUP, MEMBER, calls, gmsg, say, setup_group
 
-from mcmanagerbot.ai import answer as ai_answer, brief, docs, providers, repo as local_repo, vectors
+from mcmanagerbot.ai import answer as ai_answer, brief, docs, evals, providers, repo as local_repo, vectors
 from mcmanagerbot.group import ai as group_ai
 from mcmanagerbot.group.common import groups
 from mcmanagerbot.handlers.admin import ai_ui, tickets_ui
@@ -310,7 +310,7 @@ async def test_evaluations_run_and_screens(h, monkeypatch):
     await h.say("چطور زبان را عوض کنم؟ | /lang", uid=OWNER)
     assert (await h.ctx.db.fetchone("SELECT COUNT(*) AS n FROM ai_evals"))["n"] == 2
 
-    out = await ai_ui.run_evals(h.bot, h.ctx, OWNER)
+    out = await evals.run(h.bot, h.ctx, OWNER)
     assert out["n"] == 2 and out["models"][0]["passed"] == 1
     assert await h.ctx.db.fetchone("SELECT 1 FROM ai_log") is None        # evaluations are not logged
     h.session.calls.clear()

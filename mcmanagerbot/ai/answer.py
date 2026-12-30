@@ -157,6 +157,7 @@ class AnswerResult:
     cost: float = 0.0
     used_backup: bool = False
     error: str | None = None
+    error_kind: str = ""                                   # ProviderError.kind of that error
     trace: list[str] = field(default_factory=list)          # tool steps, e.g. "🔎 force_join" / "📄 a.py:1-80"
     retrieved: list[str] = field(default_factory=list)      # titles of the sections the model saw first
     cached: bool = False
@@ -518,6 +519,7 @@ async def answer(
     retrieved: list[str] = []
 
     last_err: str | None = None
+    last_kind = ""
     main_err: str | None = None
     main_label = queue[0][1]["label"] or queue[0][1]["model"]
     unpriced_blocked = False
@@ -531,7 +533,7 @@ async def answer(
         label = m_row["label"] or m_row["model"]
         api_key = await models.key_of(ctx, c_row)
         if api_key is None:
-            last_err = "کلید اتصال نیاز به ورود دوباره دارد."
+            last_err, last_kind = "کلید اتصال نیاز به ورود دوباره دارد.", "auth"
             main_err = main_err or (last_err if role == "main" else None)
             continue
         if not await budget.check_unpriced_budget(ctx, m_row):
@@ -572,7 +574,7 @@ async def answer(
         rounds += run.rounds
         if reply is None:
             assert err is not None
-            last_err = err.fa()
+            last_err, last_kind = err.fa(), err.kind
             if role == "main":
                 main_err = last_err
             log.warning("AI model %s failed (%s): %s", m_row["model"], err.kind, err)
@@ -613,6 +615,6 @@ async def answer(
         return await _finish(AnswerResult(error="budget", usage=total, cost=total_cost, rounds=rounds))
     err_text = last_err or "خطای نامشخص در پاسخ‌دهی هوش مصنوعی"
     await budget.notify_both_failed(bot, ctx, err_text)
-    return await _finish(AnswerResult(error=err_text, usage=total, cost=total_cost, retrieved=retrieved,
-                                      rounds=rounds))
+    return await _finish(AnswerResult(error=err_text, error_kind=last_kind, usage=total, cost=total_cost,
+                                      retrieved=retrieved, rounds=rounds))
 
