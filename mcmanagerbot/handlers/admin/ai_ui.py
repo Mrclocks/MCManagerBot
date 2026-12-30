@@ -12,15 +12,14 @@ from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
-from ...ai import brief, budget, crypto, docs, providers
+from ...ai import brief, budget, crypto, docs, evals, providers
 from ...ai import guide as user_guide
 from ...ai.answer import DEFAULT_RULES, answer
 from ...ai.providers import MODEL_ID_RE, PROVIDERS, ProviderError, normalize_base_url
 from ...context import AppContext
 from ...core.htmlutil import cut_text, esc, join_fit, preview
 from ...core.perms import can
-from ...core.textnorm import norm
-from ...core.utils import ascii_digits, parse_number
+from ...core.utils import parse_number
 from ...group.ai import bot_username, build_answer_content
 from ...group.common import groups
 from ...group.render import deliver
@@ -1648,75 +1647,41 @@ async def in_note_answer(msg: Message, ctx: AppContext, d: dict, state: FSMConte
 
 # ---- 11. evaluations (adm:ai:ev) -------------------------------------------------------------------------------------
 MAX_EVALS = 100
-_EVAL_RUNNING: set[int] = set()
-
-
-def eval_passed(res, keywords: str) -> bool:
-    """An evaluation passes when the model answered and every keyword (comma separated) appears in the answer."""
-    if not res.found or res.error:
-        return False
-    text = _loose(res.text)
-    return all(_loose(k) in text for k in re.split(r"[,،]", keywords or "") if k.strip())
-
-
-def _loose(text: str) -> str:
-    """«۲۲» = «22», «خوش‌آمد» = «خوش آمد», «تأیید» = «تایید»: the same word for a keyword check."""
-    return ascii_digits(norm(text)).replace(" ", "")
-
-
-async def run_evals(bot, ctx: AppContext, uid: int) -> dict:
-    """Ask every evaluation question to the main, backup and strong models (no cache, not logged)."""
-    evals = await ctx.db.fetchall("SELECT id, question, keywords FROM ai_evals ORDER BY id")
-    out: dict = {"ts": int(time.time()), "n": len(evals), "models": []}
-    seen: set[int] = set()
-    for key in ("ai_main", "ai_backup", "ai_strong"):
-        mid = ctx.settings.get(key)
-        if not mid or mid in seen:
-            continue
-        seen.add(mid)
-        passed, cost, ms, failed = 0, 0.0, 0, []
-        for e in evals:
-            res = await answer(bot, ctx, chat_id=0, user_id=uid, question=e["question"], model_ids=[mid],
-                               use_cache=False, record=False)
-            if res.error == "budget":
-                out["error"] = "budget"
-                break
-            ok = eval_passed(res, e["keywords"])
-            passed += int(ok)
-            cost += res.cost
-            ms += res.ms
-            if not ok:
-                failed.append(e["id"])
-        out["models"].append({"label": await _model_display(ctx, mid), "passed": passed, "cost": round(cost, 6),
-                              "ms": ms // max(1, len(evals)), "failed": failed[:10]})
-        if out.get("error"):
-            break
-    await ctx.settings.set("ai_eval_last", out)
-    return out
+_EVAL_RUNNING: dict[int, tuple[int, int]] = {}          # id(ctx) -> (answered, all) of the run going on
 
 
 async def evals_screen(event, ctx: AppContext) -> None:
-    evals = await ctx.db.fetchall("SELECT id, question, keywords FROM ai_evals ORDER BY id")
+    items = await evals.questions(ctx)
     last = ctx.settings.get("ai_eval_last") or {}
     lines = [
         "🎯 <b>ارزیابی مدل‌ها</b>",
         "چند سؤال نمونه با کلمه‌هایی که باید در جواب درست باشند ثبت کنید؛ با «▶️ اجرا» همه به مدل اصلی، پشتیبان و "
         "قوی داده می‌شوند تا ببینید کدام مدل برای پروژه‌ی شما بهتر و ارزان‌تر است (هزینه از سقف کم می‌شود).",
         "",
-        f"{len(evals)} سؤال ثبت شده.",
+        f"{len(items)} سؤال ثبت شده.",
     ]
     if last.get("models"):
         lines += ["", f"<b>آخرین اجرا</b> ({since(last['ts'])}، {last.get('n', 0)} سؤال):"]
         for m in last["models"]:
-            lines.append(f"• {esc(m['label'])}: <b>{m['passed']}/{last.get('n', 0)}</b> · ${m['cost']:.4f} · "
+            errors = f" · ⚠️ {m['errors']} خطا" if m.get("errors") else ""
+            lines.append(f"• {esc(m['label'])}: <b>{m['passed']}/{last.get('n', 0)}</b>{errors} · ${m['cost']:.4f} · "
                          f"~{m['ms']} ms/سؤال")
         if last.get("error") == "budget":
             lines.append("⚠️ اجرا به‌خاطر رسیدن به سقف هزینه نیمه‌کاره ماند.")
-    if id(ctx) in _EVAL_RUNNING:
-        lines += ["", "⏳ <b>در حال اجرا…</b>"]
-    rows = [[ab(f"🗑 {preview(e['question'], 46)}"[:60], f"adm:ai:evd:{e['id']}")] for e in evals]
+        elif last.get("error") == "api":
+            lines.append(f"⚠️ اجرا متوقف شد: {esc(last.get('reason', ''))}. بعد از رفع مشکل «▶️ ادامه» را بزنید.")
+    running = _EVAL_RUNNING.get(id(ctx))
+    left = None if running else await evals.unfinished(ctx)
+    if running:
+        lines += ["", f"⏳ <b>در حال اجرا…</b> {running[0]} از {running[1]}"]
+    rows = [[ab(f"🗑 {preview(e['question'], 46)}"[:60], f"adm:ai:evd:{e['id']}")] for e in items]
     rows = paged(rows, "adm:ai:ev", stay=True)
-    rows.append([ab("➕ سؤال جدید", "adm:ai:ev:add"), ab("▶️ اجرا", "adm:ai:ev:run")])
+    run = ab(f"▶️ ادامه ({left[0]} از {left[1]})" if left else "▶️ اجرا", "adm:ai:ev:run")
+    rows.append([ab("➕ سؤال جدید", "adm:ai:ev:add"), ab("🔄 بروزرسانی", "adm:ai:ev") if running else run])
+    if left:
+        rows.append([ab("⏮ اجرا از اول", "adm:ai:ev:run:new")])
+    if ctx.settings.get(evals.KEY):
+        rows.append([ab("📄 گزارش جواب‌ها", "adm:ai:ev:report")])
     rows.append([ab("🔙 بازگشت", "adm:ai")])
     await show(event, join_fit(lines, 4000), kb(*rows))
 
@@ -1764,30 +1729,60 @@ async def cb_eval_delete(cb: CallbackQuery, ctx: AppContext) -> None:
     await evals_screen(cb, ctx)
 
 
-@router.callback_query(F.data == "adm:ai:ev:run")
+async def send_eval_report(bot, ctx: AppContext, uid: int) -> bool:
+    body = await evals.report(ctx)
+    if body:
+        await bot.send_document(uid, BufferedInputFile(body.encode("utf-8-sig"), "eval-report.txt"),
+                                caption="📄 سؤال‌ها و جواب کامل هر مدل")
+    return bool(body)
+
+
+@router.callback_query(F.data == "adm:ai:ev:report")
+async def cb_eval_report(cb: CallbackQuery, ctx: AppContext) -> None:
+    sent = await send_eval_report(cb.bot, ctx, cb.from_user.id)
+    await cb.answer(None if sent else "هنوز جوابی ثبت نشده است.", show_alert=not sent)
+
+
+@router.callback_query(F.data.regexp(r"^adm:ai:ev:run(:new)?$"))
 async def cb_eval_run(cb: CallbackQuery, ctx: AppContext) -> None:
     if not ctx.settings.get("ai_main"):
         return await cb.answer("⚠️ ابتدا یک مدل اصلی انتخاب کنید.", show_alert=True)
-    if not (await ctx.db.fetchone("SELECT COUNT(*) AS n FROM ai_evals"))["n"]:
+    n = len(await evals.questions(ctx))
+    if not n:
         return await cb.answer("⚠️ ابتدا چند سؤال ارزیابی اضافه کنید.", show_alert=True)
     if id(ctx) in _EVAL_RUNNING:
         return await cb.answer("⏳ ارزیابی در حال اجراست.", show_alert=True)
-    bot, uid = cb.bot, cb.from_user.id
-    _EVAL_RUNNING.add(id(ctx))
+    bot, uid, fresh = cb.bot, cb.from_user.id, cb.data.endswith(":new")
+    left = None if fresh else await evals.unfinished(ctx)
+    _EVAL_RUNNING[id(ctx)] = left or (0, n * len(evals.role_models(ctx)))
+
+    def _progress(done: int, total: int) -> None:
+        _EVAL_RUNNING[id(ctx)] = (done, total)
 
     async def _run() -> None:
         try:
-            out = await run_evals(bot, ctx, uid)
+            out = await evals.run(bot, ctx, uid, fresh=fresh, on_progress=_progress)
             summary = " · ".join(f"{m['label']}: {m['passed']}/{out['n']}" for m in out["models"]) or "—"
-            await send(bot, uid, f"🎯 ارزیابی تمام شد: {esc(summary)}", kind="notice", ttl=120)
+            if out.get("error"):
+                head = (f"⚠️ ارزیابی متوقف شد ({out['answered']} از {out['total']}): {esc(out['reason'])}\n"
+                        "جواب‌ها ذخیره شده‌اند؛ بعد از رفع مشکل «▶️ ادامه» را بزنید.")
+            elif out["answered"] < out["total"]:
+                head = (f"⚠️ ارزیابی تمام شد ولی {out['total'] - out['answered']} سؤال خطا گرفت؛ "
+                        "«▶️ ادامه» فقط همان‌ها را دوباره می‌پرسد.")
+            else:
+                head = "🎯 ارزیابی تمام شد"
+            await send(bot, uid, f"{head}\n{esc(summary)}", kind="notice", ttl=600)
+            await send_eval_report(bot, ctx, uid)
         except Exception:
             log.exception("evaluation run failed")
+            await send(bot, uid, "⚠️ ارزیابی با خطای داخلی متوقف شد؛ با «▶️ ادامه» از همان‌جا ادامه می‌دهد.",
+                       kind="notice", ttl=600)
         finally:
-            _EVAL_RUNNING.discard(id(ctx))
+            _EVAL_RUNNING.pop(id(ctx), None)
 
     _EVAL_TASKS.add(task := asyncio.create_task(_run()))
     task.add_done_callback(_EVAL_TASKS.discard)
-    await cb.answer("⏳ ارزیابی در پس‌زمینه شروع شد؛ وقتی تمام شود خبر می‌دهم.", show_alert=True)
+    await cb.answer("⏳ ارزیابی در پس‌زمینه شروع شد؛ وقتی تمام شود خبر و گزارش می‌فرستم.", show_alert=True)
     await evals_screen(cb, ctx)
 
 
