@@ -292,10 +292,10 @@ async def _users(h):
 
 
 async def _wait_broadcast():
-    for _ in range(100):
-        if not broadcast_ui.RUNNING["on"]:
-            return
-        await asyncio.sleep(0.01)
+    """Until the sending task has ended: RUNNING goes off just before the final report is written."""
+    tasks = [t for t in asyncio.all_tasks() if t.get_name() == "broadcast"]
+    if tasks:
+        await asyncio.wait_for(asyncio.gather(*tasks), 5)
 
 
 async def test_broadcast_to_recently_active_users_only(h, monkeypatch):
