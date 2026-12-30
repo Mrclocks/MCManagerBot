@@ -9,7 +9,7 @@ from ...context import AppContext
 from ...core.perms import ROLE_NAMES, can
 from ...services import counters, force_join
 from ...services.counters import badge
-from ...services.tickets import ago
+from ...services.tickets import since
 from ...ui import ab, kb, show
 from .categories import CATEGORIES, visible
 from . import nav
@@ -46,7 +46,7 @@ async def panel_screen(event: Message | CallbackQuery, ctx: AppContext, role: st
     waiting = p.feature + p.bug + p.pm
     if support and waiting:
         oldest = await ctx.db.scalar("SELECT MIN(updated_at) FROM tickets WHERE status='open'")
-        lines.append(f"🔴 <b>{waiting}</b> گفتگو منتظر پاسخ · قدیمی‌ترین: {ago(oldest)} پیش")
+        lines.append(f"🔴 <b>{waiting}</b> گفتگو منتظر پاسخ · قدیمی‌ترین: {since(oldest)}")
     if p.payments:
         lines.append(f"💳 <b>{p.payments}</b> پرداخت منتظر تایید")
     if (support and not waiting) and not p.payments:
@@ -80,6 +80,7 @@ async def settings_home(event, ctx: AppContext, role: str | None) -> None:
     lines += [f"<b>{CATEGORIES[c][0]}</b> — {CATEGORIES[c][1].split(chr(10))[0]}" for c in CATEGORIES if visible(role, c)]
     if can(role, "support"):
         lines.append("<b>⚡️ پاسخ‌های آماده</b> — متن‌هایی که با یک کلیک در گفتگو ارسال می‌شوند.")
+        lines.append("<b>🔒 دلیل‌های بستن</b> — متن‌هایی که هنگام بستن گفتگو با یک کلیک برای کاربر می‌روند.")
     if can(role, "settings"):
         lines.append("<b>👥 گروه</b> — مدیریت گروه‌ها: اخطار، قفل‌ها، کلمات ممنوع، خوش‌آمد، کپچا و پاسخ‌های سریع.")
         lines.append("<b>🐙 گیت‌هاب</b> — اعلان PR، Issue، Release، Push و CI ریپوها در گروه‌ها.")

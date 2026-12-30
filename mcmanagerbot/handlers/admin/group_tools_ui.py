@@ -18,7 +18,7 @@ from ...group.content import blocked_word
 from ...group.profiles import PROFILES, changes, matching
 from ...group.protect import LOCKS, NEWBIE_LOCKS, broken_lock
 from ...services import history
-from ...services.tickets import ago
+from ...services.tickets import since
 from ...ui import ab, kb, show
 from .categories import SETTINGS
 from .groups_ui import (BL_MODES, EDITABLE, SECTION_OF, SECTIONS, SPEC, group_row, group_screen, list_screen,
@@ -130,7 +130,7 @@ async def history_screen(event, ctx: AppContext, cid: int, page: int = 0) -> Non
         old, new = json.loads(r["old"]), json.loads(r["new"])
         who = esc((names.get(r["by"]) or str(r["by"]))[:20])
         mark = " · ↩️ برگردانده شد" if r["undone"] else ""
-        lines += ["", f"<b>#{r['id']}</b> · {ago(r['ts'])} پیش · 👤 {who}{mark}", *summary(old, new)]
+        lines += ["", f"<b>#{r['id']}</b> · {since(r['ts'])} · 👤 {who}{mark}", *summary(old, new)]
         if not r["undone"]:
             rows.append(ab(f"⏪ #{r['id']}", f"adm:gyu:{cid}:{r['id']}:{page}"))
     if not rows_db:

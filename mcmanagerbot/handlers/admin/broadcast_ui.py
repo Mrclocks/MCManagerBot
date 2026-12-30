@@ -95,6 +95,9 @@ async def cb_unschedule(cb: CallbackQuery, ctx: AppContext) -> None:
 
 @on_input("bc_compose")
 async def in_compose(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    if msg.media_group_id:                        # only one of its files would be sent
+        return await ask(msg, state, "bc_compose", "⚠️ آلبوم (چند فایل با هم) پشتیبانی نمی‌شود. یک پیام تکی "
+                         "بفرستید (مثلاً یک عکس با توضیح).", "adm:c:people")
     PENDING[msg.from_user.id] = {"mid": msg.message_id, "btn": None, "aud": "all"}
     await ctx.cleaner.hold(msg.chat.id, msg.message_id, 24 * 3600)  # needed until the broadcast is sent
     await preview(msg, ctx)
@@ -241,6 +244,7 @@ async def run_scheduled(bot, ctx: AppContext, now: int) -> bool:
     sch = scheduled(ctx)
     if not sch or sch["at"] > now or RUNNING["on"]:
         return False
+    RUNNING["on"] = True                 # (before anything is awaited: "send now" can't slip in between)
     await ctx.settings.set("bc_scheduled", None)
     p = {"mid": sch["mid"], "btn": tuple(sch["btn"]) if sch.get("btn") else None, "aud": sch.get("aud", "all")}
     status = await send(bot, sch["admin"], "🚀 ارسال همگانی زمان‌بندی‌شده شروع شد...",
@@ -313,6 +317,7 @@ async def cb_go(cb: CallbackQuery, ctx: AppContext) -> None:
     p = PENDING.pop(cb.from_user.id, None)
     if not p:
         return await cb.answer("پیامی برای ارسال نیست.", show_alert=True)
+    RUNNING["on"] = True                             # (a scheduled one must not start while this is prepared)
     shown = await show(cb, "🚀 ارسال شروع شد... پیشرفت و گزارش پایان همین‌جا می‌آید.",
                        kb([ab("⛔️ توقف ارسال", "bc:stop")]))
     await ctx.audit(cb.from_user.id, "broadcast", f"mid={p['mid']} aud={p.get('aud', 'all')}")
