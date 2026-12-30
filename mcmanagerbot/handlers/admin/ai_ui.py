@@ -19,7 +19,7 @@ from ...ai.providers import MODEL_ID_RE, PROVIDERS, ProviderError, normalize_bas
 from ...context import AppContext
 from ...core.htmlutil import cut_text, esc, join_fit, preview
 from ...core.perms import can
-from ...core.utils import parse_number
+from ...core.utils import ascii_digits, parse_number
 from ...group.ai import bot_username, build_answer_content
 from ...group.common import groups
 from ...group.render import deliver

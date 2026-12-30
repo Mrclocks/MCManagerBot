@@ -93,3 +93,14 @@ async def test_an_unset_branch_reads_dev_when_the_repo_has_it(h, monkeypatch):
     for key, want in (("refs", "dev"), ("none", ""), ("down", "")):
         state["key"] = key
         assert await local_repo.auto_branch(h.ctx.config, "acme/x") == want
+
+
+async def test_numbers_typed_on_the_budget_screen_are_saved(h, monkeypatch):
+    _, m = await _ready(h, monkeypatch)
+    await h.press("adm:ai:$:unp", uid=OWNER)
+    await h.say("۵۰۰", uid=OWNER)
+    assert h.ctx.settings.get("ai_unpriced_daily") == 500
+    await h.press(f"adm:ai:pr:{m['id']}", uid=OWNER)
+    await h.say("۰.۱ ۰.۵", uid=OWNER)
+    row = await h.ctx.db.fetchone("SELECT price_in, price_out FROM ai_models WHERE id=?", (m["id"],))
+    assert (row["price_in"], row["price_out"]) == (0.1, 0.5)
