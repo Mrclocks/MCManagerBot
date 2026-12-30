@@ -1,0 +1,62 @@
+# Evaluation questions for the PGClockBot user guide (docs/guide, branch dev, 5fc7770).
+# question <TAB> page(s) that answer it, comma separated <TAB> keywords a correct answer contains, comma separated
+برای نصب ربات سرور چی باید باشه؟	start	۲۲
+چطوری ربات رو روی سرور نصب کنم؟	start	get.sh
+بعد نصب پنل رو از کجا باز کنم؟	start	9000
+صفحه پنل بالا نمیاد چیکار کنم؟	start,troubleshooting	9000
+ویزارد میگه فقط با لینک یکبار مصرف باز میشه	start	pgclock status
+آیدی عددی خودمو از کجا پیدا کنم؟	start,bot-connection	userinfobot
+توکن ربات رو کجا باید بزنم؟	bot-connection,start	BotFather
+چطور پاسارگارد رو به پنل وصل کنم؟	bot-connection	کلید API
+سرورم ایرانه ربات وصل نمیشه	bot-connection,troubleshooting,proxy,settings-bot	پروکسی
+دامنه و https رو چطور فعال کنم؟	domains	گواهی
+گواهی صادر نمیشه چرا؟	domains	۸۰
+اولین فروشم رو چطور شروع کنم؟	start,store	پلن
+شماره کارتمو کجا وارد کنم؟	payment-gateways,start,for-resellers	کارت به کارت
+میخوام زرین پال وصل کنم	payment-gateways	مرچنت
+چه درگاه‌هایی پشتیبانی میشه؟	payment-gateways	زرین
+مشتری پول داده ولی سفارشش باز مونده	payment-gateways,finance,delivery-failed	پرداخت
+چطور یه پلن جدید بسازم؟	plans	گروه
+پلنی که ساختم تو ربات نشون داده نمیشه	plans	خاموش
+اکانت تست رایگان چجوری بدم؟	plans,trial-users	تست
+رسید مشتری رو از کجا تایید کنم؟	finance	تأیید
+تایید کردم ولی سرویس ساخته نشد	finance,delivery-failed	تحویل ناموفق
+خروجی اکسل از فروشم میخوام	finance	خروجی اکسل
+چطور نماینده اضافه کنم؟	resellers	پلن
+پلن نمایندگی رو کجا بسازم؟	reseller-plans,resellers	پلن نماینده
+نماینده بعضی قسمت‌ها رو نمیبینه	resellers,roles,for-resellers	دسترسی
+نماینده میتونه زیر مجموعه بگیره؟	resellers,for-resellers	زیرمجموعه
+من نماینده شدم، روز اول چیکار کنم؟	for-resellers	رمز
+حجم من تموم شده نمیتونم کاربر بسازم	for-resellers,payg	اشتراک من
+نماینده مصرفی چجوری کار میکنه؟	payg,reseller-plans	کیف پول
+رمز پنلم یادم رفته	security,troubleshooting	pgclock.sh web
+چطور ورود دو مرحله ای رو روشن کنم؟	security	Authenticator
+رمز جدید باید چند حرف باشه؟	security	۱۲
+چطور بکاپ خودکار بگیرم؟	backup	رمز بکاپ
+بکاپ تلگرام برام نمیاد	backup	رمز
+چطور ربات رو آپدیت کنم؟	update	بکاپ
+بعد از آپدیت پنل بالا نمیاد	update	status
+مینی اپ سفید میمونه	miniapp	HTTPS
+پیام خوشامد رو کجا عوض کنم؟	settings-bot	خوش‌آمد
+ترتیب دکمه‌های منوی ربات رو میخوام عوض کنم	bot-menu,settings-bot	ربات
+چطور عضویت اجباری کانال بذارم؟	customer-rules	کانال
+چجوری به همه کاربرا پیام بدم؟	broadcast	پیام
+کد تخفیف چطور بسازم؟	gift-codes,discounts	کد
+برای دعوت دوستان پاداش بذارم	referral	معرف
+کش بک چیه و چطور روشنش کنم	cashback	کش‌بک
+باشگاه مشتریان و چرخ شانس کجاست	loyalty	امتیاز
+مشتری جواب تیکت رو نمیبینه	tickets	تیکت
+میخوام همکارم فقط تیکت جواب بده	roles,tickets	پشتیبان
+چطور سرویس یه مشتری رو تمدید کنم؟	users	تمدید
+پلن سرویس مشتری رو میشه عوض کرد؟	users	تغییر پلن
+سرویس قبلی مشتری رو چطور به ربات اضافه کنم؟	service-import,users	لینک
+مشتری میگه سرویسم تو ربات نیست	shop-isolation,troubleshooting	ربات
+ربات اصلا جواب نمیده	troubleshooting	توکن
+هشدار تموم شدن حجم برای مشتری	customer-alerts	هشدار
+چطور ادمین جدید تو پاسارگارد بسازم؟	pg-admins	ادمین
+خرید خطای گروه میده	pg-groups,plans	گروه
+نود وصل نمیشه	pg-nodes	نود
+کانفیگ تو برنامه مشتری نیست	pg-hosts,troubleshooting	هاست
+پنل کند شده	tools	پنل
+دستیار هوش مصنوعی پنل رو چطور فعال کنم	assistant	کلید
+راهنما رو روی دامنه خودم بذارم	deploy-docs	DOCS_BASE_URL

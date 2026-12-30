@@ -33,7 +33,8 @@ MAX_TRIES = 3                  # a file the model gave no summary for is asked a
 NO_SUMMARY = "(خلاصه‌ای ساخته نشد)"
 RETRY_BRIEF = 3600             # seconds before a brief that could not be built is tried again by itself
 BRIEF_INPUT_CHARS = 200000     # summaries fed to the brief call
-FULL_CODE_TOKENS = 100_000     # a source this small is sent whole to Claude (cached) instead of searched
+FULL_CODE_TOKENS = 60_000      # a source this small is sent whole to Claude (cached) instead of searched; with the rest
+                               # of the prompt it stays under 100K, above which Haiku costs five times as much
 _SKIP = ("note:", "gh:", "sum:")
 
 SUMMARY_SYSTEM = (
