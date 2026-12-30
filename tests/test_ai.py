@@ -709,7 +709,8 @@ async def test_5_1_models_list_failure_falls_back_and_manual_model_add(h, monkey
     c = await h.ctx.db.fetchone("SELECT * FROM ai_conns WHERE provider='claude_gw'")
     assert c["status"] == "ok"
     models = await h.ctx.db.fetchall("SELECT model FROM ai_models WHERE conn_id=?", (c["id"],))
-    assert {r["model"] for r in models} == {"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"}
+    assert {r["model"] for r in models} == {"claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6",
+                                            "claude-sonnet-5-5", "claude-opus-5-5"}
 
     # Manual model add works and validates
     await h.press(f"adm:ai:cn:{c['id']}:addm", uid=OWNER)
@@ -1172,6 +1173,7 @@ async def test_search_round_then_answer_with_doc_only_buttons(h, monkeypatch):
     from mcmanagerbot.ai import brief
     monkeypatch.setattr(brief, "FULL_CODE_TOKENS", docs.SMALL_DOCS_TOKENS)   # test the search path, not whole-code
     await setup_group(h)
+    await h.ctx.settings.set("ai_guide", False)                               # (these pages would make a guide)
     hub = FakeAnthropicHub()
     _, m = await _connect_claude(h, monkeypatch, hub)
     filler = "متن عمومی درباره‌ی پروژه. " * 300

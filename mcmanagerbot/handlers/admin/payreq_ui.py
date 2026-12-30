@@ -233,7 +233,7 @@ async def cb_start(cb: CallbackQuery, ctx: AppContext, state: FSMContext, role: 
 async def in_amount(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     tid, origin = d["tid"], d.get("origin", "c")
     v = parse_number(msg.text)
-    if v is None or not 0 < v <= payreq.MAX_AMOUNT:
+    if v is None or not 0.01 <= v <= payreq.MAX_AMOUNT:        # (less than a cent would ask for 0$)
         await flash(msg, f"⚠️ مبلغ نامعتبر (بین 0.01 تا {payreq.MAX_AMOUNT}).")
         return await ask(msg, state, "pq_amount", "💳 مبلغ را به دلار بفرستید.", ticket_back(d), tid=tid, origin=origin)
     cents = int(round(v * 100))

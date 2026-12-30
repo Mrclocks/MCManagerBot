@@ -20,7 +20,7 @@ from ...github.events import EVENTS, VARS, render_text, sample, template_of, val
 from ...github.store import MODE_FA, MODES, conf_of, create_sub, repo as get_repo, save_conf, sub as get_sub
 from ...group.common import human_duration
 from ...group.render import deliver, length_problem
-from ...services.tickets import ago
+from ...services.tickets import since
 from ...ui import ab, flash, kb, paged, show
 from .guards import guard
 from .inputs import ask, on_input
@@ -98,7 +98,7 @@ async def home_screen(event, ctx: AppContext, role: str | None) -> None:
              "CI ناموفق و …) را در گروه‌هایی که به آن ریپو وصل شده‌اند اعلام می‌کند.", "",
              token_line(ctx), f"📦 ریپوها: <b>{repos}</b> · 🔔 اتصال‌ها: <b>{subs}</b>",
              f"⏱ بررسی هر {human_duration(interval)}"
-             + (f" · آخرین بررسی: {ago(svc.last_loop)} پیش" if svc.last_loop else "")]
+             + (f" · آخرین بررسی: {since(svc.last_loop)}" if svc.last_loop else "")]
     if q.remaining >= 0:
         lines.append(f"📊 سهمیه‌ی API گیت‌هاب: {q.remaining} از {q.limit}")
     if broken:
@@ -154,7 +154,7 @@ async def token_screen(event, ctx: AppContext) -> None:
     lines = ["🔑 <b>توکن گیت‌هاب</b>", "", token_line(ctx)]
     info = ctx.settings.get("gh_token_info") or {}
     if info.get("checked"):
-        lines.append(f"🔎 آخرین بررسی توکن: {ago(info['checked'])} پیش")
+        lines.append(f"🔎 آخرین بررسی توکن: {since(info['checked'])}")
     lines += ["", TOKEN_GUIDE]
     has = bool(ctx.settings.get("gh_token"))
     rows = [[ab("✏️ ثبت توکن تازه" if has else "➕ ثبت توکن", "adm:ght:set")]]
@@ -287,7 +287,7 @@ async def repo_screen(event, ctx: AppContext, rid: int) -> None:
                                  "WHERE s.repo_id=? ORDER BY s.id", (rid,))
     lines = [f"{'🔒' if r['private'] else '📦'} <b><a href=\"{esc(r['html_url'])}\">{esc(r['full_name'])}</a></b>",
              f"🌿 برانچ اصلی: <code>{esc(r['default_branch'])}</code> · ⭐️ {r['stars']}",
-             (f"🔄 آخرین بررسی: {ago(r['last_poll'])} پیش" if r["last_poll"] else "🔄 هنوز بررسی نشده")]
+             (f"🔄 آخرین بررسی: {since(r['last_poll'])}" if r["last_poll"] else "🔄 هنوز بررسی نشده")]
     if r["last_error"]:
         lines.append(f"⚠️ <b>آخرین بررسی ناموفق:</b> {esc(r['last_error'])}")
     lines += ["", f"<b>گروه‌های وصل‌شده ({len(subs)}):</b>" if subs else "<i>به هیچ گروهی وصل نیست (بررسی نمی‌شود).</i>"]
@@ -470,7 +470,7 @@ async def sub_screen(event, ctx: AppContext, sid: int, origin: str) -> None:
     lines = [f"🔔 <b>{esc(r['full_name'])}</b> ← <b>{esc(title)}</b>",
              f"🧵 تاپیک: {'#' + str(s['thread_id']) if s['thread_id'] else 'کل گروه'}",
              f"وضعیت: {'🟢 فعال' if s['enabled'] else '⚪️ خاموش'} · پیام‌های فرستاده‌شده: {s['sent_count']}"
-             + (f" · آخرین: {ago(s['last_sent'])} پیش" if s["last_sent"] else ""),
+             + (f" · آخرین: {since(s['last_sent'])}" if s["last_sent"] else ""),
              f"📣 رویدادها: {esc(events_summary(conf))}"]
     if g is None or not g["active"]:
         lines.append("⚪️ ربات الان در این گروه نیست؛ تا برگشتنش چیزی فرستاده نمی‌شود.")

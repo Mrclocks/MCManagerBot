@@ -1,6 +1,7 @@
 """Visual editor for the main menu (and sub-menus)."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from aiogram import F, Router
@@ -170,8 +171,12 @@ async def in_title(msg: Message, ctx: AppContext, d: dict, state: FSMContext) ->
     await item_screen(msg, ctx, d["id"])
 
 
+# Telegram refuses the WHOLE keyboard for one bad link: the menu would disappear for every user
+_URL = re.compile(r"(?:(?:https?://)[^\s/?#<>\"]+\.[^\s/?#<>\".]{2,}(?::\d+)?(?:[/?#]\S*)?|tg://\w+\S*|t\.me/\S+)", re.I)
+
+
 def valid_url(u: str) -> bool:
-    return u.startswith(("http://", "https://", "tg://", "t.me/")) and " " not in u
+    return _URL.fullmatch(u) is not None
 
 
 def norm_url(u: str) -> str:
@@ -181,7 +186,9 @@ def norm_url(u: str) -> str:
 @on_input("mi_content")
 async def in_content(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
     r = await ctx.db.fetchone("SELECT kind FROM menu_items WHERE id=?", (d["id"],))
-    if r and r["kind"] == "url":
+    if not msg.text:                              # a photo / sticker must not wipe what was there
+        await flash(msg, "⚠️ فقط متن (بدون عکس یا استیکر) بفرستید.")
+    elif r and r["kind"] == "url":
         url = (msg.text or "").strip()
         if not valid_url(url):
             await flash(msg, "⚠️ لینک نامعتبر است.")
@@ -280,6 +287,9 @@ async def in_new_title(msg: Message, ctx: AppContext, d: dict, state: FSMContext
 
 @on_input("mi_new_content")
 async def in_new_content(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    if not msg.text:
+        await flash(msg, "⚠️ فقط متن بفرستید. دوباره از «➕ افزودن دکمه» شروع کنید.")
+        return await list_screen(msg, ctx, d["parent"] or None)
     if d["kind"] == "url":
         url = (msg.text or "").strip()
         if not valid_url(url):

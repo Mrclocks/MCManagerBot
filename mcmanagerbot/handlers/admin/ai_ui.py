@@ -13,17 +13,19 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
 from ...ai import brief, budget, crypto, docs, providers
+from ...ai import guide as user_guide
 from ...ai.answer import DEFAULT_RULES, answer
 from ...ai.providers import MODEL_ID_RE, PROVIDERS, ProviderError, normalize_base_url
 from ...context import AppContext
 from ...core.htmlutil import cut_text, esc, join_fit, preview
 from ...core.perms import can
+from ...core.textnorm import norm
 from ...core.utils import ascii_digits, parse_number
 from ...group.ai import bot_username, build_answer_content
 from ...group.common import groups
 from ...group.render import deliver
 from ...services import history
-from ...services.tickets import ago
+from ...services.tickets import since
 from ...ui import ab, flash, kb, paged, send, show
 from .github_ui import parse_repo
 from .guards import guard
@@ -130,7 +132,7 @@ async def home_screen(event, ctx: AppContext, role: str | None) -> None:
         f"این ماه: ${m['cost_usd']:.2f} از ${mon_cap:g}",
     ]
     if source_lbl:
-        chk = f" · به‌روزرسانی: {ago(dstate['checked'])} پیش" if dstate.get("checked") else ""
+        chk = f" · به‌روزرسانی: {since(dstate['checked'])}" if dstate.get("checked") else ""
         doc_line = f"📚 داکیومنت: <code>{esc(source_lbl)}</code> · {dstate.get('sections', 0)} بخش{chk}"
         if dstate.get("error"):
             doc_line += f"\n⚠️ {esc(dstate['error'])}"
@@ -209,6 +211,7 @@ async def cb_reset_all(cb: CallbackQuery, ctx: AppContext, role: str | None) -> 
     await ctx.settings.set("ai_backup", None)
     await ctx.settings.set("ai_strong", None)
     await ctx.settings.set("ai_brief_model", None)
+    await ctx.settings.set("ai_guide", True)
     await ctx.settings.set("ai_brief_on", True)
     await ctx.settings.set("ai_brief_extra", {})
     await ctx.settings.set("ai_effort", "low")
@@ -568,7 +571,7 @@ async def conn_detail_screen(event, ctx: AppContext, conn_id: int) -> None:
         f"📦 مدل‌ها: <b>{len(models)}</b>",
     ]
     if c["checked_at"]:
-        lines.append(f"🔎 آخرین تست: {ago(c['checked_at'])} پیش")
+        lines.append(f"🔎 آخرین تست: {since(c['checked_at'])}")
     if c["last_error"]:
         lines.append(f"\n⚠️ {esc(c['last_error'])}")
     unpriced = [m for m in models if m["price_in"] is None or m["price_out"] is None]
@@ -827,6 +830,14 @@ async def docs_screen(event, ctx: AppContext, src: str = "") -> None:
     ]
     if docs.is_running(ctx, src):
         lines.append("⏳ <b>در حال ایندکس در پس‌زمینه…</b>")
+    manual = await user_guide.load(ctx, src)
+    if not user_guide.enabled(ctx):
+        lines.append("📘 جواب از روی راهنما: ⚪️ خاموش (کد و داکیومنت با هم جستجو می‌شوند)")
+    elif manual is not None:
+        lines.append(f"📘 جواب از روی راهنما: 🟢 <b>{len(manual.pages)}</b> صفحه — کاربر گروه از روی همین صفحه‌ها و با "
+                     "یک بار تماس با مدل جواب می‌گیرد (کد فقط برای مدل قوی).")
+    else:
+        lines.append("📘 جواب از روی راهنما: داکیومنت کاربری کافی نیست؛ فعلاً از روی کد و داکیومنت.")
     bst = await brief.status(ctx, src)
     if not brief.enabled(ctx):
         lines.append("🗺 شناسنامه‌ی پروژه: ⚪️ خاموش")
@@ -840,7 +851,7 @@ async def docs_screen(event, ctx: AppContext, src: str = "") -> None:
     if st.get("sha") and not str(st["sha"]).startswith("site:"):
         lines.append(f"🔖 کامیت: <code>{esc(st['sha'][:8])}</code>")
     if st.get("checked"):
-        lines.append(f"🕒 آخرین بررسی: {ago(st['checked'])} پیش")
+        lines.append(f"🕒 آخرین بررسی: {since(st['checked'])}")
     if st.get("error"):
         lines.append(f"\n⚠️ {esc(st['error'])}")
 
@@ -852,7 +863,8 @@ async def docs_screen(event, ctx: AppContext, src: str = "") -> None:
         rows.append([ab(f"💻 کدها: {'🟢' if inc_code else '⚪️'}", _kb_cb(src, "code")),
                      ab(f"🏷 نسخه‌ها/issueها: {'🟢' if gh_extra else '⚪️'}", _kb_cb(src, "ghx"))])
         rows.append([ab("🚷 مسیرهای حذف‌شده", _kb_cb(src, "exc")), ab("🔗 الگوی لینک سایت", _kb_cb(src, "url"))])
-    rows.append([ab("🗺 شناسنامه‌ی پروژه", _kb_cb(src, "bf"))])
+    rows.append([ab(f"📘 فقط از راهنما: {'🟢' if user_guide.enabled(ctx) else '⚪️'}", _kb_cb(src, "guide")),
+                 ab("🗺 شناسنامه‌ی پروژه", _kb_cb(src, "bf"))])
     rows.append([ab("🔄 به‌روزرسانی الان", _kb_cb(src, "sync")), ab("🗑 حذف داکیومنت", _kb_cb(src, "del"))])
     rows.append([ab("🔙 بازگشت", "adm:ai:gr" if src else "adm:ai")])
     await show(event, "\n".join(lines), kb(*rows))
@@ -871,6 +883,14 @@ async def cb_docs_toggle(cb: CallbackQuery, ctx: AppContext) -> None:
     cfg[key] = not bool(cfg.get(key, True))
     await _save_cfg(ctx, src, cfg, cb.from_user.id, f"{key}={cfg[key]}")
     await docs_screen(cb, ctx, src)
+
+
+@router.callback_query(F.data.regexp(_KB_RE + r":guide$"))
+async def cb_docs_guide(cb: CallbackQuery, ctx: AppContext) -> None:
+    val = not user_guide.enabled(ctx)
+    await history.set_bot(ctx, "ai_guide", val)
+    await ctx.audit(cb.from_user.id, "setting", f"ai_guide={val}")
+    await docs_screen(cb, ctx, _kb_src(cb.data))
 
 
 @router.callback_query(F.data.regexp(_KB_RE + r":(del|delok)$"))
@@ -933,7 +953,7 @@ async def brief_screen(event, ctx: AppContext, src: str = "") -> None:
         "",
         f"وضعیت: {'🟢 روشن' if on else '⚪️ خاموش'}",
         f"🧾 خلاصه‌ی فایل‌ها: <b>{st['summaries']}</b> از <b>{st['files']}</b>",
-        (f"📄 شناسنامه: ~<b>{st['tokens']:,}</b> توکن · ساخته‌شده {ago(st['ts'])} پیش" if st["ts"]
+        (f"📄 شناسنامه: ~<b>{st['tokens']:,}</b> توکن · ساخته‌شده {since(st['ts'])}" if st["ts"]
          else "📄 شناسنامه: هنوز ساخته نشده"),
         f"🧠 مدل سازنده: <b>{esc(await _model_display(ctx, ctx.settings.get('ai_brief_model')))}</b>"
         + ("" if ctx.settings.get("ai_brief_model") else " <i>(پیش‌فرض: مدل قوی، بعد اصلی)</i>"),
@@ -1456,7 +1476,7 @@ async def cb_log_item(cb: CallbackQuery, ctx: AppContext) -> None:
     where = esc(g["title"]) if g else ("پنل" if r["chat_id"] > 0 else str(r["chat_id"]))
     trace, secs = _json_list(r["trace"]), _json_list(r["sections"])
     lines = [
-        f"🗂 <b>سؤال #{r['id']}</b> · {ago(r['ts'])} پیش · {where}",
+        f"🗂 <b>سؤال #{r['id']}</b> · {since(r['ts'])} · {where}",
         f"مدل: <b>{esc(r['model'] or '—')}</b> · {r['ms']} ms · ${r['cost_micro'] / 1e6:.5f}"
         f"{' · ⚡ از کش' if r['cached'] else ''} · 👍 {r['up']} · 👎 {r['down']}",
         f"🔁 فراخوانی مدل: <b>{r['rounds']}</b> · ⚡ توکن خوانده‌شده از کش: <b>{r['cache_read']:,}</b>",
@@ -1538,7 +1558,7 @@ async def note_screen(event, ctx: AppContext, nid: int) -> None:
     origin = {"teach": "/teach در گروه", "panel": "پنل", "ticket": f"گفتگوی #{ref}",
               "log": f"سؤال #{ref}"}.get(kind_, n["origin"] or "—")
     lines = [
-        f"📝 <b>یادداشت #{n['id']}</b> · {ago(n['created_at'])} پیش · {esc(origin)} · {where}",
+        f"📝 <b>یادداشت #{n['id']}</b> · {since(n['created_at'])} · {esc(origin)} · {where}",
         "",
         f"❓ <b>سؤال:</b>\n{esc(n['question'])}",
         "",
@@ -1627,7 +1647,7 @@ async def in_note_answer(msg: Message, ctx: AppContext, d: dict, state: FSMConte
 
 
 # ---- 11. evaluations (adm:ai:ev) -------------------------------------------------------------------------------------
-MAX_EVALS = 30
+MAX_EVALS = 100
 _EVAL_RUNNING: set[int] = set()
 
 
@@ -1635,8 +1655,13 @@ def eval_passed(res, keywords: str) -> bool:
     """An evaluation passes when the model answered and every keyword (comma separated) appears in the answer."""
     if not res.found or res.error:
         return False
-    text = res.text.lower()
-    return all(k.strip().lower() in text for k in re.split(r"[,،]", keywords or "") if k.strip())
+    text = _loose(res.text)
+    return all(_loose(k) in text for k in re.split(r"[,،]", keywords or "") if k.strip())
+
+
+def _loose(text: str) -> str:
+    """«۲۲» = «22», «خوش‌آمد» = «خوش آمد», «تأیید» = «تایید»: the same word for a keyword check."""
+    return ascii_digits(norm(text)).replace(" ", "")
 
 
 async def run_evals(bot, ctx: AppContext, uid: int) -> dict:
@@ -1681,7 +1706,7 @@ async def evals_screen(event, ctx: AppContext) -> None:
         f"{len(evals)} سؤال ثبت شده.",
     ]
     if last.get("models"):
-        lines += ["", f"<b>آخرین اجرا</b> ({ago(last['ts'])} پیش، {last.get('n', 0)} سؤال):"]
+        lines += ["", f"<b>آخرین اجرا</b> ({since(last['ts'])}، {last.get('n', 0)} سؤال):"]
         for m in last["models"]:
             lines.append(f"• {esc(m['label'])}: <b>{m['passed']}/{last.get('n', 0)}</b> · ${m['cost']:.4f} · "
                          f"~{m['ms']} ms/سؤال")
@@ -1707,18 +1732,22 @@ async def cb_eval_add(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> 
     if n >= MAX_EVALS:
         return await cb.answer(f"حداکثر {MAX_EVALS} سؤال.", show_alert=True)
     await ask(cb, state, "ai_eval_add",
-              "➕ سؤال و کلمه‌های لازم در جواب را با <code>|</code> جدا کنید، مثلاً:\n"
+              "➕ سؤال و کلمه‌های لازم در جواب را با <code>|</code> جدا کنید (هر خط یک سؤال)، مثلاً:\n"
               "<code>چطور عضویت اجباری را روشن کنم؟ | force_join, /settings</code>", "adm:ai:ev")
 
 
 @on_input("ai_eval_add")
 async def in_eval_add(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
-    raw = (msg.text or "").strip()
-    q, _, kw = raw.partition("|")
-    if not q.strip():
+    pairs = [(q.strip()[:1000], kw.strip()[:300]) for q, _, kw in
+             (line.partition("|") for line in (msg.text or "").splitlines()) if q.strip()]
+    if not pairs:
         await flash(msg, "⚠️ سؤال خالی است.")
         return await evals_screen(msg, ctx)
-    await ctx.db.execute("INSERT INTO ai_evals(question, keywords) VALUES(?,?)", (q.strip()[:1000], kw.strip()[:300]))
+    have = (await ctx.db.fetchone("SELECT COUNT(*) AS n FROM ai_evals"))["n"]
+    for q, kw in pairs[:max(0, MAX_EVALS - have)]:
+        await ctx.db.execute("INSERT INTO ai_evals(question, keywords) VALUES(?,?)", (q, kw))
+    if len(pairs) > MAX_EVALS - have:
+        await flash(msg, f"⚠️ فقط تا سقف {MAX_EVALS} سؤال ثبت شد.")
     await evals_screen(msg, ctx)
 
 

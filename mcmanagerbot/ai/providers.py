@@ -72,6 +72,8 @@ PROVIDERS: dict[str, ProviderDef] = {p.key: p for p in (
 # Known Claude models: (model_id, label, price_in $/1M, price_out $/1M)
 CLAUDE_KNOWN: tuple[tuple[str, str, float, float], ...] = (
     ("claude-haiku-5-5", "⚡️ Haiku 5.5 — ارزان و سریع (پیشنهادی)", 0.10, 0.50),
+    ("claude-sonnet-5-6", "⚖️ Sonnet 5.6", 2.00, 10.00),
+    ("claude-opus-5-6", "💎 Opus 5.6", 4.00, 20.00),
     ("claude-sonnet-5-5", "⚖️ Sonnet 5.5", 2.00, 10.00),
     ("claude-opus-5-5", "💎 Opus 5.5", 4.00, 20.00),
 )
@@ -507,6 +509,7 @@ _TOOL_HINTS = ("tool", "function")
 _IMAGE_HINTS = ("image", "vision", "multimodal")
 _THINK_RE = re.compile(r"<think(?:ing)?>.*?(?:</think(?:ing)?>|$)", re.S | re.I)
 EFFORT_LEVELS = ("low", "medium", "high")
+CLAUDE_MAX_TOKENS = 8000
 
 
 def strip_reasoning(text: str) -> str:
@@ -603,7 +606,7 @@ async def chat(
     tools: list[dict[str, Any]] | None = None,
     tool_choice_none: bool = False,
     api_key: str = "",
-    max_tokens: int = 3000,
+    max_tokens: int | None = None,
     timeout: float | None = None,
     db=None,
     effort: str | None = None,
@@ -633,7 +636,7 @@ async def chat(
                 sys_block["cache_control"] = {"type": "ephemeral", "ttl": "1h"} if use_ttl else {"type": "ephemeral"}
             kw: dict[str, Any] = {
                 "model": model,
-                "max_tokens": max_tokens,
+                "max_tokens": max_tokens or CLAUDE_MAX_TOKENS,     # thinking is paid from it too
                 "system": [sys_block],
                 "messages": _anthropic_messages(messages, use_cache),
             }
@@ -714,7 +717,7 @@ async def chat(
         headers["Authorization"] = f"Bearer {api_key}"
     payload: dict[str, Any] = {"model": model, "messages": _openai_messages(full_system, messages)}
     # Reasoning models spend part of the budget thinking before they write: give them room or the answer is empty.
-    out_budget = max(max_tokens, 4096)
+    out_budget = max(max_tokens or 0, 4096)
     if provider == "openai":
         payload["max_completion_tokens"] = out_budget     # OpenAI's reasoning models reject max_tokens
     else:

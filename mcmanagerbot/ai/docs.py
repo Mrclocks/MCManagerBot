@@ -1123,10 +1123,12 @@ async def _sync_source(ctx: AppContext, source: str, *, force: bool) -> dict[str
             head, writes, warn = await _index_site(ctx, source, site, force=force)
             warns.append(warn)
         writes += await _index_notes(ctx, source, force=force)
-        from . import brief
-        warn, _ = await brief.refresh(ctx, source)
-        warns.append(warn)
-        writes += await _index_summaries(ctx, source)
+        from . import brief, guide
+        # with a user guide the code summaries only serve the strong model's second look: not paid for without one
+        if ctx.settings.get("ai_strong") or await guide.load(ctx, source) is None:
+            warn, _ = await brief.refresh(ctx, source)
+            warns.append(warn)
+            writes += await _index_summaries(ctx, source)
     except _SyncError as e:
         state.update(checked=now, error=str(e))
         await set_state(ctx, source, state)

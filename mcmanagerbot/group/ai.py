@@ -8,6 +8,7 @@ import io
 import logging
 import re
 import time
+from pathlib import PurePosixPath
 
 from aiogram import Bot, Router
 from aiogram.exceptions import TelegramAPIError
@@ -39,6 +40,7 @@ MIN_AUTO_WORDS = 4
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 
 FOOTER_TEXT = "🤖 پاسخ خودکار از روی داکیومنت"
+GENERIC_TITLES = {"قدم‌ها", "مثال", "نکته‌ها", "خطاهای رایج", "چه چیزی کجاست"}     # the same on every guide page
 NOT_FOUND_TEXT = "🤔 جواب این سؤال را در داکیومنت پیدا نکردم."
 BUDGET_TEXT = "⏸ سقف استفاده‌ی امروز تمام شده؛ لطفاً بعداً بپرسید."
 PROGRESS_TEXT = "🔍 در حال بررسی کد و داکیومنت…"
@@ -107,6 +109,8 @@ async def build_answer_content(ctx: AppContext, uname: str, res: AnswerResult, *
         if not r or not r["url"]:
             continue
         title = (r["title"] or "داکیومنت").strip()
+        if title in GENERIC_TITLES or title == PurePosixPath(r["path"]).stem:
+            title = "راهنمای کامل"
         if len(title) > 40:
             title = title[:39] + "…"
         buttons.append(Btn(text=f"📖 {title}", kind="url", value=r["url"], join=(len(buttons) % 2 == 1)))
@@ -387,11 +391,14 @@ async def handle_passive(msg: Message, ctx: AppContext) -> bool:
     # 1. A follow-up reply to one of the bot's answers: by the member who asked, or one that is a question
     #    (members talking under an answer — "thanks", an argument — don't cost a model call)
     r = msg.reply_to_message
-    if r is not None and not r.forum_topic_created and conf.get("ai_reply") and len(body.split()) >= MIN_REPLY_WORDS:
+    if r is not None and not r.forum_topic_created and conf.get("ai_reply"):
         row = await _answer_row(ctx, msg.chat.id, r.message_id)
         uid = msg.from_user.id if msg.from_user else 0
-        if row is not None and ((row["asker"] and row["asker"] == uid) or is_question(body)):
-            turns = _THREADS.get((msg.chat.id, r.message_id))
+        turns = _THREADS.get((msg.chat.id, r.message_id)) if row is not None else None
+        asker = bool(row is not None and row["asker"] and row["asker"] == uid)
+        # the bot asked which one was meant: even a one-word reply from the asker is the answer
+        asked_back = asker and bool(turns) and turns[-1][1].rstrip().endswith(("؟", "?"))
+        if row is not None and (asker or is_question(body)) and (asked_back or len(body.split()) >= MIN_REPLY_WORDS):
             if turns:
                 prev_ctx = "\n".join(f"کاربر: {q}\nدستیار: {a}" for q, a in turns[-MAX_THREAD_TURNS:])
             else:

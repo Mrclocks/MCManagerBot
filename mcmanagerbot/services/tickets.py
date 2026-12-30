@@ -612,6 +612,12 @@ def ago(ts: int, now: int | None = None) -> str:
     return f"{s // 86400} روز"
 
 
+def since(ts: int, now: int | None = None) -> str:
+    """'5 دقیقه پیش' / 'همین الان'."""
+    a = ago(ts, now)
+    return a if a == "همین الان" else f"{a} پیش"
+
+
 def stamp(ts: int, tz, now: int | None = None) -> str:
     """Time of a message: only the clock for today, the date too for older ones."""
     full = jdate.fmt(ts, tz)

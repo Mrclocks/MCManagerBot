@@ -316,7 +316,7 @@ def human_duration(seconds: int) -> str:
 
 def until(seconds: int) -> int | None:
     """Telegram treats less than 30 seconds or more than 366 days as forever."""
-    if not seconds:
+    if not seconds or seconds > 366 * 86400:          # (a far larger number is refused by Telegram, not "forever")
         return None
     return int(time.time()) + max(seconds, 35)
 

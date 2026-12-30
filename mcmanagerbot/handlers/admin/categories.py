@@ -59,7 +59,7 @@ SUBGROUPS: dict[str, list[tuple[str, str]]] = {
     "adv": [("clean", "🧹 پاکسازی خودکار"), ("anti", "🚦 ضداسپم")],
 }
 # settings screens that are not a category of their own: key -> (title, back)
-SUB_SCREENS = {"adv": ("🔧 پیشرفته", "adm:ss:sys")}
+SUB_SCREENS = {"adv": ("🔧 پیشرفته", "adm:c:sys")}
 # old category callbacks that were merged into another place
 MOVED = {"tickets": "home", "join": "sys"}
 
@@ -79,7 +79,7 @@ CATEGORIES: dict[str, tuple] = {
                [("users", "👥 کاربران", "adm:usr"), ("admins", "👮 ادمین‌ها", "adm:ad"),
                 ("broadcast", "📢 پیام همگانی", "adm:bc")]),
     "sys": ("⚙️ سیستم", "حالت تعمیر، عضویت اجباری، محدودیت گفتگوها، منطقه‌ی زمانی، بکاپ و لاگ.\n"
-            "پاکسازی خودکار و ضداسپم در «⚙️ تنظیمات ← 🔧 پیشرفته» است.",
+            "پاکسازی خودکار و ضداسپم در «🔧 پیشرفته» است.",
             [("settings", "📣 عضویت اجباری", "adm:fj"), ("settings", "🕒 منطقه‌ی زمانی", "adm:st:tz"),
              ("backup", "💾 بکاپ", "adm:bk"), ("backup", "🩺 سلامت سیستم", "adm:health"),
              ("backup", "📜 لاگ فعالیت", "adm:log")]),
@@ -121,6 +121,9 @@ async def cat_screen(event, ctx: AppContext, role: str | None, cat: str) -> None
     rows = [[ab(label, cb)] for perm, label, cb in links if can(role, perm)]
     if can(role, "settings") and has_settings(cat):
         rows.append([ab("⚙️ تنظیمات", f"adm:ss:{cat}")])
+    if can(role, "settings"):                              # its rarely changed settings, one tap away
+        rows += [[ab(sub_title, f"adm:ss:{sub}")] for sub, (sub_title, sub_back) in SUB_SCREENS.items()
+                 if sub_back == f"adm:c:{cat}"]
     rows.append([ab("🔙 بازگشت", "adm:set")])
     lines = [f"<b>{title}</b>", desc, "", *await summary(ctx, cat)]
     await show(event, "\n".join(lines).strip(), kb(*rows))
@@ -141,9 +144,6 @@ async def settings_screen(event, ctx: AppContext, cat: str) -> None:
             lines.append(f"• {short.split(' ', 1)[1]}: {value_label(ctx, k)} — {help_}")
             cb = f"adm:st:n:{k}" if SETTINGS[k][1] == "num" else f"adm:st:t:{k}"
             rows.append([ab(f"{short}: {value_label(ctx, k)}", cb)])
-    for sub, (sub_title, sub_back) in SUB_SCREENS.items():
-        if sub_back == f"adm:ss:{cat}":
-            rows.append([ab(sub_title, f"adm:ss:{sub}")])
     rows.append([ab("🔙 بازگشت", back)])
     await show(event, "\n".join(lines), kb(*rows))
 

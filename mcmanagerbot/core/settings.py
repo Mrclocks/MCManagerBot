@@ -48,6 +48,7 @@ DEFAULTS: dict[str, Any] = {
     "ai_strong": None,          # ai_models.id: second try when the answer is not found (optional)
     "ai_embed": None,           # ai_models.id: embedding model for semantic search (optional)
     "ai_brief_model": None,     # ai_models.id: writes the project brief (default: strong, then main model)
+    "ai_guide": True,           # answer from the user guide pages alone, when the source has enough of them
     "ai_brief_on": True,        # put the project brief (built once from the whole code) in every prompt
     "ai_brief_extra": {},       # admin addendum to the brief, per source ("_" = global)
     "ai_effort": "low",         # Claude thinking effort for the main / backup model

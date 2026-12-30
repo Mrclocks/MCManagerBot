@@ -385,6 +385,7 @@ async def test_group_answer_is_sent_as_structured_rich_message(h, monkeypatch):
 async def test_tool_calls_of_a_round_run_together_without_duplicates(h, monkeypatch):
     monkeypatch.setattr(brief, "FULL_CODE_TOKENS", docs.SMALL_DOCS_TOKENS)
     hub, _ = await _ready(h, monkeypatch)
+    await h.ctx.settings.set("ai_guide", False)          # (these pages would make a guide)
     for i in range(30):                                   # big enough that retrieval does not send everything
         await h.ctx.ai_db.execute(
             "INSERT INTO ai_sections(path, blob_sha, anchor, title, body, url, tokens) VALUES(?,?,?,?,?,?,?)",
