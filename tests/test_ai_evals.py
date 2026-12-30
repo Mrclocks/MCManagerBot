@@ -3,7 +3,7 @@ from conftest import OWNER
 from test_ai import _mk_anthropic_err
 from test_ai_features import _ready
 
-from mcmanagerbot.ai import evals
+from mcmanagerbot.ai import evals, repo as local_repo
 from mcmanagerbot.ai.answer import parse_answer
 from mcmanagerbot.handlers.admin import ai_ui
 
@@ -80,3 +80,16 @@ def test_model_markers_never_reach_the_member():
     assert parse_answer("جواب\n</think>\nجواب تمیز\nسOURCES: 5, 6") == (True, "جواب تمیز", [5, 6])
     assert parse_answer("جواب\n</think>") == (True, "جواب", [])
     assert parse_answer("در راهنما نیست: **NOT_FOUND**.\nولی شاید…")[0] is False
+
+
+async def test_an_unset_branch_reads_dev_when_the_repo_has_it(h, monkeypatch):
+    answers = {"refs": (0, "abc\trefs/heads/dev\n", ""), "none": (0, "", ""), "down": (128, "", "network")}
+    state = {"key": "refs"}
+
+    async def fake_git(args, **kw):
+        return answers[state["key"]]
+
+    monkeypatch.setattr(local_repo, "_run_git", fake_git)
+    for key, want in (("refs", "dev"), ("none", ""), ("down", "")):
+        state["key"] = key
+        assert await local_repo.auto_branch(h.ctx.config, "acme/x") == want

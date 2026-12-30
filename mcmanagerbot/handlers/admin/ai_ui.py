@@ -785,7 +785,7 @@ async def docs_screen(event, ctx: AppContext, src: str = "") -> None:
     st = docs.get_state(ctx, src)
     repo = (cfg.get("repo") or "").strip()
     site = (cfg.get("site") or "").strip()
-    branch = cfg.get("branch") or "پیش‌فرض ریپو"
+    branch = cfg.get("branch") or "خودکار (dev، اگر باشد)"
     path = cfg.get("path") or "(کل ریپو)"
     url_tpl = cfg.get("url") or "لینک مستقیم گیت‌هاب"
     inc_code = bool(cfg.get("include_code", True))
@@ -1030,7 +1030,7 @@ _KB_PROMPTS = {
     "site": ("ai_kb_site", "🌐 آدرس سایت راهنما را بفرستید، مثلاً <code>https://docs.example.com</code> یا "
                            "<code>https://example.com/docs</code> (یا <code>-</code> برای حذف)\n"
                            "<i>ربات صفحات سایت را از sitemap.xml یا لینک‌های داخلی همان مسیر می‌خواند و بخش‌بندی می‌کند.</i>"),
-    "br": ("ai_kb_branch", "🌿 نام برنچ را بفرستید (یا <code>-</code> برای برنچ پیش‌فرض ریپو):"),
+    "br": ("ai_kb_branch", "🌿 نام برنچ را بفرستید (یا <code>-</code> برای خودکار: <code>dev</code>، اگر ریپو داشته باشد):"),
     "path": ("ai_kb_path", "📁 مسیر پوشه‌ی داکیومنت را بفرستید، مثلاً <code>docs</code> (یا <code>-</code> برای کل ریپو):"),
     "url": ("ai_kb_url", "🔗 الگوی آدرس سایت داکیومنت را بفرستید، مثلاً <code>https://docs.example.com/{path}#{anchor}</code>\n"
                          "(یا <code>-</code> برای لینک مستقیم گیت‌هاب):"),
