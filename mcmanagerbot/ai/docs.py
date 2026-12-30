@@ -832,10 +832,18 @@ async def _index_api(ctx: AppContext, source: str, cfg: dict[str, Any], state: d
     excludes = local_repo.excludes_of(cfg)
     ctx.github.token()
     client = ctx.github.client
+    br_data = None
     if not branch:
-        info = await client.repo(repo)
-        branch = str(info.get("default_branch") or "main")
-    br_data, _ = await client.branch(repo, branch)
+        try:
+            br_data, _ = await client.branch(repo, local_repo.PREFERRED_BRANCH)
+            branch = local_repo.PREFERRED_BRANCH
+        except GitHubError as e:
+            if e.kind != "not_found":
+                raise
+            info = await client.repo(repo)
+            branch = str(info.get("default_branch") or "main")
+    if br_data is None:
+        br_data, _ = await client.branch(repo, branch)
     head_sha = str((br_data.get("commit") or {}).get("sha") or "")
     if not head_sha:
         raise GitHubError("bad", "missing branch commit sha")
@@ -884,13 +892,13 @@ async def _index_repo(ctx: AppContext, source: str, cfg: dict[str, Any], state: 
                     "برای جواب‌های مسلط به کد git را نصب کنید.")
         else:
             token = ctx.github.token() if ctx.github is not None else ""
-            res = await local_repo.sync_local_clone(ctx.config, cfg["repo"].strip(), (cfg.get("branch") or "").strip(),
-                                                    token, source=source)
+            repo, wanted = cfg["repo"].strip(), (cfg.get("branch") or "").strip()
+            wanted = wanted or await local_repo.auto_branch(ctx.config, repo, token, source=source)
+            res = await local_repo.sync_local_clone(ctx.config, repo, wanted, token, source=source)
             if res is not None:
                 head_sha, branch = res
                 return head_sha, await _index_local(ctx, source, cfg, state, head_sha, branch, force=force), ""
-            old = await local_repo.current_head(ctx.config, cfg["repo"].strip(), (cfg.get("branch") or "").strip(),
-                                                source=source)
+            old = await local_repo.current_head(ctx.config, repo, wanted, source=source)
             if old is not None:                         # a passing problem: the copy of the last time still answers
                 writes = await _index_local(ctx, source, cfg, state, *old, force=force)
                 return old[0], writes, ("⚠️ به‌روزرسانی ریپو با git ناموفق بود (دسترسی یا شبکه)؛ فعلاً از آخرین نسخه‌ی "

@@ -209,6 +209,19 @@ def _is_clone_of(target: Path, repo: str, branch: str) -> bool:
         return False
 
 
+PREFERRED_BRANCH = "dev"      # read when no branch is set (a repository without it: its own default branch)
+
+
+async def auto_branch(cfg: Any, repo: str, token: str = "", source: str = "") -> str:
+    """The branch to clone when none is set: PREFERRED_BRANCH if the repository has it, else '' (its default)."""
+    rc, out, _ = await _run_git(["ls-remote", "--heads", f"https://github.com/{repo}.git",
+                                 f"refs/heads/{PREFERRED_BRANCH}"], token=token)
+    if rc == 0:
+        return PREFERRED_BRANCH if out.strip() else ""
+    # could not ask: stay with the branch of the copy already there
+    return PREFERRED_BRANCH if _is_clone_of(repo_dir(cfg, source), repo, PREFERRED_BRANCH) else ""
+
+
 async def current_head(cfg: Any, repo: str, branch: str = "", source: str = "") -> tuple[str, str] | None:
     """`(head_sha, branch)` of the copy already on disk, or None when there is none of this repository and branch."""
     target = repo_dir(cfg, source)

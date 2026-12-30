@@ -140,7 +140,7 @@ NO_MORE_TOOLS = "دیگر SEARCH یا READ_FILE مجاز نیست؛ همین ح�
 
 _READ_FILE_RE = re.compile(r"^\s*[*`]*READ_FILE[*`]*\s*:\s*`?([^\s:`]+)`?(?::(\d+)(?:\s*-\s*(\d+))?)?`?\s*$", re.I | re.M)
 _SEARCH_RE = re.compile(r"^\s*[*`]*SEARCH[*`]*\s*:\s*(.+?)\s*$", re.I | re.M)
-_SOURCES_LINE_RE = re.compile(r"^\s*[*_`]*(?:SOURCES?|منابع|منبع)[*_`]*\s*[:：][*_`]*\s*([^\n]*)$", re.I | re.M)
+_SOURCES_LINE_RE = re.compile(r"^\s*[*_`]*(?:[Sس]OURCES?|منابع|منبع)[*_`]*\s*[:：][*_`]*\s*([^\n]*)$", re.I | re.M)
 _NOT_FOUND_RE = re.compile(r"^\s*[*`]*NOT_FOUND[*`.]*\s*$", re.I)
 
 Progress = Callable[[], Awaitable[None]]
@@ -207,6 +207,8 @@ def parse_answer(raw: str) -> tuple[bool, str, list[int]]:
         secs.extend(int(x) for x in re.findall(r"\d+", sm.group(1)))
     s = _SOURCES_LINE_RE.sub("", s).strip()
     s = "\n".join(ln for ln in s.splitlines() if not _NOT_FOUND_RE.match(ln)).strip()
+    if "NOT_FOUND" in s:                 # the marker inside a sentence: "not found", never shown to a member
+        return False, "", []
     s = re.sub(r"\n{3,}", "\n\n", s)
     return bool(s), s, secs
 
