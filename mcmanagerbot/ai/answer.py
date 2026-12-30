@@ -143,6 +143,8 @@ _SEARCH_RE = re.compile(r"^\s*[*`]*SEARCH[*`]*\s*:\s*(.+?)\s*$", re.I | re.M)
 _SOURCES_LINE_RE = re.compile(r"^\s*[*_`]*(?:[Sس]OURCES?|منابع|منبع)[*_`]*\s*[:：][*_`]*\s*([^\n]*)$", re.I | re.M)
 _NOT_FOUND_RE = re.compile(r"^\s*[*`]*NOT_FOUND[*`.]*\s*$", re.I)
 
+_PERSIAN_RE = re.compile(r"[\u0621-\u06cc]")
+
 Progress = Callable[[], Awaitable[None]]
 
 
@@ -591,6 +593,8 @@ async def answer(
             await budget.notify_fallback(bot, ctx, main_label, label, main_err)
 
         found, ans_text, raw_ids = (False, "", []) if reply.refused else parse_answer(reply.text)
+        if found and _PERSIAN_RE.search(question or "") and not _PERSIAN_RE.search(ans_text):
+            found = False       # ("I can't see the answer..." to a Persian question: a failed reply, not an answer)
         if found and reply.truncated:                 # cut at the length limit: say so instead of ending mid-sentence
             ans_text = ans_text.rstrip() + " …"
         res = AnswerResult(

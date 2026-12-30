@@ -104,3 +104,11 @@ async def test_numbers_typed_on_the_budget_screen_are_saved(h, monkeypatch):
     await h.say("۰.۱ ۰.۵", uid=OWNER)
     row = await h.ctx.db.fetchone("SELECT price_in, price_out FROM ai_models WHERE id=?", (m["id"],))
     assert (row["price_in"], row["price_out"]) == (0.1, 0.5)
+
+
+async def test_an_english_reply_to_a_persian_question_is_not_an_answer(h, monkeypatch):
+    hub, m = await _ready(h, monkeypatch)
+    hub.response_text = "I can't see the answer for this in the guide."
+    res = await evals.answer(h.bot, h.ctx, chat_id=0, user_id=OWNER, question="اکانت تست چطور؟",
+                             model_ids=[m["id"]], use_cache=False, record=False)
+    assert not res.found and not res.text
