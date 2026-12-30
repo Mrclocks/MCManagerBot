@@ -112,10 +112,12 @@ async def test_settings_are_grouped_into_a_screen_per_category(h):
     await h.press("adm:ss:sys", uid=OWNER)
     text = h.screen()[0]
     assert "دسترسی و اعلان‌ها" in text and "محدودیت گفتگوها" in text and "ضداسپم" not in text
-    assert "adm:st:t:maintenance" in callbacks(h) and "adm:c:sys" in callbacks(h) and "adm:ss:adv" in callbacks(h)
-    await h.press("adm:ss:adv", uid=OWNER)                           # rarely changed settings: 🔧 advanced
+    assert "adm:st:t:maintenance" in callbacks(h) and "adm:c:sys" in callbacks(h)
+    await h.press("adm:c:sys", uid=OWNER)
+    assert "adm:ss:adv" in callbacks(h)                              # rarely changed settings: 🔧 advanced
+    await h.press("adm:ss:adv", uid=OWNER)
     assert "پاکسازی خودکار" in h.screen()[0] and "ضداسپم" in h.screen()[0]
-    assert any(b[1] == "adm:ss:sys" and b[0].startswith("🔙") for b in buttons(h))
+    assert any(b[1] == "adm:c:sys" and b[0].startswith("🔙") for b in buttons(h))
     await h.press("adm:st:n:throttle_ms", uid=OWNER)
     assert any(b[1] == "adm:ss:adv" for b in buttons(h))               # cancel returns to the settings screen
     await h.say("500", uid=OWNER)
