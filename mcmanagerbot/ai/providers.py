@@ -514,7 +514,10 @@ CLAUDE_MAX_TOKENS = 8000
 
 def strip_reasoning(text: str) -> str:
     """Remove <think>...</think> reasoning that open models (DeepSeek-R1, Qwen, ...) put before the answer."""
-    return _THINK_RE.sub("", text or "").strip()
+    s = _THINK_RE.sub("", text or "")
+    # a closing tag alone: what is before it was the reasoning (or a first draft of the answer)
+    parts = re.split(r"</think(?:ing)?>", s, flags=re.I)
+    return (parts[-1].strip() or parts[0]).strip()
 
 
 def supports_tools(conn_row) -> bool:

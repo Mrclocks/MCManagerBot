@@ -16,6 +16,7 @@ STOP_AFTER = 3               # this many errors in a row: the service is down, t
 
 def loose(text: str) -> str:
     """«۲۲» = «22», «خوش‌آمد» = «خوش آمد», «تأیید» = «تایید»: the same word for a keyword check."""
+    text = (text or "").replace("<", " ").replace(">", " ")     # an answer is not HTML: `<(curl ..)` must stay
     return ascii_digits(norm(text)).replace(" ", "")
 
 

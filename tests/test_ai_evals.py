@@ -4,6 +4,7 @@ from test_ai import _mk_anthropic_err
 from test_ai_features import _ready
 
 from mcmanagerbot.ai import evals
+from mcmanagerbot.ai.answer import parse_answer
 from mcmanagerbot.handlers.admin import ai_ui
 
 
@@ -68,3 +69,14 @@ async def test_report_is_sent_and_shows_what_was_missing(h, monkeypatch):
     assert not ai_ui._EVAL_RUNNING
     await h.press("adm:ai:ev:report", uid=OWNER)
     assert len(_files(h)) == 2
+
+
+def test_angle_brackets_in_an_answer_are_not_tags():
+    text = "```bash\nbash <(curl -fsSL https://example.com/get.sh)\n```\n> نکته"
+    assert evals.missing_words(text, "get.sh") == []
+
+
+def test_model_markers_never_reach_the_member():
+    assert parse_answer("جواب\n</think>\nجواب تمیز\nسOURCES: 5, 6") == (True, "جواب تمیز", [5, 6])
+    assert parse_answer("جواب\n</think>") == (True, "جواب", [])
+    assert parse_answer("در راهنما نیست: **NOT_FOUND**.\nولی شاید…")[0] is False
