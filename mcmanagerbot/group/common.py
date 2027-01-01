@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ..context import AppContext
+from ..commands import set_for_mod
 from ..core.htmlutil import esc
 from ..core.utils import ascii_digits
 from .store import Groups
@@ -179,6 +180,8 @@ async def set_mod_rights(bot: Bot, chat_id: int, user_id: int, perms) -> None:
         rights[right] = bool(set(needed_by) & set(perms or ())) and await is_admin(bot, chat_id, bot.id, right)
     await bot.promote_chat_member(chat_id, user_id, **rights)
     forget_admins(chat_id, user_id)
+    allowed = None if perms is None else {c for key in perms for c in MOD_PERMS[key][1].split()}
+    await set_for_mod(bot, chat_id, user_id, allowed)      # their "/" menu shows what they may do
 
 
 async def require(msg: Message, right: str | None = None) -> bool:

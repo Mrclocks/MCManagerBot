@@ -10,6 +10,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from ..commands import set_for_mod
 from ..context import AppContext
 from ..core.htmlutil import esc
 from ..services import bans
@@ -320,7 +321,9 @@ async def on_member_update(event: ChatMemberUpdated, ctx: AppContext) -> None:
     actor = event.from_user                             # the owner changed this admin's rights in Telegram itself:
     if actor is not None and actor.id != event.bot.id and \
             "administrator" in (event.old_chat_member.status, event.new_chat_member.status):
-        await groups(ctx).remove_mod(event.chat.id, user.id)      # what Telegram says counts from now on
+        if await groups(ctx).mod_perms(event.chat.id, user.id) is not None:
+            await groups(ctx).remove_mod(event.chat.id, user.id)  # what Telegram says counts from now on
+            await set_for_mod(event.bot, event.chat.id, user.id, None)
     await native_action(event, ctx)
     if was == now:
         return

@@ -109,3 +109,23 @@ async def test_permissions_are_chosen_in_the_panel(h):
     assert not [n for n, _ in h.session.calls if n == "BanChatMember"]
     await h.press(f"{screen}:off", uid=OWNER)
     assert MEMBER not in rights and await groups(h.ctx).mod_perms(GROUP, MEMBER) is None
+
+
+def _menu(h):
+    """The latest "/" list set for one member (None: it was removed)."""
+    for name, d in reversed(h.session.calls):
+        if name in ("SetMyCommands", "DeleteMyCommands") and d["scope"].get("user_id") == MEMBER:
+            return {c["command"] for c in d["commands"]} if name == "SetMyCommands" else None
+    raise AssertionError("no menu was set")
+
+
+async def test_the_menu_shows_only_what_they_may_do(h):
+    await setup_group(h)
+    _telegram(h)
+    await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
+    assert {"ban", "warn", "del", "pin", "rules"} <= _menu(h)
+    assert not {"approve", "lock", "setlog", "teach"} & _menu(h)
+    await h.press(f"adm:gm:{GROUP}:{MEMBER}:approve", uid=OWNER)
+    assert "approve" in _menu(h)
+    await say(h, OWNER, "/demote", reply_to=gmsg(MEMBER, "x"))
+    assert _menu(h) is None
