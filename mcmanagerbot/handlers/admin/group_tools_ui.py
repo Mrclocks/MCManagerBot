@@ -29,7 +29,7 @@ from .inputs import ask, on_input
 router = guard(Router(name="admin-group-tools"), "settings")
 
 PAGE = 8
-OTHER_KEYS = {"locks": "🔐 قفل‌ها", "allowed_links": "🔗 لینک‌های مجاز", "log_chat": "📒 کانال گزارش", "log_title": "📒 نام کانال گزارش",
+OTHER_KEYS = {"mod_default": "⚙️ دسترسی‌های پیش‌فرض مدیران", "locks": "🔐 قفل‌ها", "allowed_links": "🔗 لینک‌های مجاز", "log_chat": "📒 کانال گزارش", "log_title": "📒 نام کانال گزارش",
               **{k: v[0] for k, v in EDITABLE.items()}}
 BOT_KEYS = {"timezone": "🕒 منطقه‌ی زمانی", "groups_open": "👥 افزودن ربات به گروه", "group_rich": "✨ اجازه‌ی پیام ریچ"}
 

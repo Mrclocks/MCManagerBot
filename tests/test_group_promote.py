@@ -306,3 +306,44 @@ async def test_promoting_someone_with_every_permission_off_starts_over(h):
     assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == set()
     await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
     assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == set(common.MOD_DEFAULT)
+
+
+async def test_new_admins_start_with_the_groups_own_defaults(h):
+    await setup_group(h)
+    rights = _telegram(h)
+    await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
+    for key in ("ban", "mute", "pin", "approve"):
+        await h.press(f"adm:gm:{GROUP}:def:{key}", uid=OWNER)
+    chosen = {"warn", "delete", "approve"}
+    assert await common.default_perms(h.ctx, GROUP) == chosen
+    assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == set(common.MOD_DEFAULT)      # the present ones stay
+    await say(h, OWNER, "/demote", reply_to=gmsg(MEMBER, "x"))
+    await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
+    assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == chosen
+    assert set(rights[MEMBER]) == {"can_manage_chat", "can_delete_messages"}
+    await h.press(f"adm:gm:{GROUP}:add", uid=OWNER)
+    await h.say(str(OTHER), uid=OWNER)
+    assert await groups(h.ctx).mod_perms(GROUP, OTHER) == chosen
+
+
+async def test_defaults_keep_one_permission_and_need_the_right_in_the_group(h):
+    await setup_group(h)
+    rights = _telegram(h)
+    await _bot_admin(h, ADMIN)
+    await h.press(f"adm:gm:{GROUP}:def:pin", uid=ADMIN)                 # may not add admins in the group
+    assert await common.default_perms(h.ctx, GROUP) == set(common.MOD_DEFAULT)
+    rights[ADMIN] = dict(can_promote_members=True)
+    common.forget_admins()
+    await h.press(f"adm:gm:{GROUP}:def:approve", uid=ADMIN)             # not theirs to give
+    assert await common.default_perms(h.ctx, GROUP) == set(common.MOD_DEFAULT)
+    for key in common.MOD_DEFAULT:
+        await h.press(f"adm:gm:{GROUP}:def:{key}", uid=OWNER)
+    assert await common.default_perms(h.ctx, GROUP) == {common.MOD_DEFAULT[-1]}
+
+
+async def test_the_history_names_the_defaults_in_persian(h):
+    await setup_group(h)
+    _telegram(h)
+    await h.press(f"adm:gm:{GROUP}:def:pin", uid=OWNER)
+    await h.press(f"adm:gy:{GROUP}", uid=OWNER)
+    assert "دسترسی‌های پیش‌فرض مدیران" in h.screen()[0] and "mod_default" not in h.screen()[0]
