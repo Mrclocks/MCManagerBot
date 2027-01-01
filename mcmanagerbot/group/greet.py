@@ -17,7 +17,7 @@ from ..services.cleaner import Recent
 from .common import (ANON_ADMIN, Target, MUTED, PREFIX, anonymous_admin, bind, command_html, delete, fill, forget_admins, group_permissions,
                      groups,
                      human_duration, is_admin,
-                     log, notice, parse_duration, punish, reply, require, rtl, text)
+                     log, mod_changed, notice, parse_duration, punish, reply, require, rtl, text)
 from .render import Content, deliver, length_problem
 
 router = Router(name="group-greet")
@@ -317,6 +317,9 @@ async def on_member_update(event: ChatMemberUpdated, ctx: AppContext) -> None:
         forget_admins(event.chat.id)                    # promoted / demoted: rights count from now, not in 5 minutes
     if user.id == event.bot.id:
         return
+    if event.from_user is not None and event.from_user.id != event.bot.id and \
+            event.old_chat_member.status == "administrator":
+        await mod_changed(event.bot, event.chat.id, event.old_chat_member, event.new_chat_member)
     await native_action(event, ctx)
     if was == now:
         return

@@ -634,6 +634,18 @@ MIGRATIONS: list[str] = [
         ('❌ غیر مرتبط با پروژه های کلاک', 'غیر مرتبط با پروژه های کلاک', 'rejected', 10),
         ('✅ مشکل حل شد', 'مشکل حل شد', 'solved', 20);
     """,
+    # ---- 25: group admins with limited rights, made with /promote -------------------------------------------------
+    """
+    CREATE TABLE group_mods (
+        chat_id   INTEGER NOT NULL,
+        user_id   INTEGER NOT NULL,
+        name      TEXT NOT NULL DEFAULT '',
+        perms     TEXT NOT NULL,                  -- what they may do (MOD_PERMS), comma separated
+        by_id     INTEGER,
+        ts        INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, user_id)
+    );
+    """,
 ]
 
 # Schema for the separate rebuildable AI documentation/code search cache (`ai_index.db`), kept outside the main bot DB

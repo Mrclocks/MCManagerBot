@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ..context import AppContext
+from ..commands import set_for_mod
 from ..core.htmlutil import esc
 from ..core.utils import ascii_digits
 from .store import Groups
@@ -127,9 +128,155 @@ async def notice(msg: Message, body: str) -> None:
         await ctx.cleaner.track(msg.chat.id, sent.message_id, "notice", 60)
 
 
+# ---- limited admins (/promote) ---------------------------------------------------------------------------
+# Telegram has one right for muting and for /approve, /setflood...: what a limited admin may do is decided here and
+# chosen per person in the panel (👥 گروه ← 🛡 مدیران محدود). key -> (label, the commands it opens)
+MOD_PERMS: dict[str, tuple[str, str]] = {
+    "ban": ("🚫 بن و اخراج", "ban dban sban tban unban kick dkick skick"),
+    "mute": ("🔇 میوت", "mute dmute smute tmute unmute"),
+    "warn": ("⚠️ اخطار", "warn dwarn swarn unwarn rmwarn resetwarns resetwarn"),
+    "delete": ("🗑 حذف پیام", "del purge"),
+    "pin": ("📌 سنجاق", "pin unpin"),
+    "approve": ("✅ مورد اعتماد", "approve unapprove disapprove"),
+    "locks": ("🔐 قفل و کلمات ممنوع", "lock unlock allowlink addallowlink rmallowlink unallowlink addblocklist "
+                                      "addblacklist rmblocklist unblocklist rmblacklist"),
+    "protect": ("🌊 فلود، اخطار و کپچا", "setflood flood setfloodmode floodmode setwarnlimit warnlimit setwarnmode "
+                                         "warnmode blocklistmode blacklistmode captcha"),
+    "texts": ("✏️ خوش‌آمد، قوانین و پاسخ سریع", "welcome setwelcome resetwelcome goodbye setgoodbye cleanwelcome "
+                                               "cleanservice setrules clearrules resetrules save filter clear stop "
+                                               "unfilter"),
+    "teach": ("🧠 آموزش به هوش مصنوعی", "teach"),
+}
+NOTHING_TO_GIVE = "⛔️ فقط دسترسی‌هایی را می‌توانید بدهید که خودتان در تلگرام دارید؛ شما هیچ‌کدام را ندارید."
+MOD_DEFAULT = ("ban", "mute", "warn", "delete", "pin")
+# the Telegram rights a limited admin gets for those: right -> the permissions that need it. Never "change info" or
+# "add admins": having one of them means the owner gave more in Telegram itself
+MOD_RIGHTS = {"can_restrict_members": ("ban", "mute"), "can_delete_messages": ("delete",), "can_pin_messages": ("pin",)}
+# what an ordinary admin needs in Telegram for each permission: nobody gives with /promote what they do not have
+MOD_NEEDS = {"ban": ("can_restrict_members",), "mute": ("can_restrict_members",), "warn": ("can_restrict_members",),
+             "delete": ("can_delete_messages",), "pin": ("can_pin_messages",), "approve": ("can_restrict_members",),
+             "locks": ("can_delete_messages",), "protect": ("can_restrict_members", "can_change_info"),
+             "texts": ("can_change_info",), "teach": ()}
+
+
+async def limited_perms(bot: Bot, chat_id: int, user_id: int) -> set[str] | None:
+    """The permissions of someone made an admin with /promote (and not given more in Telegram since); else None."""
+    if not _CTX:
+        return None
+    perms = await groups(_CTX[0]).mod_perms(chat_id, user_id)
+    if perms is None:
+        return None
+    m = await member(bot, chat_id, user_id)
+    if not _has(m, None) or _has(m, "can_change_info") or _has(m, "can_promote_members"):
+        return None
+    return perms
+
+
+async def may(bot: Bot, chat_id: int, user_id: int, right: str, perm: str) -> bool:
+    """An admin may do this: a limited one by their permissions, any other by their Telegram right."""
+    perms = await limited_perms(bot, chat_id, user_id)
+    return perm in perms if perms is not None else await is_admin(bot, chat_id, user_id, right)
+
+
+async def grantable(bot: Bot, chat_id: int, by_id: int, perms) -> set[str]:
+    """Those of `perms` that this admin has themselves, so may give to someone else."""
+    m = await member(bot, chat_id, by_id)
+    return {p for p in perms if all(_has(m, right) for right in MOD_NEEDS[p])}
+
+
+async def set_mod_rights(bot: Bot, chat_id: int, user_id: int, perms) -> None:
+    """Give a limited admin the Telegram rights their permissions need (only what the bot has itself); None: no longer
+    an admin. Raises TelegramAPIError when Telegram refuses."""
+    rights = {"can_manage_chat": perms is not None}
+    for right, needed_by in MOD_RIGHTS.items():
+        rights[right] = bool(set(needed_by) & set(perms or ())) and await is_admin(bot, chat_id, bot.id, right)
+    await bot.promote_chat_member(chat_id, user_id, **rights)
+    forget_admins(chat_id, user_id)
+    await set_mod_menu(bot, chat_id, user_id, perms)
+
+
+async def set_mod_menu(bot: Bot, chat_id: int, user_id: int, perms) -> None:
+    """A limited admin's "/" menu shows what they may do; None: their own menu is removed."""
+    allowed = None if perms is None else {c for key in perms for c in MOD_PERMS[key][1].split()}
+    await set_for_mod(bot, chat_id, user_id, allowed)
+
+
+async def make_mod(bot: Bot, ctx: "AppContext", chat_id: int, user_id: int, name: str, by_id: int, *,
+                   everything: bool = False) -> set[str] | None:
+    """/promote or the panel: a limited admin, with the default permissions (made one again: those they had).
+    `everything`: the bot's owner, who is not held to their own rights in the group. Returns the permissions: empty when
+    `by_id` has none to give, None when they are an ordinary admin already. Raises TelegramAPIError."""
+    forget_admins(chat_id, user_id)                               # their rights as they are now
+    perms = await groups(ctx).mod_perms(chat_id, user_id)
+    already = await is_admin(bot, chat_id, user_id)
+    if perms is None and already:
+        return None
+    fresh = not already or not perms                              # (every permission switched off: starts over)
+    perms = perms or set(MOD_DEFAULT)
+    if fresh:
+        if not everything:                                        # never more than the giver has themselves
+            perms = await grantable(bot, chat_id, by_id, perms)
+        if not perms:
+            return perms
+    await set_mod_rights(bot, chat_id, user_id, perms)
+    await groups(ctx).set_mod(chat_id, user_id, name, perms, by_id)
+    return perms
+
+
+async def end_mod(bot: Bot, chat_id: int, user_id: int) -> None:
+    """/demote or the panel: no longer an admin. Raises TelegramAPIError when Telegram refuses, unless it also says they
+    are no admin (someone who left, or whom the owner already removed, is only taken off the list). When that cannot be
+    asked either (network...) the record stays: without it an admin would not be limited any more."""
+    try:
+        await set_mod_rights(bot, chat_id, user_id, None)
+    except TelegramAPIError as refused:
+        forget_admins(chat_id, user_id)
+        try:
+            still = _has(await bot.get_chat_member(chat_id, user_id), None)
+        except TelegramBadRequest as e:
+            still = not any(s in e.message.lower() for s in ("user not found", "member not found", "participant"))
+        except TelegramAPIError:
+            still = True
+        if still:
+            raise refused
+        await set_mod_menu(bot, chat_id, user_id, None)
+    await groups(_CTX[0]).remove_mod(chat_id, user_id)
+
+
+async def mod_changed(bot: Bot, chat_id: int, old, new) -> None:
+    """The owner changed a limited admin in Telegram itself. No longer an admin, or given "change info" / "add admins":
+    not limited any more. A right taken away takes the matching permissions with it. Anything else (a title...) changes
+    nothing: dropping the record there would hand them every command their Telegram rights cover."""
+    user_id = new.user.id
+    perms = await groups(_CTX[0]).mod_perms(chat_id, user_id)
+    if perms is None:
+        return
+    if new.status != "administrator" or _has(new, "can_change_info") or _has(new, "can_promote_members"):
+        await groups(_CTX[0]).remove_mod(chat_id, user_id)
+        await set_mod_menu(bot, chat_id, user_id, None)
+        return
+    lost = {p for right, needed_by in MOD_RIGHTS.items()
+            if _has(old, right) and not _has(new, right) for p in needed_by}
+    if "mute" in lost:                               # enough warnings ban: without that right, no /warn either
+        lost.add("warn")
+    if perms & lost:
+        await groups(_CTX[0]).set_mod(chat_id, user_id, new.user.full_name, perms - lost, None)
+        await set_mod_menu(bot, chat_id, user_id, perms - lost)
+
+
 async def require(msg: Message, right: str | None = None) -> bool:
-    """The command may only be used by a group admin (with this right). Tells the sender if not."""
-    if await sender_is_admin(msg, right):
+    """The command may only be used by a group admin (with this right; a limited admin: with this permission). Tells
+    the sender if not."""
+    perms = None
+    if right and msg.from_user and msg.sender_chat is None:
+        perms = await limited_perms(msg.bot, msg.chat.id, msg.from_user.id)
+    if perms is not None:
+        found = _CMD.match(msg.text or msg.caption or "")
+        name = found.group(1).lower() if found else ""
+        if not any(name in commands.split() for key, (_, commands) in MOD_PERMS.items() if key in perms):
+            await notice(msg, text("g_limited"))
+            return False
+    if perms is not None or await sender_is_admin(msg, right):
         if right and not await is_admin(msg.bot, msg.chat.id, msg.bot.id, right):
             await notice(msg, text("g_bot_right", right=RIGHTS_FA.get(right, right)))
             return False

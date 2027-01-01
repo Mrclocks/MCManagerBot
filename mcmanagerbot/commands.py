@@ -6,7 +6,8 @@ import logging
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (BotCommand, BotCommandScopeAllChatAdministrators, BotCommandScopeAllGroupChats,
-                           BotCommandScopeAllPrivateChats, BotCommandScopeChat, BotCommandScopeDefault,
+                           BotCommandScopeAllPrivateChats, BotCommandScopeChat, BotCommandScopeChatMember,
+                           BotCommandScopeDefault,
                            MenuButtonCommands)
 
 log = logging.getLogger("mcmanagerbot.commands")
@@ -39,6 +40,8 @@ GROUP_ADMIN_FA = {
     "tmute": "⏳ بی‌صدا موقت، مثلاً 2h",
     "unmute": "🔊 رفع بی‌صدایی",
     "kick": "👢 اخراج",
+    "promote": "🛡 مدیر کردن با دسترسی محدود (ریپلای)",
+    "demote": "♻️ برداشتن مدیریت (ریپلای)",
     "warn": "⚠️ اخطار",
     "unwarn": "↩️ حذف آخرین اخطار",
     "del": "🗑 حذف پیام (ریپلای)",
@@ -53,6 +56,21 @@ GROUP_ADMIN_FA = {
     "copysettings": "📋 کپی تنظیمات از گروه دیگر (آیدی)",
     **GROUP_FA,
 }
+# in a limited admin's menu when their permissions open them (not in the ordinary admins' list)
+GROUP_MOD_FA = {
+    "unpin": "📌 برداشتن سنجاق",
+    "addblocklist": "🔞 افزودن کلمه‌ی ممنوع",
+    "rmblocklist": "🔞 حذف کلمه‌ی ممنوع",
+    "allowlink": "🔗 لینک مجاز",
+    "setflood": "🌊 تنظیم ضد فلود",
+    "captcha": "🤖 کپچا (on / off)",
+    "setwarnlimit": "⚠️ سقف اخطار",
+    "setwelcome": "👋 متن خوش‌آمد",
+    "setrules": "📜 متن قوانین",
+    "save": "⚡️ ساخت پاسخ سریع (#نام)",
+    "filter": "⚡️ ساخت پاسخ خودکار برای کلمه",
+    "teach": "🧠 تصحیح جواب هوش مصنوعی (ریپلای)",
+}
 ADMIN_FA = {"admin": "🛠 پنل مدیریت (پیام‌ها، پرداخت‌ها، تنظیمات)", "inbox": "📥 صندوق گفتگوها و پرداخت‌های منتظر"}
 
 
@@ -66,6 +84,21 @@ def user_commands() -> list[BotCommand]:
 
 def admin_commands() -> list[BotCommand]:
     return _cmds({**COMMANDS_FA, **ADMIN_FA})
+
+
+async def set_for_mod(bot: Bot, chat_id: int, user_id: int, allowed: set[str] | None) -> None:
+    """A limited admin's own "/" list in that group: only the commands in `allowed`, besides what every member has.
+    None: their own list is removed (what the group shows its admins / members applies again)."""
+    scope = BotCommandScopeChatMember(chat_id=chat_id, user_id=user_id)
+    try:
+        if allowed is None:
+            await bot.delete_my_commands(scope=scope)
+            return
+        table = {**GROUP_ADMIN_FA, **GROUP_MOD_FA}
+        table = {name: d for name, d in table.items() if name in allowed or name in GROUP_FA or name == "settings"}
+        await bot.set_my_commands(_cmds(table), scope=scope)
+    except TelegramAPIError as e:      # only the menu: the permissions themselves are checked at each command
+        log.warning("cannot set the commands of %s in %s: %s", user_id, chat_id, e)
 
 
 async def apply_defaults(bot: Bot) -> None:
