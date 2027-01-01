@@ -46,6 +46,7 @@ DEFAULT_CONF: dict[str, Any] = {
     "allowed_links": [],          # links / domains / @channels a link lock lets through
     "newbie_time": 0,             # seconds a newcomer may only send plain text; 0 = off
     "clean_commands": 0,          # seconds after which commands and the bot's answers to them are removed; 0 = keep
+    "mod_default": ["ban", "delete", "mute", "pin", "warn"],      # what a new limited admin may do (MOD_PERMS)
     "last_error": "",             # the latest message the bot could not send in this group (shown in the panel)
     "log_chat": None,             # channel / group the moderation log is written to (modlog.py); None = no log
     "log_title": "",              # its title when it was set (for the panel)
@@ -159,7 +160,7 @@ class Groups:
         self.changed(chat_id)
 
     # settings that belong to one group only and are never copied to another
-    OWN_KEYS = ("last_error", "last_welcome", "log_chat", "log_title")
+    OWN_KEYS = ("last_error", "last_welcome", "log_chat", "log_title", "mod_default")
 
     async def copy_settings(self, src: int, dst: int) -> int:
         """Give group `dst` the settings of group `src`: every setting (texts, locks, captcha, warnings, flood, allowed

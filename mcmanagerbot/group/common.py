@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 from ..commands import set_for_mod
 from ..core.htmlutil import esc
 from ..core.utils import ascii_digits
-from .store import Groups
+from .store import DEFAULT_CONF, Groups
 
 log = logging.getLogger("mcmanagerbot.group")
 
@@ -148,7 +148,7 @@ MOD_PERMS: dict[str, tuple[str, str]] = {
     "teach": ("🧠 آموزش به هوش مصنوعی", "teach"),
 }
 NOTHING_TO_GIVE = "⛔️ فقط دسترسی‌هایی را می‌توانید بدهید که خودتان در تلگرام دارید؛ شما هیچ‌کدام را ندارید."
-MOD_DEFAULT = ("ban", "mute", "warn", "delete", "pin")
+MOD_DEFAULT = tuple(DEFAULT_CONF["mod_default"])               # until the group chooses its own in the panel
 # the Telegram rights a limited admin gets for those: right -> the permissions that need it. Never "change info" or
 # "add admins": having one of them means the owner gave more in Telegram itself
 MOD_RIGHTS = {"can_restrict_members": ("ban", "mute"), "can_delete_messages": ("delete",), "can_pin_messages": ("pin",)}
@@ -201,9 +201,14 @@ async def set_mod_menu(bot: Bot, chat_id: int, user_id: int, perms) -> None:
     await set_for_mod(bot, chat_id, user_id, allowed)
 
 
+async def default_perms(ctx: "AppContext", chat_id: int) -> set[str]:
+    """What someone made a limited admin in this group may do at first."""
+    return set(await groups(ctx).get(chat_id, "mod_default")) & MOD_PERMS.keys() or set(MOD_DEFAULT)
+
+
 async def make_mod(bot: Bot, ctx: "AppContext", chat_id: int, user_id: int, name: str, by_id: int, *,
                    everything: bool = False) -> set[str] | None:
-    """/promote or the panel: a limited admin, with the default permissions (made one again: those they had).
+    """/promote or the panel: a limited admin, with the group's default permissions (made one again: those they had).
     `everything`: the bot's owner, who is not held to their own rights in the group. Returns the permissions: empty when
     `by_id` has none to give, None when they are an ordinary admin already. Raises TelegramAPIError."""
     forget_admins(chat_id, user_id)                               # their rights as they are now
@@ -212,7 +217,7 @@ async def make_mod(bot: Bot, ctx: "AppContext", chat_id: int, user_id: int, name
     if perms is None and already:
         return None
     fresh = not already or not perms                              # (every permission switched off: starts over)
-    perms = perms or set(MOD_DEFAULT)
+    perms = perms or await default_perms(ctx, chat_id)
     if fresh:
         if not everything:                                        # never more than the giver has themselves
             perms = await grantable(bot, chat_id, by_id, perms)

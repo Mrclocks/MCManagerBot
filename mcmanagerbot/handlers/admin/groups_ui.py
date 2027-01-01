@@ -14,7 +14,7 @@ from ...context import AppContext
 from ...core.htmlutil import esc, join_fit, normalize_vars, preview, typed_html, unknown_vars, var_lines
 from ...core.utils import ascii_digits, tag
 from ...group.render import length_problem
-from ...group.common import (BASIC_HINT, MOD_PERMS, NOTHING_TO_GIVE, RIGHTS_FA, Target, end_mod, grantable, groups,
+from ...group.common import (BASIC_HINT, MOD_PERMS, NOTHING_TO_GIVE, RIGHTS_FA, Target, default_perms, end_mod, grantable, groups,
                              human_duration, is_admin, is_basic, make_mod, parse_duration, set_mod_rights, telegram_error)
 from ...group.content import add_words, remove_words, split_words
 from ...group.modlog import modlog
@@ -644,6 +644,13 @@ async def may_manage(bot, ctx: AppContext, cid: int, uid: int) -> bool:
     return await ctx.role_of(uid) == "owner" or await is_admin(bot, cid, uid, "can_promote_members")
 
 
+NOT_YOURS = "⛔️ این دسترسی را خودتان در گروه ندارید."
+
+
+async def _may_give(cb: CallbackQuery, ctx: AppContext, cid: int, key: str) -> bool:
+    return await ctx.role_of(cb.from_user.id) == "owner" or bool(await grantable(cb.bot, cid, cb.from_user.id, {key}))
+
+
 async def other_admins(bot, cid: int, limited: set[int]) -> list[str]:
     """Lines for the admins made in Telegram itself: shown, but the bot can't change what they may do."""
     try:
@@ -667,11 +674,27 @@ async def mods_screen(event, ctx: AppContext, cid: int) -> None:
     people = await groups(ctx).mods(cid)
     rows = [[ab(f"🛡 {p['name'] or p['user_id']}", f"adm:gm:{cid}:{p['user_id']}")] for p in people]
     rows = paged(rows, f"adm:gm:{cid}", stay=True)
-    rows += [[ab("➕ افزودن مدیر", f"adm:gm:{cid}:add")], [ab("🔙 بازگشت", f"adm:g:{cid}")]]
+    rows += [[ab("➕ افزودن مدیر", f"adm:gm:{cid}:add"), ab("⚙️ دسترسی‌های پیش‌فرض", f"adm:gm:{cid}:def")],
+             [ab("🔙 بازگشت", f"adm:g:{cid}")]]
     lines = ["🛡 <b>مدیران محدود</b>",
              "در گروه: ریپلای روی پیام شخص و <code>/promote</code> · برداشتن: <code>/demote</code>", "",
              "برای تعیین دسترسی‌ها روی هر نفر بزنید." if people else "<i>(هنوز کسی نیست)</i>"]
     await show(event, join_fit(lines + await other_admins(event.bot, cid, {p["user_id"] for p in people})), kb(*rows))
+
+
+def perm_rows(perms: set[str], cb: str) -> list[list]:
+    """A switch for each permission, two in a row."""
+    switches = [ab(f"{'✅' if key in perms else '❌'} {label}", f"{cb}:{key}") for key, (label, _) in MOD_PERMS.items()]
+    return [switches[i:i + 2] for i in range(0, len(switches), 2)]
+
+
+async def default_screen(event, ctx: AppContext, cid: int) -> None:
+    rows = perm_rows(await default_perms(ctx, cid), f"adm:gm:{cid}:def")
+    await show(event, "⚙️ <b>دسترسی‌های پیش‌فرض مدیران</b>\n"
+                      "هر کس از این به بعد با <code>/promote</code> یا «➕ افزودن مدیر» مدیر این گروه شود، همین دسترسی‌ها "
+                      "را می‌گیرد. بعداً می‌توانید دسترسی هر نفر را جدا تغییر دهید.\n\n"
+                      "<i>مدیران فعلی تغییری نمی‌کنند. غیر از مالک ربات، هر کس فقط دسترسی‌هایی را می‌دهد که خودش در گروه "
+                      "دارد.</i>", kb(*rows, [ab("🔙 بازگشت", f"adm:gm:{cid}")]))
 
 
 async def mod_screen(event, ctx: AppContext, cid: int, uid: int) -> None:
@@ -679,9 +702,7 @@ async def mod_screen(event, ctx: AppContext, cid: int, uid: int) -> None:
     if perms is None:
         return await mods_screen(event, ctx, cid)
     name = next((p["name"] for p in await groups(ctx).mods(cid) if p["user_id"] == uid), "") or uid
-    buttons_ = [ab(f"{'✅' if key in perms else '❌'} {label}", f"adm:gm:{cid}:{uid}:{key}")
-                for key, (label, _) in MOD_PERMS.items()]
-    rows = [buttons_[i:i + 2] for i in range(0, len(buttons_), 2)]
+    rows = perm_rows(perms, f"adm:gm:{cid}:{uid}")
     rows += [[ab("🗑 برداشتن از مدیریت", f"adm:gm:{cid}:{uid}:off", "danger")], [ab("🔙 بازگشت", f"adm:gm:{cid}")]]
     await show(event, f"🛡 <b>{esc(name)}</b> (<code>{uid}</code>)\nبرای روشن و خاموش کردن هر دسترسی روی آن بزنید.\n\n"
                       "<i>«بن» و «میوت» در تلگرام یک دسترسی‌اند (محدود کردن اعضا): با هر کدام، شخص می‌تواند هر دو کار "
@@ -689,7 +710,7 @@ async def mod_screen(event, ctx: AppContext, cid: int, uid: int) -> None:
                kb(*rows))
 
 
-@router.callback_query(F.data.regexp(r"^adm:gm:-?\d+(:add|:\d+(:\w+)?)?$"))
+@router.callback_query(F.data.regexp(r"^adm:gm:-?\d+(:add|:(\d+|def)(:\w+)?)?$"))
 async def cb_mods(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     parts = cb.data.split(":")
     cid = int(parts[2])
@@ -704,14 +725,24 @@ async def cb_mods(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None
         return await ask(cb, state, "gr_mod", "🛡 آیدی عددی یا @یوزرنیم عضوی را که باید مدیر شود بفرستید.\n"
                          "<i>شخص باید عضو گروه باشد. یوزرنیم فقط برای کسی پیدا می‌شود که ربات قبلاً دیده باشد.</i>",
                          f"adm:gm:{cid}", cid=cid)
-    uid = int(parts[3])
     key = parts[4] if len(parts) > 4 else ""
+    if parts[3] == "def":
+        async with _mods_lock:
+            perms = await default_perms(ctx, cid)
+            if key in MOD_PERMS:
+                if key not in perms and not await _may_give(cb, ctx, cid, key):
+                    return await cb.answer(NOT_YOURS, show_alert=True)
+                if perms == {key}:
+                    return await cb.answer("⚠️ حداقل یک دسترسی باید روشن بماند.", show_alert=True)
+                await groups(ctx).set(cid, mod_default=sorted(perms ^ {key}))
+                await ctx.audit(cb.from_user.id, "group_setting", f"{cid} mod_default {key}")
+        return await default_screen(cb, ctx, cid)
+    uid = int(parts[3])
     async with _mods_lock:                           # two quick taps must not undo each other
         perms = await groups(ctx).mod_perms(cid, uid)
         if perms is not None and key in MOD_PERMS and key not in perms and \
-                await ctx.role_of(cb.from_user.id) != "owner" and \
-                not await grantable(cb.bot, cid, cb.from_user.id, {key}):
-            return await cb.answer("⛔️ این دسترسی را خودتان در گروه ندارید.", show_alert=True)
+                not await _may_give(cb, ctx, cid, key):
+            return await cb.answer(NOT_YOURS, show_alert=True)
         if perms is not None and (key == "off" or key in MOD_PERMS):
             try:
                 if key == "off":
