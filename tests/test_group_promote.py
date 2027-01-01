@@ -4,11 +4,12 @@ from __future__ import annotations
 import itertools
 from datetime import datetime
 
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.types import (Chat, ChatMemberAdministrator, ChatMemberMember, ChatMemberOwner, ChatMemberUpdated,
                            Update, User)
 
 from conftest import OWNER
+from mcmanagerbot.group import common
 from mcmanagerbot.group.common import groups
 from test_groups import ADMIN, GROUP, MEMBER, _fresh, gmsg, say, sent_texts, setup_group  # noqa: F401
 
@@ -94,7 +95,6 @@ async def test_more_rights_given_in_telegram_lift_the_limit(h):
     rights = _telegram(h)
     await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
     rights[MEMBER]["can_change_info"] = True
-    from mcmanagerbot.group import common
     common.forget_admins()
     await say(h, MEMBER, "/approve", reply_to=gmsg(OTHER, "x"))
     assert OTHER in await _approved(h)
@@ -185,3 +185,56 @@ async def test_someone_already_removed_can_be_taken_off_the_list(h):
     h.session.make_request = make_request
     await h.press(f"adm:gm:{GROUP}:{MEMBER}:off", uid=OWNER)
     assert await groups(h.ctx).mod_perms(GROUP, MEMBER) is None
+
+
+async def test_nobody_gives_rights_they_do_not_have(h):
+    await setup_group(h)
+    rights = _telegram(h)
+    rights[ADMIN] = dict(can_promote_members=True)
+    await say(h, ADMIN, "/promote", reply_to=gmsg(MEMBER, "x"))
+    assert not _promotions(h) and await groups(h.ctx).mod_perms(GROUP, MEMBER) is None
+    rights[ADMIN] = dict(can_promote_members=True, can_delete_messages=True)
+    common.forget_admins()
+    await say(h, ADMIN, "/promote", reply_to=gmsg(MEMBER, "x"))
+    assert set(rights[MEMBER]) == {"can_manage_chat", "can_delete_messages"}
+    assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == {"delete"}
+
+
+async def test_promoting_again_does_not_bring_back_more_than_the_sender_has(h):
+    await setup_group(h)
+    rights = _telegram(h)
+    await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
+    rights.pop(MEMBER)                              # removed without the bot hearing of it: the record is still there
+    rights[ADMIN] = dict(can_promote_members=True, can_pin_messages=True)
+    common.forget_admins()
+    await say(h, ADMIN, "/promote", reply_to=gmsg(MEMBER, "x"))
+    assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == {"pin"}
+
+
+async def test_a_network_failure_never_lifts_the_limit(h):
+    await setup_group(h)
+    rights = _telegram(h)
+    await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
+    original, down = h.session.make_request, True
+
+    async def make_request(bot, method, timeout=None):
+        name = type(method).__name__
+        if down and (name == "PromoteChatMember" or name == "GetChatMember" and method.user_id == MEMBER):
+            raise TelegramNetworkError(method, "timeout")
+        return await original(bot, method, timeout)
+
+    h.session.make_request = make_request
+    await h.press(f"adm:gm:{GROUP}:{MEMBER}:off", uid=OWNER)
+    down = False
+    assert MEMBER in rights and await groups(h.ctx).mod_perms(GROUP, MEMBER) is not None
+    await say(h, MEMBER, "/approve", reply_to=gmsg(OTHER, "x"))
+    assert not await _approved(h)
+
+
+async def test_losing_the_restrict_right_takes_warn_too(h):
+    await setup_group(h)
+    _telegram(h)
+    await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
+    await _owner_edits(h, _admin(can_restrict_members=True, can_delete_messages=True, can_pin_messages=True),
+                       _admin(can_delete_messages=True, can_pin_messages=True))
+    assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == {"delete", "pin"}

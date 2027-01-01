@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from ..context import AppContext
 from ..core.htmlutil import esc, plain
-from .common import (ANON_ADMIN, BASIC_HINT, MOD_DEFAULT, MOD_PERMS, MODE_FA, PREFIX, delete, end_mod, forget_admins, may, set_mod_rights, is_basic, group_permissions, groups, human_duration, is_admin, notice,
+from .common import (ANON_ADMIN, BASIC_HINT, MOD_DEFAULT, MOD_PERMS, MODE_FA, PREFIX, delete, end_mod, forget_admins, grantable, may, set_mod_rights, is_basic, group_permissions, groups, human_duration, is_admin, notice,
                      parse_duration, protected, punish, reply, reply_list, require, target, telegram_error, text, Target)
 from .modlog import by_of, modlog
 from .texts import ACTION, html
@@ -483,10 +483,16 @@ async def cmd_promote(msg: Message, ctx: AppContext, command: CommandObject) -> 
     if t is None:
         return
     perms = await groups(ctx).mod_perms(msg.chat.id, t.id)
-    if perms is None and await is_admin(msg.bot, msg.chat.id, t.id):
+    already = await is_admin(msg.bot, msg.chat.id, t.id)
+    if perms is None and already:
         await notice(msg, f"ℹ️ کاربر {t.handle} از قبل مدیر است؛ دسترسی او تغییری نکرد.")
         return
     perms = set(MOD_DEFAULT) if perms is None else perms          # promoted again: their chosen permissions stay
+    if not already:                                               # never more than the sender has themselves
+        perms = await grantable(msg.bot, msg.chat.id, msg.from_user.id, perms)
+        if not perms:
+            await notice(msg, "⛔️ فقط دسترسی‌هایی را می‌توانید بدهید که خودتان در تلگرام دارید؛ شما هیچ‌کدام را ندارید.")
+            return
     try:
         await set_mod_rights(msg.bot, msg.chat.id, t.id, perms)
     except TelegramAPIError as e:
