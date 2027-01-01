@@ -30,6 +30,7 @@ ACTIONS = {
     "warn": "⚠️ اخطار", "warn_limit": "⛔️ سقف اخطار", "unwarn": "↩️ حذف اخطار", "resetwarns": "♻️ پاک شدن اخطارها",
     "flood": "🌊 فلود", "blocklist": "🔞 کلمه‌ی ممنوع", "captcha": "🤖 کپچا", "purge": "🧹 پاک‌سازی پیام‌ها",
     "gban": "🌐 مسدود سراسری", "pin": "📌 سنجاق",
+    "promote": "🛡 مدیر شدن", "demote": "♻️ برداشتن مدیریت",
 }
 FAIL_PAUSE = 600                     # seconds a log chat that refused a message is left alone
 MAX_WAIT = 30                        # the longest pause Telegram may ask for before an entry is given up

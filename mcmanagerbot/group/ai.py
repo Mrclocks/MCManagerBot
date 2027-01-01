@@ -19,7 +19,7 @@ from ..ai import budget, docs
 from ..ai.answer import AnswerResult, answer, set_log_message
 from ..context import AppContext
 from ..services.cleaner import Recent
-from .common import PREFIX, groups, notice, sender_is_admin
+from .common import PREFIX, groups, limited_perms, notice, sender_is_admin
 from . import ai_format
 from .render import Btn, Content, deliver
 
@@ -302,6 +302,10 @@ async def cmd_teach(msg: Message, ctx: AppContext, command: CommandObject) -> No
     """Reply to an AI answer (or to a question) with `/teach the right answer`: saved as a note the AI uses first."""
     if not await sender_is_admin(msg):
         return
+    if msg.from_user and msg.sender_chat is None:
+        perms = await limited_perms(msg.bot, msg.chat.id, msg.from_user.id)
+        if perms is not None and "teach" not in perms:
+            return
     text = (command.args or "").strip()
     r = msg.reply_to_message
     if r is None or not text:

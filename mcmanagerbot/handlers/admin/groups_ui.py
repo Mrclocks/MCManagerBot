@@ -12,7 +12,7 @@ from ...context import AppContext
 from ...core.htmlutil import esc, join_fit, normalize_vars, preview, typed_html, unknown_vars, var_lines
 from ...core.utils import ascii_digits, tag
 from ...group.render import length_problem
-from ...group.common import BASIC_HINT, RIGHTS_FA, groups, is_basic, human_duration, parse_duration
+from ...group.common import BASIC_HINT, MOD_PERMS, RIGHTS_FA, set_mod_rights, groups, is_basic, human_duration, parse_duration
 from ...group.content import add_words, remove_words, split_words
 from ...group.protect import FLOOD_MIN, FLOOD_WINDOW, LOCKS, MEDIA_LOCKS, clean_allowed
 from ...group.store import DEFAULT_BLOCKLIST, DEFAULT_CONF
@@ -238,6 +238,7 @@ async def group_screen(event, ctx: AppContext, cid: int) -> None:
     own = await ctx.db.scalar("SELECT COUNT(*) FROM group_replies WHERE chat_id=?", (cid,), 0)
     trusted = await ctx.db.scalar("SELECT COUNT(*) FROM group_approved WHERE chat_id=?", (cid,), 0)
     github = await ctx.db.scalar("SELECT COUNT(*) FROM gh_subs WHERE chat_id=?", (cid,), 0)
+    mods = await ctx.db.scalar("SELECT COUNT(*) FROM group_mods WHERE chat_id=?", (cid,), 0)
     flood = f"{conf['flood_limit']} پیام" if conf["flood_limit"] else "خاموش"
     lines = [f"👥 <b>{esc(g['title'] or cid)}</b>", f"🆔 <code>{cid}</code>",
              await rights_line(event.bot, cid) if g["active"] else "⚪️ ربات الان در این گروه نیست.", "",
@@ -256,7 +257,8 @@ async def group_screen(event, ctx: AppContext, cid: int) -> None:
             [ab(f"✅ مورد اعتماد ({trusted})", f"adm:ga:{cid}"), ab("🎨 نمایش پیام‌ها", f"{b}:d")],
             [ab(f"🐙 گیت‌هاب ({github})", f"adm:ghg:{cid}"),
              ab("📒 کانال گزارش" + (" ✅" if conf.get("log_chat") else ""), f"adm:glog:{cid}")],
-            [ab("🧠 هوش مصنوعی" + (" 🟢" if conf.get("ai_on") else ""), f"{b}:ai")],
+            [ab(f"🛡 مدیران محدود ({mods})", f"adm:gm:{cid}"),
+             ab("🧠 هوش مصنوعی" + (" 🟢" if conf.get("ai_on") else ""), f"{b}:ai")],
             [ab("🛡 پروفایل آماده", f"adm:gp:{cid}"), ab("🧪 آزمایش قوانین", f"adm:gt:{cid}")],
             [ab("📜 تاریخچه", f"adm:gy:{cid}"), ab("📋 کپی از گروه دیگر", f"adm:gcp:{cid}")],
             [ab("🗑 حذف کامل گروه", f"{b}:del"), ab("🔙 بازگشت", "adm:gr")]]
@@ -626,6 +628,61 @@ async def in_approve(msg: Message, ctx: AppContext, d: dict, state: FSMContext) 
         await ctx.audit(msg.from_user.id, "group_setting", f"{cid} approve {found[0]}")
         await flash(msg, f"✅ {esc(found[1])} مورد اعتماد شد.", seconds=6)
     await approved_screen(msg, ctx, cid)
+
+
+# ---- limited admins (/promote): what each one may do -------------------------------------------------------------
+async def mods_screen(event, ctx: AppContext, cid: int) -> None:
+    if await group_row(ctx, cid) is None:
+        return await list_screen(event, ctx)
+    people = await groups(ctx).mods(cid)
+    rows = [[ab(f"🛡 {p['name'] or p['user_id']}", f"adm:gm:{cid}:{p['user_id']}")] for p in people]
+    rows = paged(rows, f"adm:gm:{cid}", stay=True)
+    rows.append([ab("🔙 بازگشت", f"adm:g:{cid}")])
+    await show(event, "🛡 <b>مدیران محدود</b>\n"
+                      "برای اضافه کردن، در خود گروه روی پیام شخص ریپلای کنید و <code>/promote</code> بزنید "
+                      "(برداشتن: <code>/demote</code>).\n\n"
+                      + ("برای تعیین دسترسی‌ها روی هر نفر بزنید." if people else "<i>(هنوز کسی نیست)</i>"), kb(*rows))
+
+
+async def mod_screen(event, ctx: AppContext, cid: int, uid: int) -> None:
+    perms = await groups(ctx).mod_perms(cid, uid) if await group_row(ctx, cid) is not None else None
+    if perms is None:
+        return await mods_screen(event, ctx, cid)
+    name = next((p["name"] for p in await groups(ctx).mods(cid) if p["user_id"] == uid), "") or uid
+    buttons_ = [ab(f"{'✅' if key in perms else '❌'} {label}", f"adm:gm:{cid}:{uid}:{key}")
+                for key, (label, _) in MOD_PERMS.items()]
+    rows = [buttons_[i:i + 2] for i in range(0, len(buttons_), 2)]
+    rows += [[ab("🗑 برداشتن از مدیریت", f"adm:gm:{cid}:{uid}:off", "danger")], [ab("🔙 بازگشت", f"adm:gm:{cid}")]]
+    await show(event, f"🛡 <b>{esc(name)}</b> (<code>{uid}</code>)\nبرای روشن و خاموش کردن هر دسترسی روی آن بزنید.\n\n"
+                      "<i>«بن» و «میوت» در تلگرام یک دسترسی‌اند (محدود کردن اعضا): با هر کدام، شخص می‌تواند هر دو کار "
+                      "را از منوی خود تلگرام هم انجام دهد. دستورهای ربات دقیقاً طبق همین کلیدها کار می‌کنند.</i>",
+               kb(*rows))
+
+
+@router.callback_query(F.data.regexp(r"^adm:gm:-?\d+(:\d+(:\w+)?)?$"))
+async def cb_mods(cb: CallbackQuery, ctx: AppContext) -> None:
+    parts = cb.data.split(":")
+    cid = int(parts[2])
+    if await group_row(ctx, cid) is None:
+        return await list_screen(cb, ctx)
+    if len(parts) < 4:
+        return await mods_screen(cb, ctx, cid)
+    uid = int(parts[3])
+    perms = await groups(ctx).mod_perms(cid, uid)
+    key = parts[4] if len(parts) > 4 else ""
+    if perms is not None and (key == "off" or key in MOD_PERMS):
+        new = None if key == "off" else perms ^ {key}
+        try:
+            await set_mod_rights(cb.bot, cid, uid, new)
+        except TelegramAPIError as e:
+            return await cb.answer(f"⚠️ تلگرام نپذیرفت: {e.message}"[:200], show_alert=True)
+        if new is None:
+            await groups(ctx).remove_mod(cid, uid)
+        else:
+            name = next(p["name"] for p in await groups(ctx).mods(cid) if p["user_id"] == uid)
+            await groups(ctx).set_mod(cid, uid, name, new, cb.from_user.id)
+        await ctx.audit(cb.from_user.id, "group_setting", f"{cid} mod {uid} {key}")
+    await mod_screen(cb, ctx, cid, uid)
 
 
 # ---- the moderation log channel (group/modlog.py) -------------------------------------------------------------------

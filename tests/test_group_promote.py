@@ -1,0 +1,111 @@
+"""/promote and /demote: a group admin with limited rights (no /approve, locks...)."""
+from __future__ import annotations
+
+from aiogram.types import ChatMemberAdministrator, ChatMemberOwner, ChatMemberMember, User
+
+from conftest import OWNER
+from mcmanagerbot.group.common import groups
+from test_groups import ADMIN, GROUP, MEMBER, _fresh, gmsg, say, sent_texts, setup_group  # noqa: F401
+
+OTHER = 6006
+
+
+def _telegram(h):
+    """Admins as Telegram sees them; promoteChatMember changes them."""
+    rights: dict[int, dict] = {ADMIN: dict(can_restrict_members=True, can_delete_messages=True)}
+    original = h.session.make_request
+
+    async def make_request(bot, method, timeout=None):
+        name = type(method).__name__
+        if name == "PromoteChatMember":
+            h.session.calls.append((name, method.model_dump(exclude_none=True)))
+            given = {k: v for k, v in method.model_dump(exclude_none=True).items() if k.startswith("can_") and v}
+            rights.pop(method.user_id, None)
+            if given:
+                rights[method.user_id] = given
+            return True
+        if name == "GetChatMember" and method.chat_id == GROUP:
+            uid = method.user_id
+            user = User(id=uid, is_bot=uid == bot.id, first_name=f"U{uid}", username=f"user{uid}")
+            if uid == OWNER:
+                return ChatMemberOwner.model_construct(status="creator", user=user)
+            if uid == bot.id:
+                return ChatMemberAdministrator.model_construct(
+                    status="administrator", user=user, can_restrict_members=True, can_delete_messages=True,
+                    can_pin_messages=True, can_change_info=True, can_promote_members=True)
+            if uid in rights:
+                return ChatMemberAdministrator.model_construct(status="administrator", user=user, **rights[uid])
+            return ChatMemberMember.model_construct(status="member", user=user)
+        return await original(bot, method, timeout)
+
+    h.session.make_request = make_request
+    return rights
+
+
+def _promotions(h):
+    return [d for n, d in h.session.calls if n == "PromoteChatMember"]
+
+
+async def _approved(h):
+    return await groups(h.ctx).approved_ids(GROUP)
+
+
+async def test_promoted_admin_can_moderate_but_not_trust(h):
+    await setup_group(h)
+    rights = _telegram(h)
+    await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
+    assert set(rights[MEMBER]) == {"can_manage_chat", "can_delete_messages", "can_restrict_members",
+                                   "can_pin_messages"}
+    await say(h, MEMBER, "/approve", reply_to=gmsg(OTHER, "x"))
+    assert not await _approved(h)
+    assert any("محدود است" in t for t in sent_texts(h))
+    await say(h, MEMBER, "/lock link")
+    assert not await groups(h.ctx).get(GROUP, "locks")
+    await say(h, MEMBER, "/warn", reply_to=gmsg(OTHER, "x"))
+    assert await groups(h.ctx).warn_count(GROUP, OTHER) == 1
+    await say(h, OWNER, "/demote", reply_to=gmsg(MEMBER, "x"))
+    assert MEMBER not in rights and await groups(h.ctx).mod_perms(GROUP, MEMBER) is None
+
+
+async def test_only_admins_who_may_add_admins_promote(h):
+    await setup_group(h)
+    _telegram(h)
+    await say(h, MEMBER, "/promote", reply_to=gmsg(OTHER, "x"))
+    await say(h, ADMIN, "/promote", reply_to=gmsg(OTHER, "x"))        # an admin without that right
+    assert not _promotions(h)
+
+
+async def test_promote_and_demote_leave_other_admins_alone(h):
+    await setup_group(h)
+    rights = _telegram(h)
+    await say(h, OWNER, "/promote", reply_to=gmsg(ADMIN, "x"))
+    await say(h, OWNER, "/demote", reply_to=gmsg(ADMIN, "x"))
+    assert not _promotions(h) and ADMIN in rights
+
+
+async def test_more_rights_given_in_telegram_lift_the_limit(h):
+    await setup_group(h)
+    rights = _telegram(h)
+    await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
+    rights[MEMBER]["can_change_info"] = True
+    from mcmanagerbot.group import common
+    common.forget_admins()
+    await say(h, MEMBER, "/approve", reply_to=gmsg(OTHER, "x"))
+    assert OTHER in await _approved(h)
+
+
+async def test_permissions_are_chosen_in_the_panel(h):
+    await setup_group(h)
+    rights = _telegram(h)
+    await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
+    screen = f"adm:gm:{GROUP}:{MEMBER}"
+    await h.press(f"{screen}:approve", uid=OWNER)
+    await say(h, MEMBER, "/approve", reply_to=gmsg(OTHER, "x"))
+    assert OTHER in await _approved(h)
+    for key in ("ban", "mute"):
+        await h.press(f"{screen}:{key}", uid=OWNER)
+    assert "can_restrict_members" not in rights[MEMBER]
+    await say(h, MEMBER, "/ban", reply_to=gmsg(OTHER, "x"))
+    assert not [n for n, _ in h.session.calls if n == "BanChatMember"]
+    await h.press(f"{screen}:off", uid=OWNER)
+    assert MEMBER not in rights and await groups(h.ctx).mod_perms(GROUP, MEMBER) is None

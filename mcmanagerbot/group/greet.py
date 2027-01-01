@@ -317,6 +317,10 @@ async def on_member_update(event: ChatMemberUpdated, ctx: AppContext) -> None:
         forget_admins(event.chat.id)                    # promoted / demoted: rights count from now, not in 5 minutes
     if user.id == event.bot.id:
         return
+    actor = event.from_user                             # the owner changed this admin's rights in Telegram itself:
+    if actor is not None and actor.id != event.bot.id and \
+            "administrator" in (event.old_chat_member.status, event.new_chat_member.status):
+        await groups(ctx).remove_mod(event.chat.id, user.id)      # what Telegram says counts from now on
     await native_action(event, ctx)
     if was == now:
         return

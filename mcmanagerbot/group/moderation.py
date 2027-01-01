@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from ..context import AppContext
 from ..core.htmlutil import esc, plain
-from .common import (ANON_ADMIN, BASIC_HINT, MODE_FA, PREFIX, delete, is_basic, group_permissions, groups, human_duration, is_admin, notice,
+from .common import (ANON_ADMIN, BASIC_HINT, MOD_DEFAULT, MOD_PERMS, MODE_FA, PREFIX, delete, forget_admins, may, set_mod_rights, is_basic, group_permissions, groups, human_duration, is_admin, notice,
                      parse_duration, protected, punish, reply, reply_list, require, target, telegram_error, text, Target)
 from .modlog import by_of, modlog
 from .texts import ACTION, html
@@ -237,7 +237,7 @@ async def _known(ctx: AppContext, chat_id: int, uid: int) -> Target:
 @router.callback_query(F.data.regexp(r"^gw:rm:\d+$"))
 async def cb_unwarn(cb: CallbackQuery, ctx: AppContext) -> None:
     chat_id = cb.message.chat.id if cb.message else 0
-    if not await is_admin(cb.bot, chat_id, cb.from_user.id, "can_restrict_members"):
+    if not await may(cb.bot, chat_id, cb.from_user.id, "can_restrict_members", "warn"):
         await cb.answer("⛔️ فقط مدیران گروه می‌توانند اخطار را حذف کنند.", show_alert=True)
         return
     uid = await groups(ctx).unwarn_id(chat_id, int(cb.data.split(":")[2]))
@@ -254,10 +254,10 @@ async def cb_unwarn(cb: CallbackQuery, ctx: AppContext) -> None:
 @router.callback_query(F.data.regexp(r"^gw:up:\d+:(ban|mute)$"))
 async def cb_unpunish(cb: CallbackQuery, ctx: AppContext) -> None:
     chat_id = cb.message.chat.id if cb.message else 0
-    if not await is_admin(cb.bot, chat_id, cb.from_user.id, "can_restrict_members"):
+    _, _, uid, mode = cb.data.split(":")
+    if not await may(cb.bot, chat_id, cb.from_user.id, "can_restrict_members", mode):
         await cb.answer("⛔️ فقط مدیران گروه می‌توانند محدودیت را بردارند.", show_alert=True)
         return
-    _, _, uid, mode = cb.data.split(":")
     uid = int(uid)
     try:
         if mode == "ban":
@@ -457,3 +457,60 @@ async def cmd_unpinall(msg: Message, ctx: AppContext) -> None:
         await reply(msg, "📌 همه‌ی سنجاق‌ها برداشته شد.")
     except TelegramAPIError as e:
         await notice(msg, telegram_error(e))
+
+
+# ---- limited admins ----------------------------------------------------------------------------------------
+async def _promoter(msg: Message, ctx: AppContext, args: str | None) -> Target | None:
+    """The person /promote or /demote is about, if the sender may use it (an admin who may add admins)."""
+    if msg.sender_chat is not None or msg.from_user is None:      # an anonymous admin's rights are unknown
+        await notice(msg, "⚠️ این دستور را با حساب خودتان بفرستید، نه به‌صورت مدیر ناشناس.")
+        return None
+    if not await require(msg, "can_promote_members"):
+        return None
+    t, _ = await target(msg, ctx, args)
+    if t is None:
+        return None
+    if t.channel or t.is_bot or t.id in (msg.bot.id, msg.from_user.id):
+        await notice(msg, "⚠️ این دستور فقط برای یک عضو دیگر گروه (نه ربات یا کانال) است.")
+        return None
+    forget_admins(msg.chat.id, t.id)                              # their rights as they are now
+    return t
+
+
+@router.message(Command("promote", prefix=PREFIX))
+async def cmd_promote(msg: Message, ctx: AppContext, command: CommandObject) -> None:
+    t = await _promoter(msg, ctx, command.args)
+    if t is None:
+        return
+    perms = await groups(ctx).mod_perms(msg.chat.id, t.id)
+    if perms is None and await is_admin(msg.bot, msg.chat.id, t.id):
+        await notice(msg, f"ℹ️ کاربر {t.handle} از قبل مدیر است؛ دسترسی او تغییری نکرد.")
+        return
+    perms = set(MOD_DEFAULT) if perms is None else perms          # promoted again: their chosen permissions stay
+    try:
+        await set_mod_rights(msg.bot, msg.chat.id, t.id, perms)
+    except TelegramAPIError as e:
+        await notice(msg, telegram_error(e))
+        return
+    await groups(ctx).set_mod(msg.chat.id, t.id, t.name, perms, msg.from_user.id)
+    await modlog(msg.bot, ctx, msg.chat.id, "promote", t, by=by_of(msg))
+    may_do = "، ".join(label for key, (label, _) in MOD_PERMS.items() if key in perms) or "هیچ"
+    await reply(msg, text("g_promoted", who=t, perms=may_do))
+
+
+@router.message(Command("demote", prefix=PREFIX))
+async def cmd_demote(msg: Message, ctx: AppContext, command: CommandObject) -> None:
+    t = await _promoter(msg, ctx, command.args)
+    if t is None:
+        return
+    if await groups(ctx).mod_perms(msg.chat.id, t.id) is None:
+        await notice(msg, "ℹ️ این شخص با /promote مدیر نشده است؛ از تنظیمات خود گروه در تلگرام تغییرش دهید.")
+        return
+    try:
+        await set_mod_rights(msg.bot, msg.chat.id, t.id, None)
+    except TelegramAPIError as e:
+        await notice(msg, telegram_error(e))
+        return
+    await groups(ctx).remove_mod(msg.chat.id, t.id)
+    await modlog(msg.bot, ctx, msg.chat.id, "demote", t, by=by_of(msg))
+    await reply(msg, text("g_demoted", who=t))

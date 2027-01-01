@@ -127,9 +127,73 @@ async def notice(msg: Message, body: str) -> None:
         await ctx.cleaner.track(msg.chat.id, sent.message_id, "notice", 60)
 
 
+# ---- limited admins (/promote) ---------------------------------------------------------------------------
+# Telegram has one right for muting and for /approve, /setflood...: what a limited admin may do is decided here and
+# chosen per person in the panel (👥 گروه ← 🛡 مدیران محدود). key -> (label, the commands it opens)
+MOD_PERMS: dict[str, tuple[str, str]] = {
+    "ban": ("🚫 بن و اخراج", "ban dban sban tban unban kick dkick skick"),
+    "mute": ("🔇 میوت", "mute dmute smute tmute unmute"),
+    "warn": ("⚠️ اخطار", "warn dwarn swarn unwarn rmwarn resetwarns resetwarn"),
+    "delete": ("🗑 حذف پیام", "del purge"),
+    "pin": ("📌 سنجاق", "pin unpin"),
+    "approve": ("✅ مورد اعتماد", "approve unapprove disapprove"),
+    "locks": ("🔐 قفل و کلمات ممنوع", "lock unlock allowlink addallowlink rmallowlink unallowlink addblocklist "
+                                      "addblacklist rmblocklist unblocklist rmblacklist"),
+    "protect": ("🌊 فلود، اخطار و کپچا", "setflood flood setfloodmode floodmode setwarnlimit warnlimit setwarnmode "
+                                         "warnmode blocklistmode blacklistmode captcha"),
+    "texts": ("✏️ خوش‌آمد، قوانین و پاسخ سریع", "welcome setwelcome resetwelcome goodbye setgoodbye cleanwelcome "
+                                               "cleanservice setrules clearrules resetrules save filter clear stop "
+                                               "unfilter"),
+    "teach": ("🧠 آموزش به هوش مصنوعی", "teach"),
+}
+MOD_DEFAULT = ("ban", "mute", "warn", "delete", "pin")
+# the Telegram rights a limited admin gets for those: right -> the permissions that need it. Never "change info" or
+# "add admins": having one of them means the owner gave more in Telegram itself
+MOD_RIGHTS = {"can_restrict_members": ("ban", "mute"), "can_delete_messages": ("delete",), "can_pin_messages": ("pin",)}
+
+
+async def limited_perms(bot: Bot, chat_id: int, user_id: int) -> set[str] | None:
+    """The permissions of someone made an admin with /promote (and not given more in Telegram since); else None."""
+    if not _CTX:
+        return None
+    perms = await groups(_CTX[0]).mod_perms(chat_id, user_id)
+    if perms is None:
+        return None
+    m = await member(bot, chat_id, user_id)
+    if not _has(m, None) or _has(m, "can_change_info") or _has(m, "can_promote_members"):
+        return None
+    return perms
+
+
+async def may(bot: Bot, chat_id: int, user_id: int, right: str, perm: str) -> bool:
+    """An admin may do this: a limited one by their permissions, any other by their Telegram right."""
+    perms = await limited_perms(bot, chat_id, user_id)
+    return perm in perms if perms is not None else await is_admin(bot, chat_id, user_id, right)
+
+
+async def set_mod_rights(bot: Bot, chat_id: int, user_id: int, perms) -> None:
+    """Give a limited admin the Telegram rights their permissions need (only what the bot has itself); None: no longer
+    an admin. Raises TelegramAPIError when Telegram refuses."""
+    rights = {"can_manage_chat": perms is not None}
+    for right, needed_by in MOD_RIGHTS.items():
+        rights[right] = bool(set(needed_by) & set(perms or ())) and await is_admin(bot, chat_id, bot.id, right)
+    await bot.promote_chat_member(chat_id, user_id, **rights)
+    forget_admins(chat_id, user_id)
+
+
 async def require(msg: Message, right: str | None = None) -> bool:
-    """The command may only be used by a group admin (with this right). Tells the sender if not."""
-    if await sender_is_admin(msg, right):
+    """The command may only be used by a group admin (with this right; a limited admin: with this permission). Tells
+    the sender if not."""
+    perms = None
+    if right and msg.from_user and msg.sender_chat is None:
+        perms = await limited_perms(msg.bot, msg.chat.id, msg.from_user.id)
+    if perms is not None:
+        found = _CMD.match(msg.text or msg.caption or "")
+        name = found.group(1).lower() if found else ""
+        if not any(name in commands.split() for key, (_, commands) in MOD_PERMS.items() if key in perms):
+            await notice(msg, text("g_limited"))
+            return False
+    if perms is not None or await sender_is_admin(msg, right):
         if right and not await is_admin(msg.bot, msg.chat.id, msg.bot.id, right):
             await notice(msg, text("g_bot_right", right=RIGHTS_FA.get(right, right)))
             return False

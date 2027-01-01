@@ -56,6 +56,8 @@ _ROUTES: list[tuple[str, str, str | None, str | None]] = [
     ("adm:gq:0", "⚡️ پاسخ‌های سریع مشترک", "adm:gr", "settings"),
     (r"adm:g:(?P<cid>-?\d+)", "{title}", "adm:gr", "settings"),
     (r"adm:gl:(?P<cid>-?\d+)", "🔐 قفل‌ها", "adm:g:{cid}", "settings"),
+    (r"adm:gm:(?P<cid>-?\d+)", "🛡 مدیران محدود", "adm:g:{cid}", "settings"),
+    (r"adm:gm:(?P<cid>-?\d+):\d+", "دسترسی‌ها", "adm:gm:{cid}", "settings"),
     (r"adm:gk:(?P<cid>-?\d+)", "🔗 لینک‌های مجاز", "adm:gl:{cid}", "settings"),
     (r"adm:gq:(?P<cid>-?\d+)", "⚡️ پاسخ سریع", "adm:g:{cid}", "settings"),
     (r"adm:ga:(?P<cid>-?\d+)", "✅ مورد اعتماد", "adm:g:{cid}", "settings"),

@@ -66,7 +66,7 @@ SEEN_EVERY = 6 * 3600             # a member's name is written again at most thi
 # every table that belongs to one group (a group's quick replies with chat_id NULL belong to all groups)
 TABLES = ("groups", "group_members", "group_warns", "group_replies", "group_blocklist", "group_captcha",
           "group_reply_off", "group_strikes", "group_approved", "gban_hits", "gh_subs", "gh_msgs", "tracked",
-          "ai_answers")
+          "ai_answers", "group_mods")
 # rows that name a message of the group: a supergroup numbers its messages from 1 again, so after a migration these
 # would point at other (newer) messages of the new chat - they are dropped instead of moved
 MESSAGE_TABLES = ("tracked", "gh_msgs", "ai_answers")
@@ -321,6 +321,25 @@ class Groups:
         n = await self.db.rowcount("DELETE FROM group_approved WHERE chat_id=? AND user_id=?", (chat_id, user_id))
         self._approved.pop(chat_id, None)
         return n > 0
+
+    # ---- limited admins (made with /promote; what each may do is in `perms`, see MOD_PERMS) ----------------
+    async def mod_perms(self, chat_id: int, user_id: int) -> set[str] | None:
+        """What this limited admin may do; None when they are not one."""
+        raw = await self.db.scalar("SELECT perms FROM group_mods WHERE chat_id=? AND user_id=?", (chat_id, user_id))
+        return None if raw is None else {p for p in raw.split(",") if p}
+
+    async def mods(self, chat_id: int) -> list:
+        return await self.db.fetchall("SELECT user_id, name, perms FROM group_mods WHERE chat_id=? ORDER BY ts",
+                                      (chat_id,))
+
+    async def set_mod(self, chat_id: int, user_id: int, name: str, perms, by_id: int | None) -> None:
+        await self.db.execute(
+            "INSERT INTO group_mods(chat_id, user_id, name, perms, by_id, ts) VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(chat_id, user_id) DO UPDATE SET name=excluded.name, perms=excluded.perms",
+            (chat_id, user_id, name or "", ",".join(sorted(perms)), by_id, int(time.time())))
+
+    async def remove_mod(self, chat_id: int, user_id: int) -> None:
+        await self.db.execute("DELETE FROM group_mods WHERE chat_id=? AND user_id=?", (chat_id, user_id))
 
     # ---- blocklist strikes ---------------------------------------------------------------------------------
     async def strike(self, chat_id: int, user_id: int, now: int | None = None) -> int:
