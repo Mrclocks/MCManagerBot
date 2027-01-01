@@ -238,3 +238,71 @@ async def test_losing_the_restrict_right_takes_warn_too(h):
     await _owner_edits(h, _admin(can_restrict_members=True, can_delete_messages=True, can_pin_messages=True),
                        _admin(can_delete_messages=True, can_pin_messages=True))
     assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == {"delete", "pin"}
+
+
+async def _bot_admin(h, uid):
+    await h.ctx.db.execute("INSERT INTO admins(user_id, role, added_at) VALUES(?, 'admin', 0)", (uid,))
+
+
+async def test_add_from_the_panel_by_id_or_username(h):
+    await setup_group(h)
+    rights = _telegram(h)
+    await h.press(f"adm:gm:{GROUP}:add", uid=OWNER)
+    await h.say(str(MEMBER), uid=OWNER)
+    assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == set(common.MOD_DEFAULT) and MEMBER in rights
+    assert any(b[1] == f"adm:gm:{GROUP}:{MEMBER}:approve" for row in h.screen()[1] for b in row)
+    await say(h, OTHER, "hi")                       # seen by the bot: found by username
+    await h.ctx.db.execute("UPDATE group_members SET username=? WHERE user_id=?", (f"user{OTHER}", OTHER))
+    await h.press(f"adm:gm:{GROUP}:add", uid=OWNER)
+    await h.say(f"@user{OTHER}", uid=OWNER)
+    assert OTHER in rights and await groups(h.ctx).mod_perms(GROUP, OTHER) is not None
+
+
+async def test_panel_add_refuses_admins_strangers_and_stale_usernames(h):
+    await setup_group(h)
+    _telegram(h)
+    await h.ctx.db.execute("INSERT INTO group_members(chat_id, user_id, first_name, username, last_seen) "
+                           "VALUES(?,?,?,?,0) ON CONFLICT DO UPDATE SET username=excluded.username",
+                           (GROUP, MEMBER, "x", "oldname"))
+    for typed in (str(ADMIN), str(OWNER), str(h.bot.id), "@oldname", "@nobody", "hello"):
+        await h.press(f"adm:gm:{GROUP}:add", uid=OWNER)
+        await h.say(typed, uid=OWNER)
+    assert not _promotions(h) and not await groups(h.ctx).mods(GROUP)
+
+
+async def test_a_bot_admin_needs_the_right_in_the_group_itself(h):
+    await setup_group(h)
+    rights = _telegram(h)
+    await _bot_admin(h, ADMIN)
+    await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
+    before = await groups(h.ctx).mod_perms(GROUP, MEMBER)
+    for data in (f"{MEMBER}:approve", f"{MEMBER}:off", "add"):
+        await h.press(f"adm:gm:{GROUP}:{data}", uid=ADMIN)
+        await h.say(str(OTHER), uid=ADMIN)
+    assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == before and OTHER not in rights
+    rights[ADMIN] = dict(can_promote_members=True, can_delete_messages=True)
+    common.forget_admins()
+    await h.press(f"adm:gm:{GROUP}:{MEMBER}:approve", uid=ADMIN)        # not theirs to give
+    assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == before
+    await h.press(f"adm:gm:{GROUP}:{MEMBER}:locks", uid=ADMIN)
+    assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == before | {"locks"}
+    await h.press(f"adm:gm:{GROUP}:add", uid=ADMIN)
+    await h.say(str(OTHER), uid=ADMIN)
+    assert await groups(h.ctx).mod_perms(GROUP, OTHER) == {"delete"}
+
+
+async def test_the_list_shows_the_other_admins_too(h):
+    await setup_group(h)
+    await h.press(f"adm:gm:{GROUP}", uid=OWNER)
+    assert f"👑 U{OWNER}" in h.screen()[0] and f"• U{ADMIN}" in h.screen()[0]
+
+
+async def test_promoting_someone_with_every_permission_off_starts_over(h):
+    await setup_group(h)
+    _telegram(h)
+    await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
+    for key in common.MOD_DEFAULT:
+        await h.press(f"adm:gm:{GROUP}:{MEMBER}:{key}", uid=OWNER)
+    assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == set()
+    await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
+    assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == set(common.MOD_DEFAULT)

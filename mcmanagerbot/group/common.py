@@ -147,6 +147,7 @@ MOD_PERMS: dict[str, tuple[str, str]] = {
                                                "unfilter"),
     "teach": ("🧠 آموزش به هوش مصنوعی", "teach"),
 }
+NOTHING_TO_GIVE = "⛔️ فقط دسترسی‌هایی را می‌توانید بدهید که خودتان در تلگرام دارید؛ شما هیچ‌کدام را ندارید."
 MOD_DEFAULT = ("ban", "mute", "warn", "delete", "pin")
 # the Telegram rights a limited admin gets for those: right -> the permissions that need it. Never "change info" or
 # "add admins": having one of them means the owner gave more in Telegram itself
@@ -198,6 +199,28 @@ async def set_mod_menu(bot: Bot, chat_id: int, user_id: int, perms) -> None:
     """A limited admin's "/" menu shows what they may do; None: their own menu is removed."""
     allowed = None if perms is None else {c for key in perms for c in MOD_PERMS[key][1].split()}
     await set_for_mod(bot, chat_id, user_id, allowed)
+
+
+async def make_mod(bot: Bot, ctx: "AppContext", chat_id: int, user_id: int, name: str, by_id: int, *,
+                   everything: bool = False) -> set[str] | None:
+    """/promote or the panel: a limited admin, with the default permissions (made one again: those they had).
+    `everything`: the bot's owner, who is not held to their own rights in the group. Returns the permissions: empty when
+    `by_id` has none to give, None when they are an ordinary admin already. Raises TelegramAPIError."""
+    forget_admins(chat_id, user_id)                               # their rights as they are now
+    perms = await groups(ctx).mod_perms(chat_id, user_id)
+    already = await is_admin(bot, chat_id, user_id)
+    if perms is None and already:
+        return None
+    fresh = not already or not perms                              # (every permission switched off: starts over)
+    perms = perms or set(MOD_DEFAULT)
+    if fresh:
+        if not everything:                                        # never more than the giver has themselves
+            perms = await grantable(bot, chat_id, by_id, perms)
+        if not perms:
+            return perms
+    await set_mod_rights(bot, chat_id, user_id, perms)
+    await groups(ctx).set_mod(chat_id, user_id, name, perms, by_id)
+    return perms
 
 
 async def end_mod(bot: Bot, chat_id: int, user_id: int) -> None:

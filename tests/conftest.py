@@ -84,6 +84,8 @@ class FakeSession(BaseSession):
                     id=99, is_bot=True, first_name="bot"), can_delete_messages=True)
             status = self.member_status.get(uid, "member")
             return ChatMemberMember.model_construct(status=status, user=User(id=uid, is_bot=False, first_name="u"))
+        if type(method).__name__ == "GetChatAdministrators":
+            return []
         if isinstance(method, GetMyName):
             return BotName(name="TestBot")
         if isinstance(method, GetMyShortDescription):

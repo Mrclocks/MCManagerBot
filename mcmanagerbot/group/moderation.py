@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from ..context import AppContext
 from ..core.htmlutil import esc, plain
-from .common import (ANON_ADMIN, BASIC_HINT, MOD_DEFAULT, MOD_PERMS, MODE_FA, PREFIX, delete, end_mod, forget_admins, grantable, may, set_mod_rights, is_basic, group_permissions, groups, human_duration, is_admin, notice,
+from .common import (ANON_ADMIN, BASIC_HINT, MOD_PERMS, MODE_FA, NOTHING_TO_GIVE, PREFIX, delete, end_mod, make_mod, may, is_basic, group_permissions, groups, human_duration, is_admin, notice,
                      parse_duration, protected, punish, reply, reply_list, require, target, telegram_error, text, Target)
 from .modlog import by_of, modlog
 from .texts import ACTION, html
@@ -473,7 +473,6 @@ async def _promoter(msg: Message, ctx: AppContext, args: str | None) -> Target |
     if t.channel or t.is_bot or t.id in (msg.bot.id, msg.from_user.id):
         await notice(msg, "⚠️ این دستور فقط برای یک عضو دیگر گروه (نه ربات یا کانال) است.")
         return None
-    forget_admins(msg.chat.id, t.id)                              # their rights as they are now
     return t
 
 
@@ -482,25 +481,19 @@ async def cmd_promote(msg: Message, ctx: AppContext, command: CommandObject) -> 
     t = await _promoter(msg, ctx, command.args)
     if t is None:
         return
-    perms = await groups(ctx).mod_perms(msg.chat.id, t.id)
-    already = await is_admin(msg.bot, msg.chat.id, t.id)
-    if perms is None and already:
-        await notice(msg, f"ℹ️ کاربر {t.handle} از قبل مدیر است؛ دسترسی او تغییری نکرد.")
-        return
-    perms = set(MOD_DEFAULT) if perms is None else perms          # promoted again: their chosen permissions stay
-    if not already:                                               # never more than the sender has themselves
-        perms = await grantable(msg.bot, msg.chat.id, msg.from_user.id, perms)
-        if not perms:
-            await notice(msg, "⛔️ فقط دسترسی‌هایی را می‌توانید بدهید که خودتان در تلگرام دارید؛ شما هیچ‌کدام را ندارید.")
-            return
     try:
-        await set_mod_rights(msg.bot, msg.chat.id, t.id, perms)
+        perms = await make_mod(msg.bot, ctx, msg.chat.id, t.id, t.name, msg.from_user.id)
     except TelegramAPIError as e:
         await notice(msg, telegram_error(e))
         return
-    await groups(ctx).set_mod(msg.chat.id, t.id, t.name, perms, msg.from_user.id)
+    if perms is None:
+        await notice(msg, f"ℹ️ کاربر {t.handle} از قبل مدیر است؛ دسترسی او تغییری نکرد.")
+        return
+    if not perms:
+        await notice(msg, NOTHING_TO_GIVE)
+        return
     await modlog(msg.bot, ctx, msg.chat.id, "promote", t, by=by_of(msg))
-    may_do = "، ".join(label for key, (label, _) in MOD_PERMS.items() if key in perms) or "هیچ"
+    may_do = "، ".join(label for key, (label, _) in MOD_PERMS.items() if key in perms)
     await reply(msg, text("g_promoted", who=t, perms=may_do))
 
 

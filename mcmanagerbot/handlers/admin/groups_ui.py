@@ -14,8 +14,10 @@ from ...context import AppContext
 from ...core.htmlutil import esc, join_fit, normalize_vars, preview, typed_html, unknown_vars, var_lines
 from ...core.utils import ascii_digits, tag
 from ...group.render import length_problem
-from ...group.common import BASIC_HINT, MOD_PERMS, RIGHTS_FA, end_mod, set_mod_rights, groups, is_basic, human_duration, parse_duration
+from ...group.common import (BASIC_HINT, MOD_PERMS, NOTHING_TO_GIVE, RIGHTS_FA, Target, end_mod, grantable, groups,
+                             human_duration, is_admin, is_basic, make_mod, parse_duration, set_mod_rights, telegram_error)
 from ...group.content import add_words, remove_words, split_words
+from ...group.modlog import modlog
 from ...group.protect import FLOOD_MIN, FLOOD_WINDOW, LOCKS, MEDIA_LOCKS, clean_allowed
 from ...group.store import DEFAULT_BLOCKLIST, DEFAULT_CONF
 from ...services import history
@@ -632,21 +634,44 @@ async def in_approve(msg: Message, ctx: AppContext, d: dict, state: FSMContext) 
     await approved_screen(msg, ctx, cid)
 
 
-_mods_lock = asyncio.Lock()
-
-
 # ---- limited admins (/promote): what each one may do -------------------------------------------------------------
+_mods_lock = asyncio.Lock()
+NO_MODS = "⛔️ فقط مالک ربات یا مدیری که در خود گروه دسترسی «افزودن مدیر» دارد می‌تواند مدیرها را تغییر دهد."
+
+
+async def may_manage(bot, ctx: AppContext, cid: int, uid: int) -> bool:
+    """The panel gives nobody power over a group's admins that they lack there, except the bot's owner."""
+    return await ctx.role_of(uid) == "owner" or await is_admin(bot, cid, uid, "can_promote_members")
+
+
+async def other_admins(bot, cid: int, limited: set[int]) -> list[str]:
+    """Lines for the admins made in Telegram itself: shown, but the bot can't change what they may do."""
+    try:
+        found = await bot.get_chat_administrators(cid)
+    except TelegramAPIError:
+        return ["", "⚠️ فهرست مدیران گروه از تلگرام گرفته نشد."]
+    people = [a for a in found if not a.user.is_bot and a.user.id not in limited]
+    if not people:
+        return []
+    lines = ["", "👮 <b>مدیران دیگر گروه</b> (از خود تلگرام؛ فقط همان‌جا قابل تغییرند):"]
+    for a in sorted(people, key=lambda a: a.status != "creator"):
+        who = "<i>مدیر ناشناس</i>" if getattr(a, "is_anonymous", False) else \
+            f"{esc(a.user.full_name)} (<code>{a.user.id}</code>)"
+        lines.append(f"{'👑' if a.status == 'creator' else '•'} {who}")
+    return lines
+
+
 async def mods_screen(event, ctx: AppContext, cid: int) -> None:
     if await group_row(ctx, cid) is None:
         return await list_screen(event, ctx)
     people = await groups(ctx).mods(cid)
     rows = [[ab(f"🛡 {p['name'] or p['user_id']}", f"adm:gm:{cid}:{p['user_id']}")] for p in people]
     rows = paged(rows, f"adm:gm:{cid}", stay=True)
-    rows.append([ab("🔙 بازگشت", f"adm:g:{cid}")])
-    await show(event, "🛡 <b>مدیران محدود</b>\n"
-                      "برای اضافه کردن، در خود گروه روی پیام شخص ریپلای کنید و <code>/promote</code> بزنید "
-                      "(برداشتن: <code>/demote</code>).\n\n"
-                      + ("برای تعیین دسترسی‌ها روی هر نفر بزنید." if people else "<i>(هنوز کسی نیست)</i>"), kb(*rows))
+    rows += [[ab("➕ افزودن مدیر", f"adm:gm:{cid}:add")], [ab("🔙 بازگشت", f"adm:g:{cid}")]]
+    lines = ["🛡 <b>مدیران محدود</b>",
+             "در گروه: ریپلای روی پیام شخص و <code>/promote</code> · برداشتن: <code>/demote</code>", "",
+             "برای تعیین دسترسی‌ها روی هر نفر بزنید." if people else "<i>(هنوز کسی نیست)</i>"]
+    await show(event, join_fit(lines + await other_admins(event.bot, cid, {p["user_id"] for p in people})), kb(*rows))
 
 
 async def mod_screen(event, ctx: AppContext, cid: int, uid: int) -> None:
@@ -664,18 +689,29 @@ async def mod_screen(event, ctx: AppContext, cid: int, uid: int) -> None:
                kb(*rows))
 
 
-@router.callback_query(F.data.regexp(r"^adm:gm:-?\d+(:\d+(:\w+)?)?$"))
-async def cb_mods(cb: CallbackQuery, ctx: AppContext) -> None:
+@router.callback_query(F.data.regexp(r"^adm:gm:-?\d+(:add|:\d+(:\w+)?)?$"))
+async def cb_mods(cb: CallbackQuery, ctx: AppContext, state: FSMContext) -> None:
     parts = cb.data.split(":")
     cid = int(parts[2])
     if await group_row(ctx, cid) is None:
         return await list_screen(cb, ctx)
     if len(parts) < 4:
         return await mods_screen(cb, ctx, cid)
+    if len(parts) > 4 or parts[3] == "add":
+        if not await may_manage(cb.bot, ctx, cid, cb.from_user.id):
+            return await cb.answer(NO_MODS, show_alert=True)
+    if parts[3] == "add":
+        return await ask(cb, state, "gr_mod", "🛡 آیدی عددی یا @یوزرنیم عضوی را که باید مدیر شود بفرستید.\n"
+                         "<i>شخص باید عضو گروه باشد. یوزرنیم فقط برای کسی پیدا می‌شود که ربات قبلاً دیده باشد.</i>",
+                         f"adm:gm:{cid}", cid=cid)
     uid = int(parts[3])
     key = parts[4] if len(parts) > 4 else ""
     async with _mods_lock:                           # two quick taps must not undo each other
         perms = await groups(ctx).mod_perms(cid, uid)
+        if perms is not None and key in MOD_PERMS and key not in perms and \
+                await ctx.role_of(cb.from_user.id) != "owner" and \
+                not await grantable(cb.bot, cid, cb.from_user.id, {key}):
+            return await cb.answer("⛔️ این دسترسی را خودتان در گروه ندارید.", show_alert=True)
         if perms is not None and (key == "off" or key in MOD_PERMS):
             try:
                 if key == "off":
@@ -688,6 +724,64 @@ async def cb_mods(cb: CallbackQuery, ctx: AppContext) -> None:
                 return await cb.answer(f"⚠️ تلگرام نپذیرفت: {e.message}"[:200], show_alert=True)
             await ctx.audit(cb.from_user.id, "group_setting", f"{cid} mod {uid} {key}")
     await mod_screen(cb, ctx, cid, uid)
+
+
+@on_input("gr_mod")
+async def in_mod(msg: Message, ctx: AppContext, d: dict, state: FSMContext) -> None:
+    cid = d["cid"]
+    uid = await _add_mod(msg, ctx, cid)
+    if uid is None:
+        await mods_screen(msg, ctx, cid)
+    else:
+        await mod_screen(msg, ctx, cid, uid)
+
+
+async def _add_mod(msg: Message, ctx: AppContext, cid: int) -> int | None:
+    """Make the person named in `msg` a limited admin; their id, or None (and the sender is told why not)."""
+    if await group_row(ctx, cid) is None:
+        return None
+    if not await may_manage(msg.bot, ctx, cid, msg.from_user.id):
+        await flash(msg, NO_MODS)
+        return None
+    raw = ascii_digits((msg.text or "").strip())
+    uid = None
+    if raw.startswith("@") and len(raw) > 1:
+        uid = (await groups(ctx).by_username(cid, raw) or (None,))[0]
+    elif raw.isdecimal() and 0 < int(raw) < 10 ** 18:
+        uid = int(raw)
+    if uid is None:
+        await flash(msg, "⚠️ کاربر پیدا نشد. آیدی عددی بفرستید یا در گروه روی پیامش <code>/promote</code> بزنید.")
+        return None
+    try:
+        m = await msg.bot.get_chat_member(cid, uid)          # who they are now: the username may be someone else's
+    except TelegramAPIError as e:
+        await flash(msg, telegram_error(e))
+        return None
+    if raw.startswith("@") and (m.user.username or "").lower() != raw[1:].lower():
+        await flash(msg, "⚠️ این یوزرنیم دیگر مال کسی که ربات می‌شناسد نیست. آیدی عددی‌اش را بفرستید.")
+        return None
+    if m.user.is_bot or uid == msg.from_user.id:
+        await flash(msg, "⚠️ این کار فقط برای یک عضو دیگر گروه (نه ربات و نه خودتان) است.")
+        return None
+    if m.status in ("left", "kicked") or (m.status == "restricted" and not getattr(m, "is_member", False)):
+        await flash(msg, "⚠️ این شخص الان عضو گروه نیست.")
+        return None
+    who = Target.of(m.user)
+    try:
+        async with _mods_lock:
+            perms = await make_mod(msg.bot, ctx, cid, uid, who.name, msg.from_user.id,
+                                   everything=await ctx.role_of(msg.from_user.id) == "owner")
+    except TelegramAPIError as e:
+        await flash(msg, telegram_error(e))
+        return None
+    if not perms:
+        await flash(msg, NOTHING_TO_GIVE if perms is not None else
+                    "ℹ️ این شخص از قبل در تلگرام مدیر است. برای محدود کردنش، اول در تلگرام از مدیریت برش دارید.")
+        return None
+    await ctx.audit(msg.from_user.id, "group_setting", f"{cid} mod {uid} add")
+    await modlog(msg.bot, ctx, cid, "promote", who, by=Target.of(msg.from_user).handle)
+    await flash(msg, f"✅ {who.handle} مدیر شد. دسترسی‌هایش را همین‌جا تعیین کنید.", seconds=6)
+    return uid
 
 
 # ---- the moderation log channel (group/modlog.py) -------------------------------------------------------------------
