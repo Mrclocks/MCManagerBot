@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from ..context import AppContext
 from ..core.htmlutil import esc, plain
-from .common import (ANON_ADMIN, BASIC_HINT, MOD_DEFAULT, MOD_PERMS, MODE_FA, PREFIX, delete, forget_admins, may, set_mod_rights, is_basic, group_permissions, groups, human_duration, is_admin, notice,
+from .common import (ANON_ADMIN, BASIC_HINT, MOD_DEFAULT, MOD_PERMS, MODE_FA, PREFIX, delete, end_mod, forget_admins, may, set_mod_rights, is_basic, group_permissions, groups, human_duration, is_admin, notice,
                      parse_duration, protected, punish, reply, reply_list, require, target, telegram_error, text, Target)
 from .modlog import by_of, modlog
 from .texts import ACTION, html
@@ -507,10 +507,9 @@ async def cmd_demote(msg: Message, ctx: AppContext, command: CommandObject) -> N
         await notice(msg, "ℹ️ این شخص با /promote مدیر نشده است؛ از تنظیمات خود گروه در تلگرام تغییرش دهید.")
         return
     try:
-        await set_mod_rights(msg.bot, msg.chat.id, t.id, None)
+        await end_mod(msg.bot, msg.chat.id, t.id)
     except TelegramAPIError as e:
         await notice(msg, telegram_error(e))
         return
-    await groups(ctx).remove_mod(msg.chat.id, t.id)
     await modlog(msg.bot, ctx, msg.chat.id, "demote", t, by=by_of(msg))
     await reply(msg, text("g_demoted", who=t))

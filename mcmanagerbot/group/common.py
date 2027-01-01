@@ -180,8 +180,47 @@ async def set_mod_rights(bot: Bot, chat_id: int, user_id: int, perms) -> None:
         rights[right] = bool(set(needed_by) & set(perms or ())) and await is_admin(bot, chat_id, bot.id, right)
     await bot.promote_chat_member(chat_id, user_id, **rights)
     forget_admins(chat_id, user_id)
+    await set_mod_menu(bot, chat_id, user_id, perms)
+
+
+async def set_mod_menu(bot: Bot, chat_id: int, user_id: int, perms) -> None:
+    """A limited admin's "/" menu shows what they may do; None: their own menu is removed."""
     allowed = None if perms is None else {c for key in perms for c in MOD_PERMS[key][1].split()}
-    await set_for_mod(bot, chat_id, user_id, allowed)      # their "/" menu shows what they may do
+    await set_for_mod(bot, chat_id, user_id, allowed)
+
+
+async def end_mod(bot: Bot, chat_id: int, user_id: int) -> None:
+    """/demote or the panel: no longer an admin. Raises TelegramAPIError when Telegram refuses and they still are one
+    (someone who left, or whom the owner already removed, is only taken off the list)."""
+    try:
+        await set_mod_rights(bot, chat_id, user_id, None)
+    except TelegramAPIError:
+        forget_admins(chat_id, user_id)
+        if await is_admin(bot, chat_id, user_id):
+            raise
+        await set_mod_menu(bot, chat_id, user_id, None)
+    await groups(_CTX[0]).remove_mod(chat_id, user_id)
+
+
+async def mod_changed(bot: Bot, chat_id: int, old, new) -> None:
+    """The owner changed a limited admin in Telegram itself. No longer an admin, or given "change info" / "add admins":
+    not limited any more. A right taken away takes the matching permissions with it. Anything else (a title...) changes
+    nothing: dropping the record there would hand them every command their Telegram rights cover."""
+    user_id = new.user.id
+    perms = await groups(_CTX[0]).mod_perms(chat_id, user_id)
+    if perms is None:
+        return
+    if new.status != "administrator" or _has(new, "can_change_info") or _has(new, "can_promote_members"):
+        await groups(_CTX[0]).remove_mod(chat_id, user_id)
+        await set_mod_menu(bot, chat_id, user_id, None)
+        return
+    lost = {p for right, needed_by in MOD_RIGHTS.items()
+            if _has(old, right) and not _has(new, right) for p in needed_by}
+    if perms & lost:
+        await groups(_CTX[0]).set_mod(chat_id, user_id, new.user.full_name, perms - lost, None)
+        await set_mod_menu(bot, chat_id, user_id, perms - lost)
+
+
 
 
 async def require(msg: Message, right: str | None = None) -> bool:

@@ -1,13 +1,19 @@
 """/promote and /demote: a group admin with limited rights (no /approve, locks...)."""
 from __future__ import annotations
 
-from aiogram.types import ChatMemberAdministrator, ChatMemberOwner, ChatMemberMember, User
+import itertools
+from datetime import datetime
+
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import (Chat, ChatMemberAdministrator, ChatMemberMember, ChatMemberOwner, ChatMemberUpdated,
+                           Update, User)
 
 from conftest import OWNER
 from mcmanagerbot.group.common import groups
 from test_groups import ADMIN, GROUP, MEMBER, _fresh, gmsg, say, sent_texts, setup_group  # noqa: F401
 
 OTHER = 6006
+_ids = itertools.count(90000)
 
 
 def _telegram(h):
@@ -129,3 +135,53 @@ async def test_the_menu_shows_only_what_they_may_do(h):
     assert "approve" in _menu(h)
     await say(h, OWNER, "/demote", reply_to=gmsg(MEMBER, "x"))
     assert _menu(h) is None
+
+
+def _admin(**rights):
+    base = dict.fromkeys(("can_be_edited", "is_anonymous", "can_manage_chat", "can_delete_messages",
+                          "can_manage_video_chats", "can_restrict_members", "can_promote_members", "can_change_info",
+                          "can_invite_users", "can_post_stories", "can_edit_stories", "can_delete_stories",
+                          "can_pin_messages", "can_send_welcome_messages"), False)
+    return ChatMemberAdministrator.model_construct(status="administrator", user=_member(), **{**base, **rights})
+
+
+def _member():
+    return User(id=MEMBER, is_bot=False, first_name="Neo")
+
+
+async def _owner_edits(h, old, new):
+    chat = Chat(id=GROUP, type="supergroup", title="Test Group")
+    upd = ChatMemberUpdated(chat=chat, from_user=User(id=OWNER, is_bot=False, first_name="o"), date=datetime.now(),
+                            old_chat_member=old, new_chat_member=new)
+    await h.dp.feed_update(h.bot, Update(update_id=next(_ids), chat_member=upd))
+
+
+async def test_telegram_edits_never_widen_what_they_may_do(h):
+    await setup_group(h)
+    _telegram(h)
+    await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
+    full = _admin(can_restrict_members=True, can_delete_messages=True, can_pin_messages=True)
+    await _owner_edits(h, full, _admin(can_restrict_members=True, can_delete_messages=True, can_pin_messages=True,
+                                       custom_title="helper"))
+    assert "ban" in await groups(h.ctx).mod_perms(GROUP, MEMBER)
+    await _owner_edits(h, full, _admin(can_restrict_members=True, can_pin_messages=True))
+    assert await groups(h.ctx).mod_perms(GROUP, MEMBER) == {"ban", "mute", "warn", "pin"}
+    await _owner_edits(h, full, ChatMemberMember.model_construct(status="member", user=_member()))
+    assert await groups(h.ctx).mod_perms(GROUP, MEMBER) is None and _menu(h) is None
+
+
+async def test_someone_already_removed_can_be_taken_off_the_list(h):
+    await setup_group(h)
+    rights = _telegram(h)
+    await say(h, OWNER, "/promote", reply_to=gmsg(MEMBER, "x"))
+    rights.pop(MEMBER)                              # removed without the bot hearing of it; Telegram now refuses
+    original = h.session.make_request
+
+    async def make_request(bot, method, timeout=None):
+        if type(method).__name__ == "PromoteChatMember":
+            raise TelegramBadRequest(method, "Bad Request: USER_NOT_PARTICIPANT")
+        return await original(bot, method, timeout)
+
+    h.session.make_request = make_request
+    await h.press(f"adm:gm:{GROUP}:{MEMBER}:off", uid=OWNER)
+    assert await groups(h.ctx).mod_perms(GROUP, MEMBER) is None

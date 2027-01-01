@@ -10,7 +10,6 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from ..commands import set_for_mod
 from ..context import AppContext
 from ..core.htmlutil import esc
 from ..services import bans
@@ -18,7 +17,7 @@ from ..services.cleaner import Recent
 from .common import (ANON_ADMIN, Target, MUTED, PREFIX, anonymous_admin, bind, command_html, delete, fill, forget_admins, group_permissions,
                      groups,
                      human_duration, is_admin,
-                     log, notice, parse_duration, punish, reply, require, rtl, text)
+                     log, mod_changed, notice, parse_duration, punish, reply, require, rtl, text)
 from .render import Content, deliver, length_problem
 
 router = Router(name="group-greet")
@@ -318,12 +317,9 @@ async def on_member_update(event: ChatMemberUpdated, ctx: AppContext) -> None:
         forget_admins(event.chat.id)                    # promoted / demoted: rights count from now, not in 5 minutes
     if user.id == event.bot.id:
         return
-    actor = event.from_user                             # the owner changed this admin's rights in Telegram itself:
-    if actor is not None and actor.id != event.bot.id and \
-            "administrator" in (event.old_chat_member.status, event.new_chat_member.status):
-        if await groups(ctx).mod_perms(event.chat.id, user.id) is not None:
-            await groups(ctx).remove_mod(event.chat.id, user.id)  # what Telegram says counts from now on
-            await set_for_mod(event.bot, event.chat.id, user.id, None)
+    if event.from_user is not None and event.from_user.id != event.bot.id and \
+            event.old_chat_member.status == "administrator":
+        await mod_changed(event.bot, event.chat.id, event.old_chat_member, event.new_chat_member)
     await native_action(event, ctx)
     if was == now:
         return

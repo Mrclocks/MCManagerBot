@@ -3,6 +3,8 @@ toggles or moves to the next option), plus the texts each group has (welcome, go
 the locks. Quick replies have their own screens (groups_quick_ui)."""
 from __future__ import annotations
 
+import asyncio
+
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
@@ -12,7 +14,7 @@ from ...context import AppContext
 from ...core.htmlutil import esc, join_fit, normalize_vars, preview, typed_html, unknown_vars, var_lines
 from ...core.utils import ascii_digits, tag
 from ...group.render import length_problem
-from ...group.common import BASIC_HINT, MOD_PERMS, RIGHTS_FA, set_mod_rights, groups, is_basic, human_duration, parse_duration
+from ...group.common import BASIC_HINT, MOD_PERMS, RIGHTS_FA, end_mod, set_mod_rights, groups, is_basic, human_duration, parse_duration
 from ...group.content import add_words, remove_words, split_words
 from ...group.protect import FLOOD_MIN, FLOOD_WINDOW, LOCKS, MEDIA_LOCKS, clean_allowed
 from ...group.store import DEFAULT_BLOCKLIST, DEFAULT_CONF
@@ -630,6 +632,9 @@ async def in_approve(msg: Message, ctx: AppContext, d: dict, state: FSMContext) 
     await approved_screen(msg, ctx, cid)
 
 
+_mods_lock = asyncio.Lock()
+
+
 # ---- limited admins (/promote): what each one may do -------------------------------------------------------------
 async def mods_screen(event, ctx: AppContext, cid: int) -> None:
     if await group_row(ctx, cid) is None:
@@ -668,20 +673,20 @@ async def cb_mods(cb: CallbackQuery, ctx: AppContext) -> None:
     if len(parts) < 4:
         return await mods_screen(cb, ctx, cid)
     uid = int(parts[3])
-    perms = await groups(ctx).mod_perms(cid, uid)
     key = parts[4] if len(parts) > 4 else ""
-    if perms is not None and (key == "off" or key in MOD_PERMS):
-        new = None if key == "off" else perms ^ {key}
-        try:
-            await set_mod_rights(cb.bot, cid, uid, new)
-        except TelegramAPIError as e:
-            return await cb.answer(f"⚠️ تلگرام نپذیرفت: {e.message}"[:200], show_alert=True)
-        if new is None:
-            await groups(ctx).remove_mod(cid, uid)
-        else:
-            name = next(p["name"] for p in await groups(ctx).mods(cid) if p["user_id"] == uid)
-            await groups(ctx).set_mod(cid, uid, name, new, cb.from_user.id)
-        await ctx.audit(cb.from_user.id, "group_setting", f"{cid} mod {uid} {key}")
+    async with _mods_lock:                           # two quick taps must not undo each other
+        perms = await groups(ctx).mod_perms(cid, uid)
+        if perms is not None and (key == "off" or key in MOD_PERMS):
+            try:
+                if key == "off":
+                    await end_mod(cb.bot, cid, uid)
+                else:
+                    await set_mod_rights(cb.bot, cid, uid, perms ^ {key})
+                    name = next((p["name"] for p in await groups(ctx).mods(cid) if p["user_id"] == uid), "")
+                    await groups(ctx).set_mod(cid, uid, name, perms ^ {key}, cb.from_user.id)
+            except TelegramAPIError as e:
+                return await cb.answer(f"⚠️ تلگرام نپذیرفت: {e.message}"[:200], show_alert=True)
+            await ctx.audit(cb.from_user.id, "group_setting", f"{cid} mod {uid} {key}")
     await mod_screen(cb, ctx, cid, uid)
 
 
